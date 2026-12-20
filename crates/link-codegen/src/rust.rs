@@ -108,6 +108,9 @@ impl Shape {
             Self::Primitive(Primitive::Unit) => "()".into(),
             Self::Primitive(Primitive::String) => "::std::string::String".into(),
             Self::Primitive(Primitive::Bytes) => "::link::Bytes".into(),
+            Self::Primitive(primitive) if primitive.is_semantic() => {
+                format!("::link::{}", primitive.name())
+            }
             Self::Primitive(primitive) => format!("::core::primitive::{}", primitive.name()),
             Self::Ref(id) => id.rsplit_once("::").expect("validated type ID").1.into(),
             Self::List(ty) => format!("::std::vec::Vec<{}>", ty.rust()),

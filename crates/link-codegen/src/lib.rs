@@ -122,10 +122,13 @@ pub enum Shape {
 }
 
 macro_rules! primitives {
-    ($($variant:ident => $rust:literal),+) => {
+    (
+        $($variant:ident => $rust:literal),+;
+        $($semantic:ident => $scalar:literal),+
+    ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(crate = "link::serde", rename_all = "snake_case")]
-        pub enum Primitive { $($variant),+ }
+        pub enum Primitive { $($variant,)+ $($semantic),+ }
 
         impl Primitive {
             fn parse(name: &str) -> Option<Self> {
@@ -133,11 +136,22 @@ macro_rules! primitives {
             }
 
             fn name(self) -> &'static str {
-                match self { $(Self::$variant => $rust),+ }
+                match self { $(Self::$variant => $rust,)+ $(Self::$semantic => $scalar),+ }
+            }
+
+            fn semantic(name: &str) -> Option<Self> {
+                match name { $($scalar => Some(Self::$semantic),)+ _ => None }
+            }
+
+            fn is_semantic(self) -> bool {
+                matches!(self, $(Self::$semantic)|+)
             }
 
             fn wire(self) -> Type {
-                match self { $(Self::$variant => Type::$variant),+ }
+                match self {
+                    $(Self::$variant => Type::$variant,)+
+                    $(Self::$semantic => <link::$semantic as link::LinkType>::schema()),+
+                }
             }
         }
     };
@@ -147,7 +161,8 @@ primitives! {
     Unit => "()", Bool => "bool", String => "String", Bytes => "Bytes",
     I8 => "i8", I16 => "i16", I32 => "i32", I64 => "i64",
     U8 => "u8", U16 => "u16", U32 => "u32", U64 => "u64",
-    F32 => "f32", F64 => "f64"
+    F32 => "f32", F64 => "f64";
+    Uuid => "Uuid", Date => "Date", Timestamp => "Timestamp", Duration => "Duration"
 }
 
 impl Artifact {

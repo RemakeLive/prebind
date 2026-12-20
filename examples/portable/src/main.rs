@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use link_portable_example::{LookupError, Product, Selection, User, UserId, Users, UsersService};
+use link_portable_example::{
+    Appointment, LookupError, Product, Selection, User, UserId, Users, UsersService,
+};
 
 struct Provider;
 
@@ -30,6 +32,10 @@ impl Users for Provider {
 
     fn selection(&mut self, selection: Selection) -> link::Result<Selection> {
         Ok(selection)
+    }
+
+    fn appointment(&mut self, value: Appointment) -> link::Result<Appointment> {
+        Ok(value)
     }
 }
 

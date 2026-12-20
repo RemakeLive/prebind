@@ -48,19 +48,24 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
     declaration(&decl.vis, &decl.generics)?;
     docs.extend(documentation(&decl.attrs, &["library"])?);
     let (name, version) = library(&decl.attrs)?;
-    let compiler = Source { library: &name };
+    let mut semantic_imports = BTreeMap::new();
+    for item in &file.items {
+        if let Item::Use(import) = item {
+            documentation(&import.attrs, &[])?;
+            if !matches!(&import.vis, Visibility::Inherited) {
+                return Err(invalid("re-exports are unsupported"));
+            }
+            use_tree(&import.tree, "", &mut semantic_imports)?;
+        }
+    }
+    let compiler = Source {
+        library: &name,
+        semantic_imports,
+    };
     let mut types = Vec::new();
     for item in &file.items {
         let (type_name, docs, kind) = match item {
-            Item::Trait(_) => continue,
-            Item::Use(import) => {
-                documentation(&import.attrs, &[])?;
-                if !matches!(&import.vis, Visibility::Inherited) {
-                    return Err(invalid("re-exports are unsupported"));
-                }
-                use_tree(&import.tree, "")?;
-                continue;
-            }
+            Item::Trait(_) | Item::Use(_) => continue,
             Item::Struct(record) => {
                 declaration(&record.vis, &record.generics)?;
                 marker(&record.attrs, "data")?;
@@ -125,6 +130,11 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
                 ))
             }
         };
+        if compiler.semantic_imports.contains_key(&type_name) {
+            return Err(invalid(format!(
+                "type conflicts with a Link import: {type_name}"
+            )));
+        }
         types.push(Definition {
             id: type_id(&name, &type_name),
             name: type_name,
@@ -287,13 +297,29 @@ fn library(attrs: &[Attribute]) -> io::Result<(String, u32)> {
         .ok_or_else(|| invalid("expected a library name and major version"))
 }
 
-fn use_tree(tree: &UseTree, prefix: &str) -> io::Result<()> {
+fn use_tree(
+    tree: &UseTree,
+    prefix: &str,
+    semantics: &mut BTreeMap<String, Primitive>,
+) -> io::Result<()> {
     match tree {
-        UseTree::Path(path) => use_tree(&path.tree, &format!("{prefix}{}::", path.ident)),
+        UseTree::Path(path) => {
+            use_tree(&path.tree, &format!("{prefix}{}::", path.ident), semantics)
+        }
         UseTree::Group(group) => group
             .items
             .iter()
-            .try_for_each(|tree| use_tree(tree, prefix)),
+            .try_for_each(|tree| use_tree(tree, prefix, semantics)),
+        UseTree::Name(name)
+            if prefix == "link::" && Primitive::semantic(&name.ident.to_string()).is_some() =>
+        {
+            let name = name.ident.to_string();
+            let scalar = Primitive::semantic(&name).expect("recognized semantic primitive");
+            if semantics.insert(name, scalar).is_some() {
+                return Err(invalid("duplicate Link scalar import"));
+            }
+            Ok(())
+        }
         UseTree::Name(name)
             if matches!(
                 (prefix, name.ident.to_string().as_str()),
@@ -313,6 +339,7 @@ fn use_tree(tree: &UseTree, prefix: &str) -> io::Result<()> {
 
 struct Source<'a> {
     library: &'a str,
+    semantic_imports: BTreeMap<String, Primitive>,
 }
 
 impl Source<'_> {
@@ -449,6 +476,11 @@ impl Source<'_> {
                     },
                     ("Bytes" | "link::Bytes", []) => Shape::Primitive(Primitive::Bytes),
                     ("String" | "std::string::String", []) => Shape::Primitive(Primitive::String),
+                    (path, []) if path.starts_with("link::") => Shape::Primitive(
+                        path.strip_prefix("link::")
+                            .and_then(Primitive::semantic)
+                            .ok_or_else(|| invalid(format!("unsupported Link type: {path}")))?,
+                    ),
                     (path, [])
                         if path.starts_with("core::primitive::")
                             || path.starts_with("std::primitive::") =>
@@ -467,7 +499,9 @@ impl Source<'_> {
                         )
                     }
                     (path, []) if !path.contains("::") => {
-                        if let Some(primitive) = Primitive::parse(path) {
+                        if let Some(primitive) = Primitive::parse(path)
+                            .or_else(|| self.semantic_imports.get(path).copied())
+                        {
                             Shape::Primitive(primitive)
                         } else {
                             identifier(path)?;

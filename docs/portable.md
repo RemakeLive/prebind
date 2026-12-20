@@ -30,6 +30,8 @@ LINK_PORTABLE_BINDINGS="$PWD/target/users.rs" \
 On Windows, set `LINK_PORTABLE_BINDINGS` to the absolute generated file path
 in the current PowerShell session before `cargo run`. The app calls the
 provider and prints `portable generated consumer: Zoë / Table`.
+It also round-trips an appointment with a UUID, date, pre-epoch timestamp,
+and duration over both typed MessagePack and dynamic JSON.
 
 `test FILE.json` validates offline. `test FILE.json EXE PIN` launches only the
 verified, explicitly selected provider; it requires the exact library name,
@@ -47,6 +49,14 @@ Unsupported artifact formats or wire protocol versions fail validation.
   package version fields. A reference is a stable ID such as `users::User`,
   never a string of Rust syntax. Equal wire shapes do not merge `User` and
   `Product`. Aliases remain aliases; error enums remain marked as such.
+- The `uuid`, `date`, `timestamp`, and `duration` primitives (2026-12-20)
+  preserve semantic meaning while lowering to existing array/integer shapes.
+  Use `link::Uuid`, `link::Date`, `link::Timestamp`, and `link::Duration`,
+  qualified or explicitly imported. Changing one to its raw type is
+  breaking in `cargo link diff` even though structural provider verification
+  cannot detect the change. Older codegen versions cannot read artifacts
+  using the new primitive tags; existing artifacts and wire shapes are
+  unchanged. See [the wire mappings](contracts.md#uuids-and-millisecond-times).
 - Methods, arguments, fields, enum cases, and their literal documentation keep
   declaration order. A single payload containing a tuple is distinct from a
   multi-field variant. Lowering to the existing wire contract strips names of

@@ -35,6 +35,28 @@ fn main() -> link::Result<()> {
         client.selection(users::Selection::One((7,)))?,
         users::Selection::One((7,))
     );
+    let appointment = users::Appointment {
+        id: "00112233-4455-6677-8899-aabbccddeeff".parse()?,
+        day: link::Date::from_days(i32::MIN),
+        starts_at: link::Timestamp::from_millis(i64::MIN),
+        length: link::Duration::from_millis(u64::MAX),
+    };
+    let returned = client.appointment(appointment.clone())?;
+    assert_eq!(returned, appointment);
+    let value = link::serde_json::to_value(&appointment)?;
+    assert_eq!(
+        client
+            .runtime_mut()
+            .call("appointment", link::json!({"value": value}))?,
+        value
+    );
+    let mut bad = value;
+    bad["id"] = link::json!(returned.id.to_string());
+    assert!(client
+        .runtime_mut()
+        .call("appointment", link::json!({"value": bad}))
+        .is_err());
+    assert_eq!(client.appointment(appointment.clone())?, appointment);
     println!("portable generated consumer: Zoë / {}", product.name);
     Ok(())
 }

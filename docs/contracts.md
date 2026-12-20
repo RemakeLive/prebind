@@ -100,6 +100,32 @@ the newly described methods. Offline import preserves wire shapes, not the
 original Rust spelling or nominal distinctions between structurally
 identical cases.
 
+### UUIDs and millisecond times
+
+Added 2026-12-20. These owned SDK types are available without default
+features. All values of their underlying integer or byte-array types are
+valid wire values.
+
+| Rust type | Meaning | Structural shape in JSON and MessagePack |
+| --- | --- | --- |
+| `link::Uuid` | 16 UUID octets in network order | An array of exactly 16 `u8` values, not a string or `Bytes` |
+| `link::Date` | Signed days since 1970-01-01; no timezone or time of day | `i32` |
+| `link::Timestamp` | Signed Unix milliseconds; `-1` is one millisecond before the epoch | `i64` |
+| `link::Duration` | Nonnegative elapsed time in whole milliseconds | `u64` |
+
+UUID display is lowercase `8-4-4-4-12` hexadecimal. Parsing accepts either
+case with those exact hyphen positions; it does not require a particular
+UUID version or variant. Timestamp conversions use `TryFrom` in both
+directions and check the platform's `SystemTime` range. A `std::time::Duration`
+can be converted to `link::Duration` only if it fits in `u64` milliseconds
+exactly; the reverse conversion is infallible. Conversions from either
+`SystemTime` or `std::time::Duration` reject sub-millisecond precision rather
+than rounding. There are no calendar-text or timezone conversions.
+
+These types add no structural protocol 2 kinds. A structural handshake
+cannot distinguish their meanings from the corresponding raw values.
+[Portable artifacts](portable.md) preserve those distinctions.
+
 ## Use the common catalog directly or over IPC
 
 Catalog version 2 uses `link::Bytes` for binary inputs and outputs, including

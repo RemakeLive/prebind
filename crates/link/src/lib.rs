@@ -31,6 +31,7 @@ mod contract;
 pub mod distribution;
 mod registry;
 mod runtime;
+mod scalars;
 mod transport;
 
 pub use binary::{dispatch_binary, BinaryDispatcher, BinaryTransport, MAX_BATCH};
@@ -42,6 +43,7 @@ pub use distribution::installed_bindings;
 pub use link_macros::{data, error, library, LinkType};
 pub use registry::{Client, Registry};
 pub use runtime::{digest, serve, serve_io, Runtime};
+pub use scalars::{Date, Duration, Timestamp, Uuid};
 pub use serde;
 pub use serde_json::{self, json, Value};
 pub use transport::MAX_FRAME;

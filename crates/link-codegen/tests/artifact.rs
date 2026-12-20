@@ -26,7 +26,12 @@ fn export_and_generate_preserve_nominal_types_and_source_order() {
     assert!(generated.contains("requested: UserId, fallback: UserId"));
     assert_eq!(export(&generated, "Users", "1.0.0").unwrap(), artifact);
     let contract = artifact.contract().unwrap();
-    assert_eq!(contract.methods[0].params[0].name, "fallback");
+    let lookup = contract
+        .methods
+        .iter()
+        .find(|method| method.name == "lookup")
+        .unwrap();
+    assert_eq!(lookup.params[0].name, "fallback");
 
     let source = include_str!("../../link-catalog/src/lib.rs");
     let catalog = export(source, "Catalog", "2.0.0").unwrap();
@@ -35,6 +40,59 @@ fn export_and_generate_preserve_nominal_types_and_source_order() {
         "fn read_request(&mut self, request: ReadRequest) -> ::link::Result<::link::Bytes>;"
     ));
     assert!(!generated.contains("self.fs_read"));
+}
+
+#[test]
+fn semantic_scalars_are_breaking_when_replaced_with_their_raw_wire_types() {
+    let original = fixture();
+    let generated = original.generate().unwrap();
+    let raw = [
+        (
+            "Uuid",
+            Shape::Array {
+                element: Box::new(Shape::Primitive(Primitive::U8)),
+                len: 16,
+            },
+        ),
+        ("Date", Shape::Primitive(Primitive::I32)),
+        ("Timestamp", Shape::Primitive(Primitive::I64)),
+        ("Duration", Shape::Primitive(Primitive::U64)),
+    ];
+    for (index, (name, shape)) in raw.into_iter().enumerate() {
+        assert!(generated.contains(&format!("::link::{name}")));
+        let mut changed = original.clone();
+        let appointment = changed
+            .types
+            .iter_mut()
+            .find(|definition| definition.name == "Appointment")
+            .unwrap();
+        let DefinitionKind::Struct(fields) = &mut appointment.kind else {
+            panic!("appointment record")
+        };
+        fields[index].shape = shape;
+        assert_eq!(original.contract().unwrap(), changed.contract().unwrap());
+        let changes = diff(&original, &changed).unwrap();
+        assert!(changes
+            .iter()
+            .any(|change| change.breaking
+                && change.description == "type changed: users::Appointment"));
+    }
+
+    for path in [
+        "std::time::Duration",
+        "core::primitive::Duration",
+        "elsewhere::Duration",
+    ] {
+        assert!(export(
+            &generated.replace("::link::Duration", path),
+            "Users",
+            "1.0.0"
+        )
+        .is_err());
+    }
+    let local_type = generated.replace("::link::Date", "Date") + "\npub type Date = i32;\n";
+    let local_artifact = export(&local_type, "Users", "1.0.0").unwrap();
+    assert!(local_artifact.generate().unwrap().contains("pub day: Date"));
 }
 
 #[test]

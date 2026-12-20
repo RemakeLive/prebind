@@ -5,8 +5,10 @@ exchange owned values with a separately built executable. The consumer
 does not need the provider source or a native Rust ABI. For strictly direct
 calls, use the generated direct wrapper or invoke the provider trait instead
 of going through the dispatcher.
-The optional [native transport](native.md) uses protocol 2 typed bodies,
-not the retired native ABI, and does not support dynamic JSON calls.
+The [native research transport](native.md) uses protocol 2 typed bodies,
+not the retired native ABI, and does not support dynamic JSON calls. The
+[Rust-first roadmap](roadmap.md) distinguishes today's structural schema from
+the proposed portable contract.
 
 ## Declare the contract
 
@@ -53,10 +55,12 @@ or `Option<Option<T>>` are not supported.
 Protocol 2 sends typed calls as MessagePack, using named record fields and
 argument tuples sorted by wire name. A generated client checks structural
 signatures at resolution and caches numeric method IDs from the normalized
-contract. `link::Bytes(pub Vec<u8>)` is raw binary on the typed wire. The JSON
-handshake and dynamic calls are retained; dynamic `Bytes` are canonical
-padded standard Base64 strings. Whitespace, missing required padding, and
-nonzero unused bits are invalid. `Vec<u8>` remains a sequence, not a blob.
+contract. IDs belong to that resolved session; do not persist them or reuse
+them across reconnects. `link::Bytes(pub Vec<u8>)` is raw binary on the typed
+wire. The JSON handshake and dynamic calls are retained; dynamic `Bytes` are
+canonical padded standard Base64 strings. Whitespace, missing required
+padding, and nonzero unused bits are invalid. `Vec<u8>` remains a sequence, not
+a blob.
 
 Generated `*_many` methods take up to 8,192 argument tuples in declaration
 order and return results in call order. For example, `double_many(vec![(7,),
@@ -130,7 +134,8 @@ Import does not launch the provider or access the network. It validates a
 bounded schema and produces ordinary Rust source. Imported parameters are
 ordered by **argument name**, not the original trait's declaration order.
 The generator deduplicates structural DTOs and assigns synthetic names such
-as `LinkRecord0` and `LinkEnum2`, not the author's original type names.
+as `LinkRecord0` and `LinkEnum2`, not the author's original type names. These
+names are not stable nominal IDs.
 Invalid or duplicate names, reserved identifiers, and unsupported types are
 rejected. The standalone example depends only on `link`; generate its ignored
 `src/imported.rs` before building it.
@@ -148,7 +153,10 @@ permissions and can access resources available to your account.
 
 Protocol 2 uses bounded frames of at most 1 MiB, including the prefix, with
 one request in flight. Typed and JSON frames share the same pipes.
-Ordinary provider errors return `io::Result` without closing the transport.
+Ordinary provider errors cross the wire as messages and surface as
+`io::Error` without closing the transport; there is no structured error
+schema today. The [async worker](live.md) streams results on the consumer
+side, not over a streaming wire protocol.
 Malformed replies and handshake or call deadlines close the transport and
 terminate the direct child. Dropping the runtime first allows a short graceful
 exit; it does not manage a process tree or guarantee recovery of external

@@ -5,9 +5,26 @@ host, workloads, counts and commands. `cargo link bench` **reads** stored
 samples; use the capture commands for new timings. For experiments use a
 fresh destination, serial jobs and a trusted, separately pinned build.
 
-The hypotheses were under 5 ns for a direct control, under 50 ns for an
-in-process native call and under 5 us median / 15 us p95 for IPC. These are
-not service-level guarantees. At 60 frames/s, a 16.7 ms frame budget means
+## Primary measures for the Rust-first roadmap
+
+- **Consumer build time:** compare matched source-linked and generated-client
+  builds with cold and warm caches. Show the dependency graph and build logs
+  proving that the process consumer neither depends on nor builds the engines.
+  Record the provider build, staging, and verification separately.
+- **Time-to-edit:** measure from an application edit to visible behavior,
+  separating consumer-only edits from provider rebuild and reload.
+- **Runtime latency:** report p50 and p95 for representative calls and batches,
+  separating startup and first call from steady state. Record workloads, cache
+  state, toolchain, and test resources so the comparison is reproducible.
+
+See the [roadmap measurement gate](roadmap.md#p1-rust-integration-and-iteration).
+
+## Historical controls
+
+The original boundary experiment hypothesized under 5 ns for a direct control,
+under 50 ns for an in-process native call, and under 5 us median / 15 us p95
+for IPC. These are historical targets, not current product gates or service
+guarantees. At 60 frames/s, a 16.7 ms frame budget means
 1,000 sequential calls at 13.4 us each would consume about 80% of a frame
 before useful work. Prefer one batched command. The 1 MiB limit is for wire
 frames, not an executable size budget. No production call frequency, release

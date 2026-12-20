@@ -1,4 +1,8 @@
-# Opt-in native transport
+# Native transport research
+
+This is a historical, research-only adapter for testing a narrow native
+boundary. It is not the Link product, a loader for arbitrary shared libraries,
+or the basis for the [planned language bindings](roadmap.md#p2-first-additional-language).
 
 The default Link SDK uses a separately launched executable. `link-native`
 is an optional, in-process transport for the same typed contract on Linux and

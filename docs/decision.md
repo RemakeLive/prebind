@@ -1,19 +1,30 @@
 # Deployment decision
 
-1. **Trusted, frequent tiny calls: use direct Rust.** The sample native
-   bridge is useful for compatibility experiments but misses the 50 ns
-   budget. Do not use it as an automatic performance fallback.
-2. **Precompiled engines: use a pinned, persistent process** for trusted
-   providers and coarse operations. Batching and keeping handles resident
-   reduce crossings. The IPC no-op misses its latency budget, so avoid a
-   separate request for every scalar, regex test or pixel.
-3. **Third-party code without OS trust: no-go for native or ordinary IPC.**
-   The [import-free component](component.md) is a candidate for pure workloads;
-   do not generalize that to arbitrary provider binaries.
+**Build the Rust path first.** The contract, not a standalone native engine
+or plugin loader, is what consumers should share. A contract can drive API
+generation and compatibility checks without tying the API to Rust's ABI or
+requiring every consumer to compile the provider.
 
-The decision is local to this experiment. No upstream migration or hosted
-CI savings are assumed. The next performance experiment is to reuse
-validated dispatch metadata for stateless native services and measure it
-against the [same probe](../results/protocol.md), without removing checks.
-See [prior art](prior-art.md), [trust assumptions](threat-model.md) and
-[measurement limitations](measurements.md).
+1. **Direct Rust for frequent, small calls.** Compile the engine with the
+   application and call the trait or generated direct wrapper without a
+   transport. This favors call cost, not a lighter consumer build.
+2. **A pinned, persistent process for independently built engines.** Compile
+   only the client and interface in the consumer. Batch work and keep handles
+   in the provider to reduce crossings. A separate address space is not an
+   OS sandbox; only launch trusted providers.
+3. **Generated runtime-specific bridges after Rust conformance.** A future
+   Node-API addon or Python extension would package the same Rust core for a
+   specific platform and runtime ABI and call it without IPC. A process proxy
+   would instead depend only on the contract and wire protocol. Neither is
+   arbitrary `.so` loading, a stable Rust ABI, or a universal binary.
+
+The [standalone native bridge](native.md) remains compatibility research, not
+a product path or fallback. For third-party code without OS trust, neither
+native loading nor ordinary IPC is sufficient. The
+[import-free Wasm component](component.md) explores a narrower boundary for
+pure workloads; it does not generalize to arbitrary providers.
+
+The next work is the [Rust-first roadmap](roadmap.md), beginning with portable
+schema semantics and reproducible Rust generation. No upstream migration or
+hosted CI savings are assumed. See [prior art](prior-art.md), the
+[threat model](threat-model.md), and the [measurement plan](measurements.md).

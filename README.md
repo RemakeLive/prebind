@@ -1,9 +1,13 @@
 # linux-link
 
-Build a Rust provider once and call it from a separately compiled Rust app on
-Linux or Windows. The default transport launches an explicitly trusted,
-SHA-256-pinned executable and exchanges bounded frames over stdio. The app
-compiles its typed interface, not the provider implementation.
+**One Rust implementation, one portable contract, multiple generated bindings.**
+
+Link is Rust-first: describe the API with a Rust trait and owned DTOs, then
+use generated Rust bindings. On Linux and Windows, a separate Rust app can
+call an explicitly trusted, SHA-256-pinned provider over bounded stdio frames
+without compiling its implementation. A portable contract artifact and
+bindings for other languages are [roadmap goals](docs/roadmap.md), not
+features available today.
 
 ```sh
 cargo link build
@@ -33,12 +37,15 @@ semantics. A pin identifies the artifact; it does not sandbox it.
 
 ## Pick the deployment boundary
 
-| Option | When to use it |
+| Option | Status and use |
 | --- | --- |
-| **Direct Rust** | Compile the implementation into the app when appropriate. For the common catalog, use [`link_common::direct()`](crates/link-common/) with no serialization. |
-| **Pinned process** | Keep engines out of the consumer build. The [catalog](docs/contracts.md#use-the-common-catalog-directly-or-over-ipc), [persistent resources](docs/resources.md), and [WebView](examples/webview/README.md) use this boundary. |
-| **Optional native** | Only for independently trusted, synchronous, stateless providers. [`link-native`](docs/native.md) requires an explicit unsafe loading boundary; it is never selected automatically. Normal generated calls remain safe Rust. |
-| **Optional Wasm component** | [Pure probe example](docs/component.md) with WIT, no imports, Wasmtime fuel and memory limits. It is not a general catalog loader. |
+| **Direct Rust** | Available now. Compile the implementation into the app. The common catalog's [`link_common::direct()`](crates/link-common/) uses no serialization. |
+| **Pinned process** | Available now. Keep engines out of the consumer build. The [catalog](docs/contracts.md#use-the-common-catalog-directly-or-over-ipc), [persistent resources](docs/resources.md), and [WebView](examples/webview/README.md) use this boundary. |
+| **Generated bindings for other runtimes** | Proposed. Generate a platform-specific addon or wheel linking the same Rust core, or generate a process client that speaks the protocol. See the [roadmap](docs/roadmap.md#p2-first-additional-language). |
+
+The [standalone native loader](docs/native.md) is historical research, not a
+product deployment option. The [Wasm component](docs/component.md) is a
+separate, import-free probe, not a general provider loader.
 
 ## Run the examples
 

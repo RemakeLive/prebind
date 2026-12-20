@@ -1,0 +1,16 @@
+[package]
+name = "webview-app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+dev-host = []
+
+[dependencies]
+link-consumer = { path = "../../../crates/link-consumer" }
+
+[profile.dev]
+debug = 0

@@ -1,0 +1,18 @@
+{
+  "name": "linux-link-tooling",
+  "private": true,
+  "scripts": {
+    "dev": "bun tooling/webview.ts dev",
+    "webview:dev": "bun tooling/webview.ts dev",
+    "webview:prepare": "bun tooling/webview.ts prepare",
+    "webview": "bun tooling/webview.ts run",
+    "webview:smoke": "bun tooling/webview.ts smoke",
+    "webview:bench": "bun tooling/bench/webview.ts",
+    "check": "cargo test --workspace --locked -j2",
+    "napi:build": "bun tooling/napi/build.ts",
+    "napi:test": "bun test ./tooling/napi/index.test.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0"
+  }
+}

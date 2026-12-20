@@ -1,0 +1,4 @@
+[alias]
+link-build = "run --locked -j2 -p link-builder -- build"
+link-verify = "run --locked -j2 -p link-builder -- verify"
+link-demo = "run --locked -j2 -p link-demo --"

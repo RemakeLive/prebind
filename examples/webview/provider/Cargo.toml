@@ -1,0 +1,17 @@
+[package]
+name = "webview-provider"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+name = "webview_provider"
+crate-type = ["cdylib"]
+
+[dependencies]
+link-abi = { path = "../../../crates/link-abi" }
+link-macros = { path = "../../../crates/link-macros" }
+tao = "=0.37.3"
+wry = "=0.57.4"

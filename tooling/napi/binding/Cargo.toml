@@ -1,0 +1,16 @@
+[package]
+name = "linux-link-bun"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+linux-link = { path = "../../..", features = ["json"] }
+napi = { version = "=3.16.3", default-features = false, features = ["napi6"] }
+napi-derive = "=3.7.2"
+
+[build-dependencies]
+napi-build = "=2.7.0"

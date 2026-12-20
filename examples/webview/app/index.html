@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-local-console'; style-src 'nonce-local-console'; base-uri 'none'; form-action 'none'">
+<title>Link Console</title>
+<style nonce="local-console">
+  :root {
+    color-scheme: dark;
+    --ink: #10191d;
+    --panel: #142126;
+    --cream: #f2efe0;
+    --muted: #a4b3ac;
+    --line: #34454a;
+    --mint: #63edd0;
+    --lime: #d6ec8a;
+    --mono: "Cascadia Mono", "Liberation Mono", "Consolas", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-width: 290px; background: var(--ink); color: var(--cream); font: 16px system-ui, sans-serif; }
+  button { font: inherit; }
+  main { width: min(100% - 56px, 920px); margin: 0 auto; }
+  header { min-height: 57px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 10px; letter-spacing: .11em; font: 700 12px var(--mono); text-transform: uppercase; }
+  .brand-mark { width: 23px; height: 23px; color: var(--mint); }
+  .status { display: flex; align-items: center; gap: 7px; color: var(--muted); font: 12px var(--mono); }
+  .lamp { background: #d7ae61; border-radius: 50%; width: 7px; height: 7px; }
+  .status.connected { color: var(--mint); }
+  .connected .lamp { background: var(--mint); box-shadow: 0 0 12px #63edd075; }
+  .hero { padding: 23px 0 21px; }
+  .eyebrow, .label, .axis { color: var(--muted); font: 11px var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+  .eyebrow { margin: 0 0 10px; color: var(--lime); }
+  h1 { font-size: clamp(32px, 6.5vw, 57px); line-height: .99; letter-spacing: -.063em; margin: 0 0 11px; }
+  .sub { margin: 0; color: var(--muted); font-size: 14px; }
+  .instrument { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; overflow: hidden; }
+  .instrument-header { padding: 13px 17px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); }
+  .label { color: var(--cream); }
+  .tag { color: var(--mint); background: #1d332f; border-radius: 3px; padding: 4px 7px; font: 10px var(--mono); letter-spacing: .05em; }
+  .readout { display: grid; grid-template-columns: 1fr 123px; min-height: 112px; }
+  .wave { min-width: 0; padding: 0 13px; background: repeating-linear-gradient(90deg, transparent 0 31px, #233437 31px 32px), repeating-linear-gradient(0deg, transparent 0 24px, #233437 24px 25px); }
+  .wave svg { width: 100%; height: 100%; min-height: 110px; display: block; }
+  .wave polyline { stroke: var(--mint); stroke-width: 2; fill: none; vector-effect: non-scaling-stroke; }
+  .counter { border-left: 1px solid var(--line); padding: 15px 15px; display: flex; flex-direction: column; justify-content: center; }
+  output { color: var(--lime); font: 36px var(--mono); line-height: 1; margin-bottom: 8px; overflow-wrap: anywhere; }
+  .controls { display: flex; align-items: center; gap: 12px; margin: 18px 0 19px; flex-wrap: wrap; }
+  button { font-size: 13px; font-weight: 700; border-radius: 6px; padding: 9px 14px; cursor: pointer; border: 1px solid transparent; }
+  button:focus-visible { outline: 2px solid var(--cream); outline-offset: 3px; }
+  #ping { background: var(--mint); color: #0b211f; }
+  #ping:enabled:hover { background: #a2f7e4; }
+  #ping:disabled { cursor: wait; opacity: .5; }
+  #close { background: transparent; border-color: var(--line); color: var(--cream); }
+  #close:hover { background: var(--panel); }
+  #reaction { color: var(--muted); font: 11px var(--mono); }
+  footer { border-top: 1px solid var(--line); padding: 12px 0 15px; display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font: 10px var(--mono); }
+  @media (max-width: 470px) {
+    main { width: calc(100% - 28px); }
+    .readout { grid-template-columns: 1fr 84px; }
+    .counter { padding-inline: 8px; }
+    output { font-size: 26px; }
+    .axis { font-size: 9px; }
+    #reaction { flex-basis: 100%; }
+  }
+</style>
+<main>
+  <header>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M3 3h18v18H3zM6 12h3l2-5 3 10 2-5h2" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+      </svg>
+      Link Console
+    </div>
+    <div class="status" id="status" role="status"><span class="lamp"></span><span id="connection">Waiting for Rust</span></div>
+  </header>
+  <section class="hero" aria-labelledby="headline">
+    <p class="eyebrow">Native bridge / loopback</p>
+    <h1 id="headline">{{headline}}</h1>
+    <p class="sub">A local WebView connected to a separately built native provider.</p>
+  </section>
+  <section class="instrument" aria-label="Signal monitor">
+    <div class="instrument-header"><span class="label">01 &nbsp; / &nbsp; Signal monitor</span><span class="tag">TAO + WRY</span></div>
+    <div class="readout">
+      <div class="wave">
+        <svg viewBox="0 0 640 104" preserveAspectRatio="none" role="img" aria-label="Waveform responding to native replies">
+          <path d="M0 52h640" stroke="#48625e" stroke-dasharray="4 6"/>
+          <polyline id="trace" points="0,52 112,52 140,48 165,57 204,52 257,52 278,42 296,68 322,23 346,83 370,39 392,52 456,52 482,48 507,58 537,52 640,52" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="counter"><output id="count" aria-live="polite">00</output><span class="axis">Round trips</span></div>
+    </div>
+  </section>
+  <div class="controls">
+    <button id="ping" type="button" disabled>Ping Rust &nbsp; ↗</button>
+    <button id="close" type="button">Close</button>
+    <span id="reaction" role="status">Awaiting the native handshake.</span>
+  </div>
+  <footer><span>LOCAL IPC</span><span>NO NETWORK · ABI V1</span></footer>
+</main>
+<script nonce="local-console">
+  const byId = (id) => document.getElementById(id);
+  const send = (message) => window.ipc.postMessage(message);
+  const revision = document.documentElement.dataset.linkRevision;
+  const handshake = (message) => send(revision ? `${message}:${revision}` : message);
+  window.linkConsole = {
+    connected(count = 0) {
+      byId("status").classList.add("connected");
+      byId("connection").textContent = "Native connected";
+      byId("reaction").textContent = "Ready for a round trip.";
+      byId("ping").disabled = false;
+      if (count > 0) window.linkConsole.pong(count);
+      handshake("ack");
+    },
+    pong(count) {
+      byId("count").textContent = String(count).padStart(2, "0");
+      byId("reaction").textContent = "Rust reply received.";
+      const points = Array.from({ length: 81 }, (_, i) => {
+        const envelope = Math.sin(Math.PI * i / 80) ** 4;
+        const y = 52 + 32 * envelope * Math.sin(i * .75 + count * .95);
+        return `${i * 8},${y.toFixed(1)}`;
+      });
+      byId("trace").setAttribute("points", points.join(" "));
+    },
+  };
+  byId("ping").addEventListener("click", () => send("ping"));
+  byId("close").addEventListener("click", () => send("close"));
+  document.addEventListener("DOMContentLoaded", () => handshake("ready"), { once: true });
+</script>
+</html>

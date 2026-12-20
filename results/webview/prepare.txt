@@ -1,0 +1,10 @@
+   Compiling gtk v0.18.2
+   Compiling wry v0.57.4
+   Compiling webkit2gtk v2.0.2
+   Compiling webview-provider v0.1.0
+   Compiling tao v0.37.3
+    Finished `release` profile [optimized] target(s) in 2m 15s
+sha256=d7076480a5f07b911c73678df974f00ba29cb759d91a10a978975bed2a5b4a14
+abi=v1
+target=x86_64-unknown-linux-gnu
+size=1721576

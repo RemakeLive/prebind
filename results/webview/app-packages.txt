@@ -1,0 +1,14 @@
+block-buffer v0.10.4
+cfg-if v1.0.5
+cpufeatures v0.2.17
+crypto-common v0.1.7
+digest v0.10.7
+generic-array v0.14.7
+libloading v0.8.9
+link-abi v0.1.0
+link-consumer v0.1.0
+link-macros v0.1.0
+sha2 v0.10.9
+typenum v1.20.1
+version_check v0.9.5
+webview-app v0.1.0

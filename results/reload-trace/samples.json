@@ -1,0 +1,105 @@
+{
+  "sha256": "8585424d0ee8efb6cae764fb5afb8b68ebdd5ea611e5cf84ff74710e5c870d01",
+  "samples": [
+    {
+      "phase": "html",
+      "round": 1,
+      "ms": 82.89,
+      "restarted": false,
+      "publishedMs": 71
+    },
+    {
+      "phase": "rust-view",
+      "round": 1,
+      "ms": 204.69,
+      "restarted": false,
+      "publishedMs": 189
+    },
+    {
+      "phase": "rust-host",
+      "round": 1,
+      "ms": 1960.49,
+      "restarted": true
+    },
+    {
+      "phase": "html",
+      "round": 2,
+      "ms": 247.47,
+      "restarted": false,
+      "publishedMs": 96
+    },
+    {
+      "phase": "rust-view",
+      "round": 2,
+      "ms": 9389.16,
+      "restarted": false,
+      "publishedMs": 202
+    },
+    {
+      "phase": "rust-host",
+      "round": 2,
+      "ms": 2059.83,
+      "restarted": true
+    },
+    {
+      "phase": "html",
+      "round": 3,
+      "ms": 217.83,
+      "restarted": false,
+      "publishedMs": 80
+    },
+    {
+      "phase": "rust-view",
+      "round": 3,
+      "ms": 9372.76,
+      "restarted": false,
+      "publishedMs": 193
+    },
+    {
+      "phase": "rust-host",
+      "round": 3,
+      "ms": 2118.8,
+      "restarted": true
+    },
+    {
+      "phase": "html",
+      "round": 4,
+      "ms": 200.78,
+      "restarted": false,
+      "publishedMs": 78
+    },
+    {
+      "phase": "rust-view",
+      "round": 4,
+      "ms": 9366.24,
+      "restarted": false,
+      "publishedMs": 233
+    },
+    {
+      "phase": "rust-host",
+      "round": 4,
+      "ms": 1948.33,
+      "restarted": true
+    },
+    {
+      "phase": "html",
+      "round": 5,
+      "ms": 134.74,
+      "restarted": false,
+      "publishedMs": 96
+    },
+    {
+      "phase": "rust-view",
+      "round": 5,
+      "ms": 9399.88,
+      "restarted": false,
+      "publishedMs": 212
+    },
+    {
+      "phase": "rust-host",
+      "round": 5,
+      "ms": 2076.1,
+      "restarted": true
+    }
+  ]
+}

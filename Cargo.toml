@@ -1,0 +1,39 @@
+[package]
+name = "linux-link"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+members = [
+    "crates/link-abi",
+    "crates/link-macros",
+    "crates/link-provider",
+    "crates/link-consumer",
+    "crates/link-builder",
+    "crates/link-demo",
+]
+default-members = ["."]
+exclude = [
+    "tooling/napi/binding",
+    "examples/webview/app",
+    "examples/webview/provider",
+    "examples/webview/source",
+]
+resolver = "2"
+
+[features]
+default = []
+json = ["dep:jzon"]
+
+[dependencies]
+jzon = { package = "jzon-rs", git = "https://github.com/nglmercer/jzon-rs", rev = "af8269a0537406f690146b6c19ee08ad61ca60c2", features = ["strict"], optional = true }
+
+[dev-dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.157"
+tempfile = "=3.27.0"
+
+[[example]]
+name = "compare"
+required-features = ["json"]

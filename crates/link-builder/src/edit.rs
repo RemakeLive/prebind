@@ -7,7 +7,13 @@ use std::path::{Path, PathBuf};
 use link::distribution::MAX_INSTALLS;
 use toml_edit::{value, DocumentMut, Item, Table, TableLike};
 
-use crate::{build, install, invalid, usage};
+use crate::{
+    build,
+    cache::{self, Cache, Key},
+    fetch,
+    install::{self, Project},
+    invalid, usage,
+};
 
 const MAX_MANIFEST: usize = 1024 * 1024;
 
@@ -17,8 +23,21 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
     };
     let name = checked_name(name)?;
     let mut options_map = BTreeMap::new();
-    for pair in options.chunks(2) {
-        let [flag, arg] = pair else {
+    let mut cached = None;
+    let mut options = options;
+    while let [flag, rest @ ..] = options {
+        if flag == "--cached" {
+            let [contract, provider, remaining @ ..] = rest else {
+                return Err(usage());
+            };
+            if cached.is_some() {
+                return Err(usage());
+            }
+            cached = Some(Key::new(cache::word(contract)?, cache::word(provider)?)?);
+            options = remaining;
+            continue;
+        }
+        let [arg, remaining @ ..] = rest else {
             return Err(usage());
         };
         let flag = flag.to_str().ok_or_else(usage)?;
@@ -30,33 +49,51 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         {
             return Err(usage());
         }
+        options = remaining;
     }
-    let get = |flag| options_map.get(flag).copied().ok_or_else(usage);
     let host = install::current_host()?;
-    let pwd = std::env::current_dir()?;
-    let named = install::Named::read(&pwd.join(get("--contract")?), None)?;
+    let manifest = options_map
+        .remove("--manifest-path")
+        .map_or(Path::new("Cargo.toml"), Path::new);
+    let project = Project::open(manifest)?;
+    let mut manifest = Manifest::read(&project.manifest)?;
+    let mut target = Table::new();
+    let (named, contract_path, cache) = if options_map.is_empty() {
+        let key = match cached {
+            Some(key) => key,
+            None => fetch::selection(&project.root, name, &host)?.key,
+        };
+        let cache = Cache::open(&host)?;
+        let (named, _) = cache.read(&key)?;
+        target.insert("provider_sha256", value(&key.provider));
+        (named, None, Some((cache, key)))
+    } else {
+        if cached.is_some() || options_map.len() != 3 {
+            return Err(usage());
+        }
+        let get = |flag| options_map.get(flag).copied().ok_or_else(usage);
+        let pwd = std::env::current_dir()?;
+        let named = install::Named::read(&pwd.join(get("--contract")?), None)?;
+        let (provider, pin) = install::verify_provider(
+            &pwd.join(get("--provider")?),
+            cache::word(get("--sha256")?)?,
+            name,
+        )?;
+        let path = manifest_path(&project.root, &named.path)?.to_owned();
+        target.insert("path", value(manifest_path(&project.root, &provider)?));
+        target.insert("sha256", value(pin));
+        (named, Some(path), None)
+    };
     if named.artifact.name != name {
         return Err(invalid(
             "portable contract name does not match requested provider",
         ));
     }
-    let (provider, pin) = install::verify_provider(
-        &pwd.join(get("--provider")?),
-        get("--sha256")?.to_str().ok_or_else(usage)?,
-        name,
-    )?;
-    let mut manifest = Manifest::read(&pwd.join(get("--manifest-path")?))?;
-    let root = manifest.path.parent().expect("absolute manifest path");
-    let contract_path = manifest_path(root, &named.path)?;
-    let provider_path = manifest_path(root, &provider)?;
     let version = i64::from(named.artifact.version);
     let api = named.artifact.api.as_str();
     let link = link_item(&mut manifest.document, true)?
         .as_table_like_mut()
         .expect("checked table");
-    let mut target = Table::new();
-    target.insert("path", value(provider_path));
-    target.insert("sha256", value(pin));
     if let Some(entry) = link.get_mut(name) {
         let entry = entry
             .as_table_like_mut()
@@ -65,12 +102,14 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
             .get("contract_sha256")
             .and_then(Item::as_str)
             .is_some_and(|pin| pin.eq_ignore_ascii_case(&named.sha256))
-            && entry
-                .get("contract")
-                .and_then(Item::as_str)
-                .is_some_and(|path| {
-                    build::regular_file(&root.join(path)).is_ok_and(|actual| actual == named.path)
-                });
+            && match (contract_path.as_ref(), entry.get("contract")) {
+                (None, None) => true,
+                (Some(_), Some(path)) => path.as_str().is_some_and(|path| {
+                    build::regular_file(&project.root.join(path))
+                        .is_ok_and(|actual| actual == named.path)
+                }),
+                _ => false,
+            };
         if entry.get("version").and_then(Item::as_integer) != Some(version)
             || entry.get("api").and_then(Item::as_str) != Some(api)
             || !same_contract
@@ -99,23 +138,37 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         let mut entry = Table::new();
         entry.insert("version", value(version));
         entry.insert("api", value(api));
-        entry.insert("contract", value(contract_path));
+        if let Some(path) = contract_path {
+            entry.insert("contract", value(path));
+        }
         entry.insert("contract_sha256", value(named.sha256));
         entry.insert("targets", Item::Table(targets));
         link.insert(name, Item::Table(entry));
     }
-    manifest.save()?;
+    let claimed = match &cache {
+        Some((cache, key)) => cache.claim(key, &project.manifest)?,
+        None => false,
+    };
+    if let Err(error) = manifest.save() {
+        if let Some((cache, key)) = &cache {
+            if claimed {
+                cache.release(key, &project.manifest)?;
+            }
+        }
+        return Err(error);
+    }
     println!("configured={name}\ntarget={host}");
     Ok(())
 }
 
 pub(crate) fn remove(name: &OsStr, path: &Path) -> io::Result<()> {
     let name = checked_name(name)?;
-    let mut manifest = Manifest::read(&std::env::current_dir()?.join(path))?;
+    let project = Project::open(path)?;
+    let mut manifest = Manifest::read(&project.manifest)?;
     let item = link_item(&mut manifest.document, false)?;
     let table = item.as_table_like_mut().expect("checked table");
-    match table.get(name) {
-        Some(entry) if entry.is_table_like() => {}
+    let entry = match table.get(name) {
+        Some(entry) if entry.is_table_like() => entry.as_table_like().expect("checked table"),
         Some(_) => return Err(invalid("configured provider is not a table")),
         None => {
             return Err(io::Error::new(
@@ -123,7 +176,35 @@ pub(crate) fn remove(name: &OsStr, path: &Path) -> io::Result<()> {
                 format!("no configured provider named {name}"),
             ))
         }
-    }
+    };
+    let has_cached = entry
+        .get("targets")
+        .and_then(Item::as_table_like)
+        .is_some_and(|targets| {
+            targets
+                .iter()
+                .any(|(_, target)| target.get("provider_sha256").is_some())
+        });
+    let cache = if has_cached {
+        let host = install::current_host()?;
+        match entry
+            .get("targets")
+            .and_then(|targets| targets.get(&host))
+            .and_then(|target| target.get("provider_sha256"))
+            .and_then(Item::as_str)
+        {
+            Some(pin) => {
+                let contract = entry
+                    .get("contract_sha256")
+                    .and_then(Item::as_str)
+                    .ok_or_else(|| invalid("cached provider has no contract SHA-256"))?;
+                Some((Cache::open(&host)?, Key::new(contract, pin)?))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
     table.remove(name);
     if table.is_empty() {
         if let Some(table) = item.as_table_mut() {
@@ -132,6 +213,9 @@ pub(crate) fn remove(name: &OsStr, path: &Path) -> io::Result<()> {
         }
     }
     manifest.save()?;
+    if let Some((cache, key)) = cache {
+        cache.release(&key, &project.manifest)?;
+    }
     println!("removed={name}");
     Ok(())
 }

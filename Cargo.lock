@@ -300,6 +300,7 @@ dependencies = [
  "link",
  "link-codegen",
  "link-live",
+ "sha2",
  "syn 2.0.119",
  "tempfile",
  "toml_edit",

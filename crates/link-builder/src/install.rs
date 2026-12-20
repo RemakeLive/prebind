@@ -12,7 +12,11 @@ use link::serde::Deserialize;
 use link::{serde_json, Runtime, Value, MAX_FRAME, PROTOCOL_VERSION};
 use link_codegen::Artifact;
 
-use crate::{build, import, invalid, usage};
+use crate::{
+    build,
+    cache::{self, Cache, Key},
+    import, invalid, usage,
+};
 
 #[derive(Deserialize)]
 #[serde(crate = "link::serde", deny_unknown_fields)]
@@ -25,10 +29,10 @@ struct Provider {
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
-struct Target {
-    path: PathBuf,
-    sha256: String,
+#[serde(crate = "link::serde", untagged, deny_unknown_fields)]
+enum Target {
+    Local { path: PathBuf, sha256: String },
+    Cached { provider_sha256: String },
 }
 
 struct Configured {
@@ -38,13 +42,14 @@ struct Configured {
     source: PathBuf,
     pin: String,
     named: Option<Named>,
+    cached: Option<Key>,
 }
 
 pub(crate) struct Named {
     pub artifact: Artifact,
     pub sha256: String,
     pub path: PathBuf,
-    bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
 }
 
 impl Named {
@@ -99,19 +104,45 @@ pub(crate) fn verify_provider(path: &Path, pin: &str, name: &str) -> io::Result<
     Ok((path, pin))
 }
 
-pub fn manifest(args: &[OsString], required: bool) -> io::Result<&Path> {
+pub fn manifest(args: &[OsString]) -> io::Result<&Path> {
     match args {
         [flag, path] if flag == "--manifest-path" && !path.is_empty() => Ok(Path::new(path)),
-        [] if !required => Ok(Path::new("Cargo.toml")),
+        [] => Ok(Path::new("Cargo.toml")),
         _ => Err(usage()),
     }
 }
 
-fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Option<Vec<Configured>>)> {
-    let manifest = build::regular_file(&std::env::current_dir()?.join(manifest))?;
-    let root = manifest.parent().expect("absolute manifest").to_path_buf();
+pub(crate) struct Project {
+    pub manifest: PathBuf,
+    pub root: PathBuf,
+    _lock: fs::File,
+}
+
+impl Project {
+    pub fn open(manifest: &Path) -> io::Result<Self> {
+        if manifest.file_name() != Some(std::ffi::OsStr::new("Cargo.toml")) {
+            return Err(invalid("expected an explicit Cargo.toml manifest"));
+        }
+        let manifest = build::regular_file(&std::env::current_dir()?.join(manifest))?;
+        let root = manifest.parent().expect("absolute manifest").to_path_buf();
+        let lock = cache::lock(&root.join(".link-project.lock"))?;
+        Ok(Self {
+            manifest,
+            root,
+            _lock: lock,
+        })
+    }
+}
+
+fn configuration(
+    project: &Project,
+    host: &str,
+    cache: &mut Option<Cache>,
+) -> io::Result<Option<Vec<Configured>>> {
+    let manifest = &project.manifest;
+    let root = &project.root;
     let metadata = build::tool("cargo", "CARGO")
-        .current_dir(&root)
+        .current_dir(root)
         .args([
             "metadata",
             "--offline",
@@ -120,7 +151,7 @@ fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Option<Vec
             "--format-version=1",
             "--manifest-path",
         ])
-        .arg(&manifest)
+        .arg(manifest)
         .output()?;
     if !metadata.status.success() {
         return Err(invalid(format!(
@@ -138,13 +169,13 @@ fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Option<Vec
         .and_then(|packages| {
             packages.iter().find(|package| {
                 package["manifest_path"].as_str().is_some_and(|path| {
-                    std::fs::canonicalize(path).is_ok_and(|actual| actual == manifest)
+                    std::fs::canonicalize(path).is_ok_and(|actual| actual == *manifest)
                 })
             })
         })
         .ok_or_else(|| invalid("expected a Cargo package manifest, not a virtual workspace"))?;
     let Some(value) = package["metadata"].get("link") else {
-        return Ok((root, None));
+        return Ok(None);
     };
     let providers: BTreeMap<String, Provider> = serde_json::from_value(value.clone())?;
     if providers.len() > MAX_INSTALLS {
@@ -157,34 +188,57 @@ fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Option<Vec
             return Err(invalid("provider version must be positive"));
         }
         import::ident(&provider.api)?;
-        let named = match (&provider.contract, provider.contract_sha256.as_deref()) {
-            (None, None) => None,
-            (Some(path), Some(pin))
-                if !path.as_os_str().is_empty() && distribution::valid_pin(pin) =>
-            {
-                let named = Named::read(&root.join(path), Some(pin))?;
-                let artifact = &named.artifact;
-                if artifact.name != name
-                    || artifact.version != provider.version
-                    || artifact.api != provider.api
-                {
-                    return Err(invalid(format!(
-                        "portable contract identity does not match metadata for {name}"
-                    )));
-                }
-                Some(named)
-            }
-            _ => {
-                return Err(invalid(
-                    "expected both a portable contract path and its SHA-256 pin",
-                ))
-            }
-        };
         let target = provider
             .targets
             .get(host)
             .ok_or_else(|| invalid(format!("no target {host} for {name}")))?;
-        let (source, pin) = verify_provider(&root.join(&target.path), &target.sha256, &name)?;
+        let (source, pin, named, cached) = match target {
+            Target::Local { path, sha256 } => {
+                let named = match (&provider.contract, provider.contract_sha256.as_deref()) {
+                    (None, None) => None,
+                    (Some(path), Some(pin))
+                        if !path.as_os_str().is_empty() && distribution::valid_pin(pin) =>
+                    {
+                        Some(Named::read(&root.join(path), Some(pin))?)
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "expected both a portable contract path and its SHA-256 pin",
+                        ))
+                    }
+                };
+                let (source, pin) = verify_provider(&root.join(path), sha256, &name)?;
+                (source, pin, named, None)
+            }
+            Target::Cached { provider_sha256 } => {
+                if provider.contract.is_some() {
+                    return Err(invalid(
+                        "cached providers cannot also use local contract paths",
+                    ));
+                }
+                let contract = provider
+                    .contract_sha256
+                    .as_deref()
+                    .ok_or_else(|| invalid("cached provider has no contract SHA-256"))?;
+                let key = Key::new(contract, provider_sha256)?;
+                if cache.is_none() {
+                    *cache = Some(Cache::open(host)?);
+                }
+                let (named, source) = cache.as_ref().expect("open cache").read(&key)?;
+                (source, key.provider.clone(), Some(named), Some(key))
+            }
+        };
+        if let Some(named) = &named {
+            let artifact = &named.artifact;
+            if artifact.name != name
+                || artifact.version != provider.version
+                || artifact.api != provider.api
+            {
+                return Err(invalid(format!(
+                    "portable contract identity does not match metadata for {name}"
+                )));
+            }
+        }
         configured.push(Configured {
             name,
             version: provider.version,
@@ -192,22 +246,25 @@ fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Option<Vec
             source,
             pin,
             named,
+            cached,
         });
     }
-    Ok((root, Some(configured)))
+    Ok(Some(configured))
 }
 
 pub fn install(manifest: &Path) -> io::Result<()> {
     let host = current_host()?;
-    let (root, configured) = configuration(manifest, &host)?;
-    let configured =
-        configured.ok_or_else(|| invalid("no package.metadata.link table configured"))?;
-    let managed = private_tree(&root, Path::new(".link"))?;
+    let project = Project::open(manifest)?;
+    let mut cache = None;
+    let configured = configuration(&project, &host, &mut cache)?
+        .ok_or_else(|| invalid("no package.metadata.link table configured"))?;
+    let root = &project.root;
+    let managed = private_tree(root, Path::new(".link"))?;
     let lock_path = managed.join("link.lock");
     let old = match fs::symlink_metadata(&lock_path) {
         Ok(_) => {
-            let lock = Lock::read(&root, &host)?;
-            lock.verify(&root, true)?;
+            let lock = Lock::read(root, &host)?;
+            lock.verify(root, true)?;
             Some(lock)
         }
         Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -218,6 +275,12 @@ pub fn install(manifest: &Path) -> io::Result<()> {
     let mut files = Vec::new();
     let mut modules = String::new();
     for provider in configured {
+        if let Some(key) = &provider.cached {
+            cache
+                .as_ref()
+                .expect("open cache")
+                .claim(key, &project.manifest)?;
+        }
         let relative = distribution::relative_artifact(&host, &provider.name, &provider.pin);
         let path = managed.join(&relative);
         private_tree(
@@ -284,7 +347,7 @@ pub fn install(manifest: &Path) -> io::Result<()> {
         write_immutable(&dir.join(name), &body)?;
     }
     lock.validate(&host)?;
-    lock.verify(&root, true)?;
+    lock.verify(root, true)?;
     let mut body = serde_json::to_vec_pretty(&lock)?;
     body.push(b'\n');
     if body.len() > MAX_LOCK {
@@ -317,7 +380,10 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
         .map(|version| version.trim().to_owned())
         .unwrap_or_else(|| "unavailable".into());
     println!("host={host}\nprotocol={PROTOCOL_VERSION}\nbun={bun}");
-    let (root, configured) = configuration(manifest, &host)?;
+    let project = Project::open(manifest)?;
+    let mut cache = None;
+    let configured = configuration(&project, &host, &mut cache)?;
+    let root = &project.root;
     let Some(configured) = configured else {
         match fs::symlink_metadata(root.join(".link/link.lock")) {
             Ok(_) => {
@@ -331,7 +397,7 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
         println!("installation=not configured");
         return Ok(());
     };
-    let lock = Lock::read(&root, &host)?;
+    let lock = Lock::read(root, &host)?;
     if lock.index.entries.len() != configured.len() {
         return Err(invalid("installed names differ from package metadata"));
     }
@@ -347,7 +413,7 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
         }
     }
     for ((contract, entry), provider) in lock
-        .verify(&root, true)?
+        .verify(root, true)?
         .into_iter()
         .zip(&lock.index.entries)
         .zip(configured)
@@ -382,26 +448,14 @@ pub(crate) fn current_host() -> io::Result<String> {
     Ok(host)
 }
 
-fn private_tree(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+pub(crate) fn private_tree(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     let mut path = root.to_path_buf();
     for component in relative.components() {
         let std::path::Component::Normal(name) = component else {
             return Err(invalid("invalid managed path"));
         };
         path.push(name);
-        let create = fs::DirBuilder::new();
-        #[cfg(unix)]
-        let create = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut create = create;
-            create.mode(0o700);
-            create
-        };
-        match create.create(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
+        create_private_dir(&path)?;
         let info = fs::symlink_metadata(&path)?;
         if !info.is_dir() || build::symlink(&info) {
             return Err(invalid("managed directory must not be a symlink"));
@@ -417,6 +471,22 @@ fn private_tree(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(path)
+}
+
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    let create = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let create = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut create = create;
+        create.mode(0o700);
+        create
+    };
+    match create.create(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn write_temp(path: &Path, body: &[u8], immutable: bool) -> io::Result<tempfile::NamedTempFile> {
@@ -435,12 +505,11 @@ fn write_temp(path: &Path, body: &[u8], immutable: bool) -> io::Result<tempfile:
     Ok(temp)
 }
 
-fn write_immutable(path: &Path, body: &[u8]) -> io::Result<()> {
+pub(crate) fn write_immutable(path: &Path, body: &[u8]) -> io::Result<()> {
     match write_temp(path, body, true)?.persist_noclobber(path) {
         Ok(_) => Ok(()),
         Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
-            let existing = build::regular_file(path)?;
-            if fs::metadata(&existing)?.len() == body.len() as u64 && fs::read(existing)? == body {
+            if cache::read_bounded(path, body.len())? == body {
                 Ok(())
             } else {
                 Err(invalid(

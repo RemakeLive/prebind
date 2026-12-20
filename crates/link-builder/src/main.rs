@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod cache;
 mod edit;
+mod fetch;
 mod import;
 mod install;
 mod modules_dev;
@@ -19,12 +21,12 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [cmd, args @ ..] if cmd == "build" => build::run(build::parse(args)?),
-        [cmd, args @ ..] if cmd == "install" => install::install(install::manifest(args, true)?),
+        [cmd, args @ ..] if cmd == "install" => install::install(install::manifest(args)?),
+        [cmd, args @ ..] if cmd == "cache" => cache::run(args),
+        [cmd, name, args @ ..] if cmd == "fetch" => fetch::run(name, install::manifest(args)?),
         [cmd, args @ ..] if cmd == "add" => edit::add(args),
-        [cmd, name, args @ ..] if cmd == "remove" => {
-            edit::remove(name, install::manifest(args, true)?)
-        }
-        [cmd, args @ ..] if cmd == "doctor" => install::doctor(install::manifest(args, false)?),
+        [cmd, name, args @ ..] if cmd == "remove" => edit::remove(name, install::manifest(args)?),
+        [cmd, args @ ..] if cmd == "doctor" => install::doctor(install::manifest(args)?),
         [cmd, mode, args @ ..] if cmd == "dev" && mode == "modules" => modules_dev::run(args),
         [cmd, args @ ..] if cmd == "dev" => bun_script(args, false),
         [cmd, args @ ..] if cmd == "bench" => bun_script(args, true),
@@ -124,5 +126,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite]|provider] | add NAME --manifest-path PATH --contract FILE --provider EXE --sha256 PIN | remove NAME --manifest-path PATH | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--once] | bench [probe|resources|common]")
+        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite]|provider] | add NAME [--manifest-path PATH] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--once] | bench [probe|resources|common]")
 }

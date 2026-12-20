@@ -2,4 +2,6 @@ dist/
 target/
 node_modules/
 .link/
+.link-project.lock
+.link-fetch-*/
 /examples/imported/src/imported.rs

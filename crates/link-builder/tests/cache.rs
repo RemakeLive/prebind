@@ -1,0 +1,432 @@
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use link::distribution::{self, hash, Lock};
+
+const SOURCE: &str = r#"
+#[link::library(name = "echo", version = 1)]
+pub trait Echo {
+    fn echo(&mut self, text: String) -> link::Result<String>;
+}
+"#;
+const FIXTURE: &str = r#"
+use std::io::{self, Read, Write};
+fn frame(out: &mut impl Write, flag: u32, bytes: &[u8]) -> io::Result<()> {
+    out.write_all(&(flag | bytes.len() as u32).to_le_bytes())?;
+    out.write_all(bytes)?;
+    out.flush()
+}
+fn main() -> io::Result<()> {
+    if std::env::current_exe()?.file_stem().unwrap() == "gh" {
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        return match words.as_slice() {
+            ["release", "download", "v1", "--repo", "test/fixture", "--pattern", asset, "--output", "-"] => {
+                let src = match *asset {
+                    "contract.json" => "MOCK_CONTRACT",
+                    "provider.bin" => "MOCK_PROVIDER",
+                    _ => panic!("unexpected asset"),
+                };
+                io::copy(&mut std::fs::File::open(std::env::var_os(src).unwrap())?, &mut io::stdout())?;
+                Ok(())
+            }
+            ["attestation", "verify", file, "--repo", "test/fixture"] => {
+                let file = std::path::Path::new(file).file_name().unwrap();
+                let mut log = std::fs::OpenOptions::new().append(true).create(true).open(std::env::var_os("MOCK_LOG").unwrap())?;
+                writeln!(log, "{}", file.to_string_lossy())?;
+                if file == "provider" && std::env::var_os("MOCK_REJECT").is_some() {
+                    return Err(io::Error::other("private gh stderr must not be forwarded"));
+                }
+                Ok(())
+            }
+            _ => panic!("unexpected gh invocation"),
+        };
+    }
+    let mut out = io::stdout().lock();
+    let mut input = io::stdin().lock();
+    frame(&mut out, 0, env!("MOCK_HELLO").as_bytes())?;
+    loop {
+        let mut header = [0; 4];
+        match input.read_exact(&mut header) {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            other => other?,
+        }
+        let size = u32::from_le_bytes(header);
+        assert_eq!(size >> 31, 1);
+        let mut body = vec![0; (size & 0x7fff_ffff) as usize];
+        input.read_exact(&mut body)?;
+        assert_eq!(body[..6], [0, 0, 0, 0, 0, 0x91]);
+        body[5] = 0;
+        frame(&mut out, 1 << 31, &body[5..])?;
+    }
+}
+"#;
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    provider: PathBuf,
+    contract: PathBuf,
+    pin: String,
+    contract_pin: String,
+}
+
+impl Fixture {
+    fn new() -> io::Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let source = root.join("provider.rs");
+        let contract = root.join("contract.json");
+        let provider = root.join(format!("echo{}", env::consts::EXE_SUFFIX));
+        let artifact = link_codegen::export(SOURCE, "Echo", "1.0.0")?;
+        let named = link::serde_json::to_vec(&artifact)?;
+        fs::write(&source, FIXTURE)?;
+        fs::write(&contract, &named)?;
+        let hello = link::serde_json::json!({
+            "kind":"hello", "protocol":link::PROTOCOL_VERSION, "contract": artifact.contract()?
+        });
+        ok(
+            Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg(&source)
+                .arg("-o")
+                .arg(&provider)
+                .env("MOCK_HELLO", hello.to_string())
+                .output()?,
+        );
+        let pin = link::digest(&provider)?;
+        Ok(Self {
+            _temp: temp,
+            root,
+            provider,
+            contract,
+            pin,
+            contract_pin: hash(&named),
+        })
+    }
+
+    fn project(&self, name: &str) -> io::Result<PathBuf> {
+        let project = self.root.join(name);
+        fs::create_dir(&project)?;
+        fs::write(project.join("Cargo.toml"), format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\" # preserve\nedition = \"2021\"\n[workspace]\n[lib]\npath = \"lib.rs\"\n"
+        ))?;
+        fs::write(project.join("lib.rs"), "")?;
+        fs::write(
+            project.join("Cargo.lock"),
+            format!("version = 4\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        )?;
+        Ok(project)
+    }
+
+    fn cache(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+
+    fn cli(&self, at: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_link-builder"));
+        command
+            .current_dir(at)
+            .env("LINK_CACHE_DIR", self.cache())
+            .env("CARGO_NET_OFFLINE", "true");
+        command
+    }
+
+    fn put(&self) -> Command {
+        let mut command = self.cli(&self.root);
+        command
+            .args(["cache", "put"])
+            .arg(&self.contract)
+            .arg(&self.provider)
+            .arg(&self.pin);
+        command
+    }
+
+    fn add(&self, project: &Path) -> Command {
+        let mut command = self.cli(project);
+        command.args(["add", "echo", "--cached", &self.contract_pin, &self.pin]);
+        command
+    }
+
+    fn clean(&self, apply: bool) -> Command {
+        let mut command = self.cli(&self.root);
+        command.args(["cache", "remove", &self.contract_pin, &self.pin]);
+        if apply {
+            command.arg("--apply");
+        }
+        command
+    }
+
+    fn entry(&self) -> PathBuf {
+        self.cache()
+            .join(distribution::TARGET)
+            .join(&self.contract_pin)
+            .join(&self.pin)
+    }
+
+    fn catalog(&self, project: &Path, target: &str, release: &str) -> io::Result<()> {
+        fs::write(project.join("Link.toml"), format!(
+            "[providers.echo.targets.{target}]\ncontract_sha256 = \"{}\"\nprovider_sha256 = \"{}\"\n{release}",
+            self.contract_pin, self.pin
+        ))
+    }
+}
+
+fn ok(result: Output) -> String {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn rejected(result: Output, reason: &str) -> String {
+    assert!(
+        !result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(stderr.contains(reason), "{stderr}");
+    stderr
+}
+
+fn overwrite(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    fs::write(path, bytes)
+}
+
+#[test]
+fn cached_add_install_doctor_and_cleanup_are_portable_across_projects() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let project = f.project("first")?;
+    let other = f.project("second")?;
+    rejected(f.cli(&other).args(["add", "echo"]).output()?, "NotFound");
+    assert!(!f.cache().exists());
+    let a = f
+        .put()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let b = f
+        .put()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    ok(a.wait_with_output()?);
+    ok(b.wait_with_output()?);
+    assert!(ok(f.clean(false).output()?).starts_with("would remove"));
+    assert!(f.entry().is_dir());
+
+    let double = f
+        .add(&project)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let second = f
+        .add(&project)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let first = double.wait_with_output()?;
+    let second = second.wait_with_output()?;
+    let (success, duplicate) = if first.status.success() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    ok(success);
+    rejected(duplicate, "already configured");
+    f.catalog(&other, "invalid-target", "")?;
+    rejected(
+        f.cli(&other).args(["add", "echo"]).output()?,
+        "no Link.toml target",
+    );
+    f.catalog(&other, distribution::TARGET, "")?;
+    ok(f.cli(&other).args(["add", "echo"]).output()?);
+    for project in [&project, &other] {
+        let text = fs::read_to_string(project.join("Cargo.toml"))?;
+        assert!(text.contains("version = \"0.1.0\" # preserve"));
+        assert!(text.contains(&format!("contract_sha256 = \"{}\"", f.contract_pin)));
+        assert!(text.contains(&format!("provider_sha256 = \"{}\"", f.pin)));
+        assert!(!text.contains(&f.root.to_string_lossy().to_string()));
+    }
+    assert!(ok(f.cli(&project).args(["cache", "list"]).output()?).contains("echo v1"));
+    fs::remove_file(&f.provider)?;
+    fs::remove_file(&f.contract)?;
+    let install = f
+        .cli(&project)
+        .arg("install")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    rejected(f.clean(true).output()?, "referenced by a project");
+    ok(install.wait_with_output()?);
+    ok(f.cli(&other).arg("install").output()?);
+    for project in [&project, &other] {
+        assert!(ok(f.cli(project).arg("doctor").output()?).contains("installation=verified"));
+        let lock = Lock::read(project, distribution::TARGET)?;
+        let registry = link::Registry::installed(project)?;
+        let mut runtime = registry.dynamic("echo", 1, std::time::Duration::from_secs(5))?;
+        let [id] = runtime.bind(lock.verify(project, true)?.remove(0), ["echo"])?;
+        assert_eq!(runtime.call_typed::<String>(id, ("cached",))?, "cached");
+    }
+    let source = fs::read_dir(f.entry())?
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with(".lite.rs"))
+        .expect("AOT source");
+    let original = fs::read(&source)?;
+    overwrite(&source, b"tampered source")?;
+    rejected(
+        f.cli(&project).arg("doctor").output()?,
+        "deterministic generation",
+    );
+    rejected(
+        f.cli(&project).arg("install").output()?,
+        "deterministic generation",
+    );
+    overwrite(&source, &original)?;
+    let body = fs::read_to_string(project.join("Cargo.toml"))?;
+    fs::write(
+        project.join("Cargo.toml"),
+        body.replace(distribution::TARGET, "foreign-target"),
+    )?;
+    rejected(f.cli(&project).arg("doctor").output()?, "no target");
+    fs::write(project.join("Cargo.toml"), body)?;
+    ok(f.cli(&project).args(["remove", "echo"]).output()?);
+    rejected(f.clean(true).output()?, "referenced by a project");
+    ok(f.cli(&other).args(["remove", "echo"]).output()?);
+    ok(f.clean(true).output()?);
+    assert!(!f.entry().exists());
+    assert!(ok(f.cli(&project).arg("install").output()?).contains("installed=0"));
+    Ok(())
+}
+
+#[test]
+fn pinned_cache_rejects_forged_executables_and_tampered_contracts() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let mut bytes = fs::read(&f.provider)?;
+    let index = if cfg!(windows) {
+        u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize + 4
+    } else {
+        18
+    };
+    let wrong_host = f.root.join("foreign");
+    bytes[index] ^= 0xff;
+    fs::write(&wrong_host, &bytes)?;
+    rejected(
+        f.cli(&f.root)
+            .args(["cache", "put"])
+            .arg(&f.contract)
+            .arg(&wrong_host)
+            .arg(hash(&bytes))
+            .output()?,
+        "host architecture",
+    );
+    let project = f.project("tamper")?;
+    ok(f.put().output()?);
+    let contract = f.entry().join("contract.json");
+    let original = fs::read(&contract)?;
+    overwrite(&contract, b"{}")?;
+    rejected(f.add(&project).output()?, "contract pin mismatch");
+    overwrite(&contract, &original)?;
+    let provider = f.entry().join(if cfg!(windows) {
+        "provider.exe"
+    } else {
+        "provider"
+    });
+    let mut original = fs::read(&provider)?;
+    original.push(0);
+    overwrite(&provider, &original)?;
+    rejected(f.add(&project).output()?, "provider pin mismatch");
+    #[cfg(unix)]
+    {
+        let symlink = f.root.join("cache-symlink");
+        std::os::unix::fs::symlink(f.cache(), &symlink)?;
+        rejected(
+            f.cli(&project)
+                .args(["cache", "list"])
+                .env("LINK_CACHE_DIR", symlink)
+                .output()?,
+            "symlink",
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fetch_checks_exact_release_assets_pins_and_both_attestations_before_publish() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let project = f.project("fetch")?;
+    let gh = f.root.join(format!("gh{}", env::consts::EXE_SUFFIX));
+    fs::copy(&f.provider, gh)?;
+    let paths = env::join_paths(
+        std::iter::once(f.root.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let log = f.root.join("gh.log");
+    let release = "repo = \"test/fixture\"\ntag = \"v1\"\ncontract_asset = \"contract.json\"\nprovider_asset = \"provider.bin\"\n";
+    let fetch = || {
+        let mut command = f.cli(&project);
+        command
+            .args(["fetch", "echo"])
+            .env("PATH", &paths)
+            .env("MOCK_LOG", &log)
+            .env("MOCK_CONTRACT", &f.contract)
+            .env("MOCK_PROVIDER", &f.provider);
+        command
+    };
+    f.catalog(
+        &project,
+        distribution::TARGET,
+        &release.replace("provider.bin", "provider.*"),
+    )?;
+    rejected(fetch().output()?, "exact");
+    f.catalog(&project, distribution::TARGET, release)?;
+    rejected(
+        f.cli(&project)
+            .args(["add", "echo"])
+            .env("PATH", &paths)
+            .output()?,
+        "NotFound",
+    );
+    assert!(!log.exists());
+    let wrong = f.root.join("wrong-contract.json");
+    fs::write(&wrong, b"{}")?;
+    rejected(
+        fetch().env("MOCK_CONTRACT", &wrong).output()?,
+        "contract pin mismatch",
+    );
+    assert!(!log.exists());
+    assert!(!f.entry().exists());
+    let oversized = f.root.join("oversized-contract.json");
+    fs::File::create(&oversized)?.set_len(link_codegen::MAX_INPUT as u64 + 1)?;
+    rejected(
+        fetch().env("MOCK_CONTRACT", &oversized).output()?,
+        "asset exceeds size limit",
+    );
+    assert!(!log.exists());
+    assert!(!f.entry().exists());
+    let error = rejected(
+        fetch().env("MOCK_REJECT", "1").output()?,
+        "attestation verification failed",
+    );
+    assert!(!error.contains("private gh stderr"));
+    assert_eq!(fs::read_to_string(&log)?, "contract.json\nprovider\n");
+    assert!(!f.entry().exists());
+    fs::remove_file(&log)?;
+    ok(fetch().output()?);
+    assert_eq!(fs::read_to_string(&log)?, "contract.json\nprovider\n");
+    ok(f.cli(&project).args(["add", "echo"]).output()?);
+    ok(f.cli(&project).arg("install").output()?);
+    Ok(())
+}

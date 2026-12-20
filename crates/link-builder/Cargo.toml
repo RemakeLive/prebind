@@ -8,6 +8,7 @@ publish = false
 link = { path = "../link", default-features = false, features = ["distribution"] }
 link-codegen = { path = "../link-codegen" }
 link-live = { path = "../link-live" }
+sha2 = "=0.10.9"
 syn = { version = "=2.0.119", features = ["full"] }
 tempfile = "=3.27.0"
 toml_edit = "=0.25.21"

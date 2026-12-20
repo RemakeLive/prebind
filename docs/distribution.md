@@ -1,8 +1,9 @@
 # Local distribution with `cargo link`
 
-Run these commands from the `linux-link` checkout. This is a local installer;
-it does not download providers, publish anything, or search for a matching
-binary. Building the Rust tools requires their normal Cargo dependencies.
+Run these commands from the `linux-link` checkout. Installation is local and
+offline: it never downloads, publishes, or searches for a matching binary.
+Building the Rust tools requires their normal Cargo dependencies. The
+separate `fetch` command is the only network opt-in described here.
 
 ## Add a portable contract
 
@@ -49,6 +50,90 @@ not delete old artifacts and cannot revoke a provider already opened by a
 running process. A previously compiled `users::installed` call rejects the
 new generation; remove the corresponding `import!` from the app before
 rebuilding.
+
+## Reuse a pinned provider offline
+
+Opt in to the per-user cache by putting an independently authorized provider
+and the named contract into it. No credentials or provider launch are needed
+for `put` or `add`. From the checkout, using the artifact and pin from the
+previous section:
+
+```sh
+# Optional: use an isolated cache rather than your normal per-user cache.
+export LINK_CACHE_DIR="$PWD/target/link-cache-demo"
+cargo link cache put target/users.json EXE PIN
+
+# Use the two SHA-256 values printed by put, in the indicated order.
+cargo link add users --cached CONTRACT_SHA256 PROVIDER_SHA256 --manifest-path APP/Cargo.toml
+cargo link install --manifest-path APP/Cargo.toml
+cargo link doctor --manifest-path APP/Cargo.toml
+```
+
+Repeat `add` and `install` for another package to reuse the same entry. The
+package manifest records the contract hash and the exact host target's
+provider hash, not an absolute path to another user's files. `install` copies
+the verified executable into the project and generates bindings from the
+verified contract, not from the cache's copies of the generated source.
+`doctor` rechecks the cache and installed generation offline. Either command
+fails on missing or altered assets instead of falling back to another source.
+Run `cargo link install` from a package directory to use its `Cargo.toml`.
+The CLI uses a stable `.link-project.lock` file beside that manifest to
+serialize concurrent commands. Leave it in place and exclude it from source
+control along with `.link/`.
+
+On Linux the default cache is `$XDG_CACHE_HOME/link` or `$HOME/.cache/link`;
+on Windows it is `%LOCALAPPDATA%\link`. Set `LINK_CACHE_DIR` to an absolute
+private directory to override either. The cache checks executable format and
+architecture for x86-64 and AArch64 Linux ELF and Windows PE. The target is
+the builder's exact Rust host triple; executable headers cannot establish
+the libc, dependencies, or portable service identity. `install` still
+verifies the pinned child's handshake and wire signatures. Windows uses
+the current user's inherited directory ACLs; configure a private ACL on
+override directories. Cache paths must not use symlinks or junctions.
+
+`cargo link cache list` shows verified entries for the current host.
+`cargo link cache remove CONTRACT_SHA256 PROVIDER_SHA256` is a dry run.
+Add `--apply` to remove that exact entry if no registered package uses it.
+Use `cargo link remove NAME` from each referring package before cleaning.
+Installed generations contain their own copies and do not reference the
+cache. Moves, hand-edited manifests, and interrupted commands can leave
+conservative reference records; remove an entry from its original package
+before moving it. Copied manifests register their reference on installation.
+There is no automatic pruning. The cache is for one trusted local account;
+it does not isolate programs running as that user.
+
+## Use an explicit project catalog and optional GitHub fetch
+
+For `cargo link add users` without hashes on the command line, put a trusted
+`Link.toml` beside the package manifest. It resolves only the exact selected
+name and host target. The two pins are sufficient for offline use:
+
+```toml
+[providers.users.targets.x86_64-unknown-linux-gnu]
+contract_sha256 = "CONTRACT_SHA256"
+provider_sha256 = "PROVIDER_SHA256"
+```
+
+To opt into fetching an attested GitHub Release instead of a local `put`,
+add all four fields to the **same** target table:
+
+```toml
+repo = "OWNER/REPOSITORY"
+tag = "v1.0.0"
+contract_asset = "users.json"
+provider_asset = "users-linux-x86_64"
+```
+
+Run `cargo link fetch users` explicitly (from the project, or with
+`--manifest-path APP/Cargo.toml`). It uses the `gh` executable on `PATH`
+with prompting disabled. It downloads only the two exact named assets,
+checks the independently authorized hashes, and requires successful
+`gh attestation verify --repo` for both before publishing the entry locally.
+The contract must name the selected provider. Downloads are bounded to
+1 MiB for the contract and 128 MiB for the executable, with a 60-second
+deadline per command. `fetch` does not edit the project or expose
+authentication details. No `gh` login or GitHub access is needed for offline
+`put`, `add`, `install`, `doctor`, or cache maintenance.
 
 ## Install and run the catalog template
 

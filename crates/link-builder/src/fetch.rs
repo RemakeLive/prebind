@@ -1,0 +1,246 @@
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use toml_edit::{DocumentMut, Item, TableLike};
+
+use crate::{
+    cache::{self, Cache, Key},
+    install::{self, Named, Project},
+    invalid,
+};
+
+const DEADLINE: Duration = Duration::from_secs(60);
+
+pub(crate) struct Selection {
+    pub key: Key,
+    release: Option<Release>,
+}
+
+struct Release {
+    repo: String,
+    tag: String,
+    contract_asset: String,
+    provider_asset: String,
+}
+
+pub(crate) fn selection(root: &Path, name: &str, host: &str) -> io::Result<Selection> {
+    install::module_name(name)?;
+    let bytes = cache::read_bounded(&root.join("Link.toml"), link_codegen::MAX_INPUT)?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| invalid(error.to_string()))?;
+    let spec = text
+        .parse::<DocumentMut>()
+        .map_err(|error| invalid(error.to_string()))?;
+    let providers = spec
+        .get("providers")
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| invalid("expected a providers table in Link.toml"))?;
+    if spec.len() != 1 || providers.len() > link::distribution::MAX_INSTALLS {
+        return Err(invalid("invalid Link.toml provider catalog"));
+    }
+    let targets = providers
+        .get(name)
+        .and_then(Item::as_table_like)
+        .filter(|entry| entry.len() == 1)
+        .and_then(|entry| entry.get("targets"))
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| invalid(format!("no explicit Link.toml targets for {name}")))?;
+    let target = targets
+        .get(host)
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| invalid(format!("no Link.toml target {host} for {name}")))?;
+    let key = Key::new(
+        field(target, "contract_sha256")?,
+        field(target, "provider_sha256")?,
+    )?;
+    let release = match target.len() {
+        2 => None,
+        6 => {
+            let repo = field(target, "repo")?;
+            let (owner, repository) = repo
+                .split_once('/')
+                .ok_or_else(|| invalid("expected repo OWNER/REPOSITORY"))?;
+            let tag = field(target, "tag")?;
+            let contract_asset = field(target, "contract_asset")?;
+            let provider_asset = field(target, "provider_asset")?;
+            for label in [owner, repository, tag, contract_asset, provider_asset] {
+                if !label_is_exact(label) {
+                    return Err(invalid("expected an exact, simple GitHub release name"));
+                }
+            }
+            if contract_asset == provider_asset {
+                return Err(invalid(
+                    "contract and provider release assets must be distinct",
+                ));
+            }
+            Some(Release {
+                repo: repo.into(),
+                tag: tag.into(),
+                contract_asset: contract_asset.into(),
+                provider_asset: provider_asset.into(),
+            })
+        }
+        _ => {
+            return Err(invalid(
+                "expected only pins or pins and all four release fields",
+            ))
+        }
+    };
+    Ok(Selection { key, release })
+}
+
+fn field<'a>(target: &'a dyn TableLike, key: &str) -> io::Result<&'a str> {
+    target
+        .get(key)
+        .and_then(Item::as_str)
+        .ok_or_else(|| invalid(format!("expected {key} in Link.toml target")))
+}
+
+fn label_is_exact(value: &str) -> bool {
+    value.len() <= 128
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+pub(crate) fn run(name: &OsStr, manifest: &Path) -> io::Result<()> {
+    let name = cache::word(name)?;
+    let host = install::current_host()?;
+    let project = Project::open(manifest)?;
+    let Selection { key, release } = selection(&project.root, name, &host)?;
+    let release = release
+        .ok_or_else(|| invalid("fetch requires explicit GitHub release settings in Link.toml"))?;
+    let download = cache::private_temp(&project.root, ".link-fetch-")?;
+    let contract = download.path().join("contract.json");
+    let provider = download.path().join("provider");
+    drop(project);
+    release.download(
+        &release.contract_asset,
+        &contract,
+        link_codegen::MAX_INPUT as u64,
+    )?;
+    release.download(&release.provider_asset, &provider, cache::MAX_EXE)?;
+    let named = Named::read(&contract, Some(&key.contract))?;
+    if named.artifact.name != name {
+        return Err(invalid(
+            "downloaded contract does not name the selected provider",
+        ));
+    }
+    cache::verify_executable(&provider, &key.provider)?;
+    release.attest(&contract)?;
+    release.attest(&provider)?;
+    // Reopen the inputs after invoking the external verifier.
+    let named = Named::read(&contract, Some(&key.contract))?;
+    let key = Cache::open(&host)?.put(&named, &provider, &key.provider)?;
+    cache::print_key(&key, &host);
+    Ok(())
+}
+
+impl Release {
+    fn download(&self, asset: &str, path: &Path, cap: u64) -> io::Result<()> {
+        let mut file = File::create_new(path)?;
+        let mut child = gh()
+            .args([
+                "release",
+                "download",
+                &self.tag,
+                "--repo",
+                &self.repo,
+                "--pattern",
+                asset,
+                "--output",
+                "-",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut pipe = child.stdout.take().expect("piped stdout").take(cap + 1);
+        thread::scope(|scope| {
+            let read = scope.spawn(move || -> io::Result<()> {
+                if io::copy(&mut pipe, &mut file)? > cap {
+                    return Err(invalid("release asset exceeds size limit"));
+                }
+                file.flush()
+            });
+            let start = Instant::now();
+            while !read.is_finished() {
+                if start.elapsed() >= DEADLINE {
+                    stop(&mut child);
+                    return Err(timed_out());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let result = read
+                .join()
+                .map_err(|_| io::Error::other("release reader panicked"))
+                .and_then(|result| result);
+            if result.is_err() {
+                stop(&mut child);
+                return result;
+            }
+            wait(&mut child, start, "GitHub release download failed")
+        })
+    }
+
+    fn attest(&self, path: &Path) -> io::Result<()> {
+        let mut child = gh()
+            .args(["attestation", "verify"])
+            .arg(path)
+            .args(["--repo", &self.repo])
+            .spawn()?;
+        wait(
+            &mut child,
+            Instant::now(),
+            "GitHub release attestation verification failed",
+        )
+    }
+}
+
+fn gh() -> Command {
+    let mut command = Command::new("gh");
+    command
+        .env("GH_HOST", "github.com")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "GitHub release command exceeded 60 seconds",
+    )
+}
+
+fn wait(child: &mut Child, start: Instant, failure: &str) -> io::Result<()> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err(invalid(failure)),
+            Ok(None) if start.elapsed() < DEADLINE => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                stop(child);
+                return Err(timed_out());
+            }
+            Err(error) => {
+                stop(child);
+                return Err(error);
+            }
+        }
+    }
+}

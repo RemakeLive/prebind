@@ -58,6 +58,30 @@ impl<'a> Types<'a> {
                     self.lower(inner, api)?
                 ))
             }
+            Type::Tuple(items) => {
+                let items = items
+                    .iter()
+                    .map(|item| self.lower(item, api))
+                    .collect::<io::Result<Vec<_>>>()?;
+                return Ok(format!("({},)", items.join(", ")));
+            }
+            Type::Array { element, len } => {
+                return Ok(format!("[{}; {len}]", self.lower(element, api)?));
+            }
+            Type::Union(variants) => {
+                if let [err, ok] = variants.as_slice() {
+                    if let (Some(error), Some(value)) = (&err.payload, &ok.payload) {
+                        if err.name == "Err" && ok.name == "Ok" {
+                            return Ok(format!(
+                                "::link::Outcome<{}, {}>",
+                                self.lower(value, api)?,
+                                self.lower(error, api)?,
+                            ));
+                        }
+                    }
+                }
+                return self.dto(ty, api);
+            }
             Type::Record(_) | Type::Enum(_) => return self.dto(ty, api),
         };
         Ok(builtin.into())
@@ -93,7 +117,34 @@ impl<'a> Types<'a> {
                     writeln!(body, "    {},", ident(variant)?).unwrap();
                 }
             }
-            _ => return Err(invalid("expected a record or unit enum")),
+            Type::Union(variants) => {
+                for variant in variants {
+                    write!(body, "    {}", ident(&variant.name)?).unwrap();
+                    match &variant.payload {
+                        None => {}
+                        Some(Type::Record(fields)) => {
+                            body.push_str(" {");
+                            for field in fields {
+                                let ty = self.lower(&field.ty, api)?;
+                                write!(body, " {}: {ty},", ident(&field.name)?).unwrap();
+                            }
+                            body.push_str(" }");
+                        }
+                        Some(Type::Tuple(items)) if items.len() > 1 => {
+                            let items = items
+                                .iter()
+                                .map(|item| self.lower(item, api))
+                                .collect::<io::Result<Vec<_>>>()?;
+                            write!(body, "({})", items.join(", ")).unwrap();
+                        }
+                        Some(payload) => {
+                            write!(body, "({})", self.lower(payload, api)?).unwrap();
+                        }
+                    }
+                    body.push_str(",\n");
+                }
+            }
+            _ => return Err(invalid("expected a record or enum")),
         }
         writeln!(
             self.definitions,
@@ -144,7 +195,7 @@ pub(crate) fn generate(mut contract: Contract, api: &str) -> io::Result<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use link::{Field, Method};
+    use link::{Field, Method, Variant};
 
     fn schema() -> Contract {
         let record = Type::Record(vec![
@@ -194,6 +245,64 @@ mod tests {
         let source = generate(contract, "Imported").unwrap();
         assert!(source.contains("value: ::std::vec::Vec<::core::primitive::u8>"));
         assert!(source.contains("-> ::link::Result<::std::vec::Vec<::link::Bytes>>"));
+    }
+
+    #[test]
+    fn generates_portable_types_without_collapsing_singleton_payloads() {
+        let mut contract = schema();
+        let array = Type::Array {
+            element: Box::new(Type::U8),
+            len: 0,
+        };
+        let union = Type::Union(vec![
+            Variant {
+                name: "Bare".into(),
+                payload: None,
+            },
+            Variant {
+                name: "TaggedUnit".into(),
+                payload: Some(Type::Unit),
+            },
+            Variant {
+                name: "Scalar".into(),
+                payload: Some(Type::U8),
+            },
+            Variant {
+                name: "Single".into(),
+                payload: Some(Type::Tuple(vec![Type::U8])),
+            },
+            Variant {
+                name: "Pair".into(),
+                payload: Some(Type::Tuple(vec![array.clone(), Type::Bool])),
+            },
+            Variant {
+                name: "Named".into(),
+                payload: Some(Type::Record(vec![Field {
+                    name: "empty".into(),
+                    ty: array.clone(),
+                }])),
+            },
+        ]);
+        contract.methods[0].params[0].ty = Type::Tuple(vec![array]);
+        contract.methods[0].output = Type::Union(vec![
+            Variant {
+                name: "Ok".into(),
+                payload: Some(Type::Unit),
+            },
+            Variant {
+                name: "Err".into(),
+                payload: Some(union),
+            },
+        ]);
+        let source = generate(contract, "Imported").unwrap();
+        assert!(source.contains("Bare,"));
+        assert!(source.contains("TaggedUnit(()),"));
+        assert!(source.contains("Scalar(::core::primitive::u8),"));
+        assert!(source.contains("Single((::core::primitive::u8,)),"));
+        assert!(source.contains("Pair([::core::primitive::u8; 0], ::core::primitive::bool),"));
+        assert!(source.contains("Named { empty: [::core::primitive::u8; 0], },"));
+        assert!(source.contains("value: ([::core::primitive::u8; 0],)"));
+        assert!(source.contains("-> ::link::Result<::link::Outcome<(), LinkEnum0>>"));
     }
 
     #[test]

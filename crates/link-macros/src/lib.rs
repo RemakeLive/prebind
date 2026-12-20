@@ -28,6 +28,107 @@ fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
     Ok(())
 }
 
+fn record_fields(fields: &syn::FieldsNamed) -> syn::Result<Vec<Tokens>> {
+    fields
+        .named
+        .iter()
+        .map(|field| {
+            check_attrs(&field.attrs)?;
+            let name = field
+                .ident
+                .as_ref()
+                .expect("named field")
+                .unraw()
+                .to_string();
+            let ty = owned(&field.ty)?;
+            Ok(quote!(::link::Field {
+                name: #name.into(), ty: <#ty as ::link::LinkType>::schema(),
+            }))
+        })
+        .collect()
+}
+
+fn enum_schema(enumeration: &syn::DataEnum) -> syn::Result<(Tokens, Tokens)> {
+    let mut cases = Vec::new();
+    let mut names = Vec::new();
+    let mut checks = Vec::new();
+    let mut payloads = false;
+    for variant in &enumeration.variants {
+        check_attrs(&variant.attrs)?;
+        if variant.discriminant.is_some() {
+            return Err(Error::new_spanned(
+                variant,
+                "wire enums do not support explicit discriminants",
+            ));
+        }
+        let ident = &variant.ident;
+        let name = ident.unraw().to_string();
+        let payload = match &variant.fields {
+            Fields::Unit => {
+                checks.push(quote!(Self::#ident => true));
+                quote!(::core::option::Option::None)
+            }
+            Fields::Unnamed(fields) => {
+                payloads = true;
+                if !(1..=12).contains(&fields.unnamed.len()) {
+                    return Err(Error::new_spanned(fields, "wire variant tuples must have 1 to 12 fields; use a plain unit variant for no payload"));
+                }
+                let types = fields
+                    .unnamed
+                    .iter()
+                    .map(|field| {
+                        check_attrs(&field.attrs)?;
+                        owned(&field.ty)
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let bindings: Vec<_> = (0..types.len())
+                    .map(|i| format_ident!("__link_field_{i}", span = Span::mixed_site()))
+                    .collect();
+                checks.push(quote!(Self::#ident(#(#bindings),*) => {
+                    true #(&& ::link::LinkType::valid_wire_value(#bindings))*
+                }));
+                let ty = match types.as_slice() {
+                    [ty] => quote!(<#ty as ::link::LinkType>::schema()),
+                    _ => quote!(::link::Type::Tuple(
+                        vec![#(<#types as ::link::LinkType>::schema()),*]
+                    )),
+                };
+                quote!(::core::option::Option::Some(#ty))
+            }
+            Fields::Named(fields) => {
+                payloads = true;
+                let entries = record_fields(fields)?;
+                let members = fields
+                    .named
+                    .iter()
+                    .map(|field| field.ident.as_ref().expect("named field"));
+                let bindings: Vec<_> = (0..fields.named.len())
+                    .map(|i| format_ident!("__link_field_{i}", span = Span::mixed_site()))
+                    .collect();
+                checks.push(quote!(Self::#ident { #( #members: #bindings ),* } => {
+                    true #(&& ::link::LinkType::valid_wire_value(#bindings))*
+                }));
+                quote!(::core::option::Option::Some(::link::Type::Record(
+                    vec![#(#entries),*]
+                )))
+            }
+        };
+        cases.push(quote!(::link::Variant { name: #name.into(), payload: #payload }));
+        names.push(name);
+    }
+    if payloads {
+        Ok((
+            quote!(::link::Type::Union(vec![#(#cases),*])),
+            quote!(fn valid_wire_value(&self) -> bool { match self { #(#checks),* } }),
+        ))
+    } else {
+        Ok((
+            quote!(::link::Type::Enum(vec![#(#names.into()),*])),
+            Tokens::new(),
+        ))
+    }
+}
+
 fn schema(input: &DeriveInput) -> syn::Result<Tokens> {
     for attr in &input.attrs {
         if attr.path().is_ident("serde") {
@@ -54,23 +155,7 @@ fn schema(input: &DeriveInput) -> syn::Result<Tokens> {
                     "wire records must have named fields",
                 ));
             };
-            let entries = fields
-                .named
-                .iter()
-                .map(|field| {
-                    check_attrs(&field.attrs)?;
-                    let field_name = field
-                        .ident
-                        .as_ref()
-                        .expect("named field")
-                        .unraw()
-                        .to_string();
-                    let ty = owned(&field.ty)?;
-                    Ok(quote!(::link::Field {
-                        name: #field_name.into(), ty: <#ty as ::link::LinkType>::schema(),
-                    }))
-                })
-                .collect::<syn::Result<Vec<_>>>()?;
+            let entries = record_fields(fields)?;
             let members = fields
                 .named
                 .iter()
@@ -82,30 +167,11 @@ fn schema(input: &DeriveInput) -> syn::Result<Tokens> {
                 }),
             )
         }
-        Data::Enum(enumeration) if !enumeration.variants.is_empty() => {
-            let names = enumeration
-                .variants
-                .iter()
-                .map(|variant| {
-                    check_attrs(&variant.attrs)?;
-                    if !matches!(variant.fields, Fields::Unit) || variant.discriminant.is_some() {
-                        return Err(Error::new_spanned(
-                            variant,
-                            "wire enums must have plain unit variants",
-                        ));
-                    }
-                    Ok(variant.ident.unraw().to_string())
-                })
-                .collect::<syn::Result<Vec<_>>>()?;
-            (
-                quote!(::link::Type::Enum(vec![#(#names.into()),*])),
-                Tokens::new(),
-            )
-        }
+        Data::Enum(enumeration) if !enumeration.variants.is_empty() => enum_schema(enumeration)?,
         _ => {
             return Err(Error::new_spanned(
                 name,
-                "expected a named record or nonempty unit enum",
+                "expected a named record or nonempty enum",
             ))
         }
     };
@@ -117,7 +183,7 @@ fn schema(input: &DeriveInput) -> syn::Result<Tokens> {
     ))
 }
 
-/// Derive the schema for a named record or unit enum using the default Serde representation.
+/// Derive the schema for a named record or externally tagged enum.
 #[proc_macro_derive(LinkType, attributes(serde))]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);
@@ -128,7 +194,23 @@ pub fn derive_schema(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn data(attr: TokenStream, input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);
+    data_impl(attr, ast, false)
+}
+
+/// Define a wire enum for use as the error type of a domain outcome.
+#[proc_macro_attribute]
+pub fn error(attr: TokenStream, input: TokenStream) -> TokenStream {
+    let ast = parse_macro_input!(input as DeriveInput);
+    data_impl(attr, ast, true)
+}
+
+fn data_impl(attr: TokenStream, ast: DeriveInput, error: bool) -> TokenStream {
     output(if attr.is_empty() {
+        if error && !matches!(ast.data, Data::Enum(_)) {
+            return Error::new_spanned(&ast.ident, "link::error requires an enum")
+                .into_compile_error()
+                .into();
+        }
         check_attrs(&ast.attrs)
             .and_then(|()| schema(&ast))
             .map(|implementation| {
@@ -142,7 +224,11 @@ pub fn data(attr: TokenStream, input: TokenStream) -> TokenStream {
     } else {
         Err(Error::new_spanned(
             &ast.ident,
-            "data does not accept options",
+            if error {
+                "error does not accept options"
+            } else {
+                "data does not accept options"
+            },
         ))
     })
 }
@@ -164,10 +250,19 @@ fn owned(ty: &Type) -> syn::Result<&Type> {
             }
             Ok(ty)
         }
-        Type::Tuple(tuple) if tuple.elems.is_empty() => Ok(ty),
+        Type::Tuple(tuple) if tuple.elems.len() <= 12 => {
+            for element in &tuple.elems {
+                owned(element)?;
+            }
+            Ok(ty)
+        }
+        Type::Array(array) => {
+            owned(&array.elem)?;
+            Ok(ty)
+        }
         _ => Err(Error::new_spanned(
             ty,
-            "expected an owned LinkType (non-unit tuples are unsupported)",
+            "expected an owned LinkType; tuples support up to 12 elements",
         )),
     }
 }

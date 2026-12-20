@@ -46,11 +46,12 @@ serialization, transport validation, or process isolation. See
 
 Supported wire types are `()`, `bool`, `String`, signed and unsigned integers
 through 64 bits, finite `f32`/`f64`, `Vec<T>`, `Option<T>`,
-`BTreeMap<String, T>`, `link::Bytes`, named records, and unit enums. `#[link::data]` generates
-Serde implementations with the structural schema; `#[derive(LinkType)]`
-supports a matching default Serde layout. Borrowed values, raw handles, custom
-Serde shapes, recursive schemas, and ambiguous options such as `Option<()>`
-or `Option<Option<T>>` are not supported.
+`BTreeMap<String, T>`, `link::Bytes`, named records, tuples with 1–12
+elements, fixed arrays with 0–32 elements, and externally tagged enums.
+`#[link::data]` generates Serde implementations with the structural schema;
+`#[derive(LinkType)]` supports a matching default Serde layout. Borrowed
+values, raw handles, custom Serde shapes, recursive schemas, and ambiguous
+options such as `Option<()>` or `Option<Option<T>>` are not supported.
 
 Protocol 2 sends typed calls as MessagePack, using named record fields and
 argument tuples sorted by wire name. A generated client checks structural
@@ -69,6 +70,33 @@ frame limit; the entire batch is validated before dispatch. The first
 ordinary provider error stops later calls but does not roll back earlier
 effects. Direct wrappers also expose `*_many`; conflicting user-declared
 names take precedence over generated batch helpers.
+
+### Tagged values and typed errors
+
+Tuples and fixed arrays use sequences of exact length; a one-element tuple
+`(7,)` is `[7]`, while `()` is `null` in JSON and `nil` in MessagePack. A
+zero-length array is `[]`, not unit. An enum with only plain unit cases keeps
+the original string wire shape. For a mixed enum, a unit case is still a
+bare tag, while a payload case is a one-entry object or map:
+`"Missing"`, `{"One":7}`, `{"Pair":[7,8]}`, or `{"Bad":{"id":7}}`.
+`Tagged(())` is `{"Tagged":null}`, not `"Tagged"`. Tags, tuple lengths,
+and named payload fields must match the schema exactly. Use a plain unit
+case rather than an empty tuple variant `Empty()`.
+
+A typed domain error is a value inside a successful Link call. Define its
+enum with `#[link::error]` (or `#[link::data]`), then return
+`link::Result<link::Outcome<User, LookupError>>`. `Outcome<T, E>` is an alias
+for `std::result::Result<T, E>`, encoded as an `Ok` or `Err` payload case.
+A domain `Err` neither stops a batch nor breaks the connection; outer
+`io::Error` remains the call/transport error boundary. See the
+[portable provider example](../examples/typed/src/bin/link-portable.rs).
+
+Existing protocol 2 value shapes are unchanged. For a contract using these
+new schema kinds, update the provider, SDK, and generator together: older
+SDKs reject unknown kinds in a handshake, even if the caller does not use
+the newly described methods. Offline import preserves wire shapes, not the
+original Rust spelling or nominal distinctions between structurally
+identical cases.
 
 ## Use the common catalog directly or over IPC
 
@@ -153,9 +181,9 @@ permissions and can access resources available to your account.
 
 Protocol 2 uses bounded frames of at most 1 MiB, including the prefix, with
 one request in flight. Typed and JSON frames share the same pipes.
-Ordinary provider errors cross the wire as messages and surface as
-`io::Error` without closing the transport; there is no structured error
-schema today. The [async worker](live.md) streams results on the consumer
+Outer provider errors cross the wire as messages and surface as `io::Error`
+without closing the transport; typed application errors travel as outcomes
+instead. The [async worker](live.md) streams results on the consumer
 side, not over a streaming wire protocol.
 Malformed replies and handshake or call deadlines close the transport and
 terminate the direct child. Dropping the runtime first allows a short graceful

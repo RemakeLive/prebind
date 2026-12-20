@@ -30,9 +30,9 @@ mod transport;
 
 pub use binary::{dispatch_binary, BinaryDispatcher, BinaryTransport, MAX_BATCH};
 pub use bytes::Bytes;
-pub use contract::{Contract, Field, LinkType, Method, Service, Type};
+pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
 pub use distribution::installed_bindings;
-pub use link_macros::{data, library, LinkType};
+pub use link_macros::{data, error, library, LinkType};
 pub use registry::{Client, Registry};
 pub use runtime::{digest, serve, serve_io, Runtime};
 pub use serde;
@@ -61,6 +61,9 @@ pub use contract::dto_schema;
 
 /// Result returned by both generated clients and provider methods.
 pub type Result<T> = std::io::Result<T>;
+
+/// A typed application outcome carried inside a successful Link call.
+pub type Outcome<T, E> = std::result::Result<T, E>;
 
 #[doc(hidden)]
 pub fn to_wire<T: LinkType>(value: T) -> Result<Value> {

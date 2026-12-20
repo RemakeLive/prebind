@@ -116,6 +116,42 @@ impl<'a> Reader<'a> {
                     .binary_search_by(|variant| variant.as_str().cmp(name))
                     .is_ok()
             }
+            Type::Union(variants) => {
+                let has_payload = matches!(self.0.first(), Some(0x80..=0x8f | 0xde | 0xdf));
+                if has_payload && self.map()? != 1 {
+                    return Err(bad());
+                }
+                let name = self.text()?;
+                let index = variants
+                    .binary_search_by(|variant| variant.name.as_str().cmp(name))
+                    .map_err(|_| bad())?;
+                match (&variants[index].payload, has_payload) {
+                    (None, false) => true,
+                    (Some(payload), true) => {
+                        self.value(payload)?;
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Type::Tuple(items) => {
+                if self.array()? != items.len() {
+                    return Err(bad());
+                }
+                for item in items {
+                    self.value(item)?;
+                }
+                true
+            }
+            Type::Array { element, len } => {
+                if self.array()? != *len as usize {
+                    return Err(bad());
+                }
+                for _ in 0..*len {
+                    self.value(element)?;
+                }
+                true
+            }
             Type::Vec(inner) => {
                 for _ in 0..self.array()? {
                     self.value(inner)?;

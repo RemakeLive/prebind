@@ -62,7 +62,7 @@ pub struct Field {
     pub ty: Type,
 }
 
-/// Schema for owned JSON values. Record and argument field order is canonicalized
+/// Schema for owned wire values. Record and argument field order is canonicalized
 /// by name; unit is `null`, and optional values use `null` for absence.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(
@@ -93,6 +93,20 @@ pub enum Type {
     Map(Box<Type>),
     Record(Vec<Field>),
     Enum(Vec<String>),
+    Tuple(Vec<Type>),
+    Array {
+        element: Box<Type>,
+        len: u32,
+    },
+    Union(Vec<Variant>),
+}
+
+/// A tagged union case. A unit case has no payload; a `Unit` payload is tagged.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    pub name: String,
+    pub payload: Option<Type>,
 }
 
 /// Structural description of a wire type. Implementations must match its Serde shape.
@@ -170,6 +184,74 @@ impl<T: LinkType> LinkType for BTreeMap<String, T> {
     }
     fn valid_wire_value(&self) -> bool {
         self.values().all(LinkType::valid_wire_value)
+    }
+}
+
+impl<T: LinkType, const N: usize> LinkType for [T; N]
+where
+    Self: Serialize + serde::de::DeserializeOwned,
+{
+    fn schema() -> Type {
+        if N > 32 {
+            return Type::Invalid;
+        }
+        Type::Array {
+            element: Box::new(T::schema()),
+            len: N as u32,
+        }
+    }
+
+    fn valid_wire_value(&self) -> bool {
+        self.iter().all(LinkType::valid_wire_value)
+    }
+}
+
+macro_rules! tuples {
+    ($($ty:ident $index:tt),+) => {
+        impl<$($ty: LinkType),+> LinkType for ($($ty,)+) {
+            fn schema() -> Type {
+                Type::Tuple(vec![$($ty::schema()),+])
+            }
+
+            fn valid_wire_value(&self) -> bool {
+                true $(&& self.$index.valid_wire_value())+
+            }
+        }
+    };
+}
+
+tuples!(A 0);
+tuples!(A 0, B 1);
+tuples!(A 0, B 1, C 2);
+tuples!(A 0, B 1, C 2, D 3);
+tuples!(A 0, B 1, C 2, D 3, E 4);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
+
+impl<T: LinkType, E: LinkType> LinkType for std::result::Result<T, E> {
+    fn schema() -> Type {
+        Type::Union(vec![
+            Variant {
+                name: "Err".into(),
+                payload: Some(E::schema()),
+            },
+            Variant {
+                name: "Ok".into(),
+                payload: Some(T::schema()),
+            },
+        ])
+    }
+
+    fn valid_wire_value(&self) -> bool {
+        match self {
+            Ok(value) => value.valid_wire_value(),
+            Err(error) => error.valid_wire_value(),
+        }
     }
 }
 
@@ -275,6 +357,37 @@ impl Type {
                 Err(invalid("ambiguous nullable wire type"))
             }
             Self::Vec(inner) | Self::Option(inner) | Self::Map(inner) => inner.normalize(depth + 1),
+            Self::Tuple(items) => {
+                if !(1..=12).contains(&items.len()) {
+                    return Err(invalid("wire tuples must have 1 to 12 elements"));
+                }
+                for item in items {
+                    item.normalize(depth + 1)?;
+                }
+                Ok(())
+            }
+            Self::Array { element, len } => {
+                if *len > 32 {
+                    return Err(invalid("wire arrays must have at most 32 elements"));
+                }
+                element.normalize(depth + 1)
+            }
+            Self::Union(variants) => {
+                if !unique(variants.iter().map(|variant| variant.name.as_str()))
+                    || !variants.iter().any(|variant| variant.payload.is_some())
+                {
+                    return Err(invalid(
+                        "invalid or duplicate union variant, or no payload variants",
+                    ));
+                }
+                for variant in variants.iter_mut() {
+                    if let Some(payload) = &mut variant.payload {
+                        payload.normalize(depth + 1)?;
+                    }
+                }
+                variants.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                Ok(())
+            }
             Self::Record(fields) => normalize_fields(fields, depth),
             Self::Enum(variants) => {
                 if variants.is_empty() || !unique(variants.iter().map(String::as_str)) {
@@ -309,6 +422,16 @@ impl Type {
             Self::Vec(inner) => value
                 .as_array()
                 .is_some_and(|v| v.iter().all(|v| inner.accepts(v))),
+            Self::Tuple(items) => value.as_array().is_some_and(|values| {
+                values.len() == items.len()
+                    && values
+                        .iter()
+                        .zip(items)
+                        .all(|(value, ty)| ty.accepts(value))
+            }),
+            Self::Array { element, len } => value.as_array().is_some_and(|values| {
+                values.len() == *len as usize && values.iter().all(|value| element.accepts(value))
+            }),
             Self::Option(inner) => value.is_null() || inner.accepts(value),
             Self::Map(inner) => value
                 .as_object()
@@ -317,6 +440,24 @@ impl Type {
             Self::Enum(variants) => value
                 .as_str()
                 .is_some_and(|name| variants.iter().any(|v| v == name)),
+            Self::Union(variants) => {
+                let (name, value) = if let Some(name) = value.as_str() {
+                    (name, None)
+                } else if let Some(map) = value.as_object().filter(|map| map.len() == 1) {
+                    let (name, payload) = map.iter().next().expect("one union entry");
+                    (name.as_str(), Some(payload))
+                } else {
+                    return false;
+                };
+                variants
+                    .iter()
+                    .find(|variant| variant.name == name)
+                    .is_some_and(|variant| match (&variant.payload, value) {
+                        (None, None) => true,
+                        (Some(ty), Some(payload)) => ty.accepts(payload),
+                        _ => false,
+                    })
+            }
         }
     }
 }
@@ -328,4 +469,61 @@ pub(crate) fn accepts_fields(fields: &[Field], value: &Value) -> bool {
                 .iter()
                 .all(|field| map.get(&field.name).is_some_and(|v| field.ty.accepts(v)))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(name: &str, payload: Option<Type>) -> Variant {
+        Variant {
+            name: name.into(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn portable_schemas_enforce_limits_and_canonical_variant_order() {
+        let mut union = Type::Union(vec![
+            case("Z", None),
+            case("A", Some(Type::Tuple(vec![Type::U8, Type::Bool]))),
+        ]);
+        union.normalize(0).unwrap();
+        let Type::Union(variants) = union else {
+            panic!("union")
+        };
+        assert_eq!(
+            variants,
+            [
+                case("A", Some(Type::Tuple(vec![Type::U8, Type::Bool]))),
+                case("Z", None)
+            ]
+        );
+
+        for mut invalid_type in [
+            Type::Tuple(vec![]),
+            Type::Tuple(vec![Type::Bool; 13]),
+            Type::Array {
+                element: Box::new(Type::U8),
+                len: 33,
+            },
+            Type::Union(vec![]),
+            Type::Union(vec![case("Unit", None)]),
+            Type::Union(vec![case("A", None), case("A", Some(Type::Unit))]),
+            Type::Union(vec![case("bad-tag", Some(Type::Unit))]),
+            Type::Union(vec![case("A", Some(Type::Option(Box::new(Type::Unit))))]),
+        ] {
+            assert!(invalid_type.normalize(0).is_err(), "{invalid_type:?}");
+        }
+
+        let mut deep = Type::Bool;
+        for _ in 0..MAX_SCHEMA_DEPTH {
+            deep = Type::Union(vec![case("Tagged", Some(deep))]);
+        }
+        assert!(deep.normalize(0).is_err());
+        <[u8; 32]>::schema().normalize(0).unwrap();
+        <(u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8)>::schema()
+            .normalize(0)
+            .unwrap();
+    }
 }

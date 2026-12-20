@@ -142,3 +142,74 @@ pub fn check_probe(api: &mut ProbeClient) -> Result<()> {
     )?;
     expect(api.increment(1)? == 2, "call after invalid input")
 }
+
+#[data]
+#[derive(Debug, PartialEq)]
+pub struct User {
+    pub id: u64,
+    pub name: String,
+}
+
+#[link::error]
+#[derive(Debug, PartialEq)]
+pub enum LookupError {
+    NotFound,
+    Invalid { id: u64, reason: String },
+    Range(f64, f64),
+}
+
+#[derive(Debug, PartialEq, LinkType, link::serde::Serialize, link::serde::Deserialize)]
+#[serde(crate = "::link::serde")]
+pub enum Payload {
+    Unit,
+    TaggedUnit(()),
+    Scalar(u64),
+    One((u64,)),
+    Pair(u64, [u8; 2]),
+    Named { label: String, code: u8 },
+    EmptyRecord {},
+    EmptyArray([u8; 0]),
+    Nested(Vec<BTreeMap<String, [(f64,); 1]>>),
+}
+
+#[library(name = "portable", version = 1)]
+pub trait Portable {
+    fn lookup(&mut self, id: u64) -> Result<std::result::Result<User, LookupError>>;
+    fn echo(&mut self, value: Payload) -> Result<Payload>;
+    fn count(&mut self) -> Result<u32>;
+    fn confirm(&mut self) -> Result<link::Outcome<(), LookupError>>;
+}
+
+#[derive(Default)]
+pub struct PortableProvider(u32);
+
+impl Portable for PortableProvider {
+    fn lookup(&mut self, id: u64) -> Result<link::Outcome<User, LookupError>> {
+        match id {
+            1 => Ok(Ok(User {
+                id,
+                name: "Renée".into(),
+            })),
+            2 => Ok(Err(LookupError::Range(f64::INFINITY, 7.0))),
+            3 => Err(io::Error::other("lookup unavailable")),
+            4 => Ok(Err(LookupError::Invalid {
+                id,
+                reason: "reserved".into(),
+            })),
+            _ => Ok(Err(LookupError::NotFound)),
+        }
+    }
+
+    fn echo(&mut self, value: Payload) -> Result<Payload> {
+        self.0 += 1;
+        Ok(value)
+    }
+
+    fn count(&mut self) -> Result<u32> {
+        Ok(self.0)
+    }
+
+    fn confirm(&mut self) -> Result<link::Outcome<(), LookupError>> {
+        Ok(Ok(()))
+    }
+}

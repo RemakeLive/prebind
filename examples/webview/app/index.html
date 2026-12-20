@@ -74,7 +74,7 @@
   <section class="hero" aria-labelledby="headline">
     <p class="eyebrow">Native bridge / loopback</p>
     <h1 id="headline">{{headline}}</h1>
-    <p class="sub">A local WebView connected to a separately built native provider.</p>
+    <p class="sub">{{subtitle}}</p>
   </section>
   <section class="instrument" aria-label="Signal monitor">
     <div class="instrument-header"><span class="label">01 &nbsp; / &nbsp; Signal monitor</span><span class="tag">TAO + WRY</span></div>
@@ -93,13 +93,14 @@
     <button id="close" type="button">Close</button>
     <span id="reaction" role="status">Awaiting the native handshake.</span>
   </div>
-  <footer><span>LOCAL IPC</span><span>NO NETWORK · ABI V1</span></footer>
+  <footer><span>LOCAL IPC</span><span>NO NETWORK · PROTOCOL 1</span></footer>
 </main>
 <script nonce="local-console">
   const byId = (id) => document.getElementById(id);
-  const send = (message) => window.ipc.postMessage(message);
-  const revision = document.documentElement.dataset.linkRevision;
-  const handshake = (message) => send(revision ? `${message}:${revision}` : message);
+  const send = (message) => {
+    const revision = document.querySelector('meta[name="link-revision"]')?.content;
+    if (revision) window.ipc.postMessage(`${message}:${revision}`);
+  };
   window.linkConsole = {
     connected(count = 0) {
       byId("status").classList.add("connected");
@@ -107,7 +108,6 @@
       byId("reaction").textContent = "Ready for a round trip.";
       byId("ping").disabled = false;
       if (count > 0) window.linkConsole.pong(count);
-      handshake("ack");
     },
     pong(count) {
       byId("count").textContent = String(count).padStart(2, "0");
@@ -122,6 +122,5 @@
   };
   byId("ping").addEventListener("click", () => send("ping"));
   byId("close").addEventListener("click", () => send("close"));
-  document.addEventListener("DOMContentLoaded", () => handshake("ready"), { once: true });
 </script>
 </html>

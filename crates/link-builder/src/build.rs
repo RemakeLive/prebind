@@ -1,0 +1,483 @@
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, File, Metadata};
+use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use link::{serde_json, Value, PROTOCOL_VERSION};
+
+use crate::{invalid, usage};
+
+#[derive(Debug, Default)]
+pub(crate) struct Options<'a> {
+    target: Option<&'a str>,
+    manifest: Option<&'a Path>,
+    bin: Option<&'a str>,
+}
+
+pub(crate) fn parse(args: &[OsString]) -> io::Result<Options<'_>> {
+    let mut options = Options::default();
+    let mut args = args.iter().peekable();
+    if args
+        .peek()
+        .is_some_and(|arg| !arg.to_string_lossy().starts_with('-'))
+    {
+        options.target = Some(word(args.next().expect("peeked argument"))?);
+    }
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--manifest-path") if options.manifest.is_none() => {
+                let value = args
+                    .next()
+                    .filter(|arg| !arg.is_empty() && !arg.to_string_lossy().starts_with('-'))
+                    .ok_or_else(usage)?;
+                options.manifest = Some(Path::new(value));
+            }
+            Some("--bin") if options.bin.is_none() => {
+                options.bin = Some(word(args.next().ok_or_else(usage)?)?);
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok(options)
+}
+
+fn label(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn word(value: &OsString) -> io::Result<&str> {
+    value
+        .to_str()
+        .filter(|value| label(value))
+        .ok_or_else(usage)
+}
+
+fn tool(name: &str, key: &str) -> Command {
+    Command::new(env::var_os(key).unwrap_or_else(|| name.into()))
+}
+
+fn rustc(args: &[&str]) -> io::Result<String> {
+    let output = tool("rustc", "RUSTC").args(args).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "rustc {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    String::from_utf8(output.stdout).map_err(|e| invalid(e.to_string()))
+}
+
+pub(crate) fn run(options: Options<'_>) -> io::Result<()> {
+    let host;
+    let target = match options.target {
+        Some(target) => target,
+        None => {
+            host = rustc(&["-vV"])?;
+            host.lines()
+                .find_map(|line| line.strip_prefix("host: "))
+                .filter(|target| label(target))
+                .ok_or_else(|| invalid("rustc did not report a valid host target"))?
+        }
+    };
+    let cfg = rustc(&["--print", "cfg", "--target", target])?;
+    let suffix = if cfg.lines().any(|line| line == "target_os=\"windows\"") {
+        ".exe"
+    } else if cfg.lines().any(|line| line == "target_os=\"linux\"") {
+        ""
+    } else {
+        return Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "only Linux and Windows targets are supported",
+        ));
+    };
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("builder resides under crates/link-builder")
+        .canonicalize()?;
+    let builtin = root.join("crates/link-provider/Cargo.toml");
+    let default_bin = options.manifest.is_none().then_some("link-provider");
+    let manifest = regular_file(options.manifest.unwrap_or(&builtin))?;
+    let directory = manifest.parent().expect("absolute manifest path");
+    let metadata = tool("cargo", "CARGO")
+        .current_dir(directory)
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version=1",
+            "--locked",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !metadata.status.success() {
+        return Err(io::Error::other(format!(
+            "Cargo metadata failed: {}",
+            metadata.status
+        )));
+    }
+    let metadata = serde_json::from_slice(&metadata.stdout)?;
+    let bin = select_bin(&metadata, &manifest, options.bin.or(default_bin))?;
+    let target_dir = ensure_tree(&root, &["target", "providers", &bin.replace('-', "_")])?;
+    let filename = format!("{bin}{suffix}");
+    let expected = ensure_tree(&target_dir, &[target, "release"])?.join(&filename);
+    match fs::symlink_metadata(&expected) {
+        Ok(metadata) if symlink(&metadata) || !metadata.is_file() => {
+            return Err(invalid("Cargo executable path must be a regular file"));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut child = tool("cargo", "CARGO")
+        .current_dir(directory)
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .args([
+            "build",
+            "--locked",
+            "--release",
+            "-j2",
+            "--target",
+            target,
+            "--bin",
+            bin,
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let reported = artifact(
+        BufReader::new(child.stdout.take().expect("piped Cargo stdout")),
+        &manifest,
+        bin,
+        &expected,
+    );
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "provider build for {target} failed: {status}"
+        )));
+    }
+    let source = regular_file(&reported?)?;
+    if source != expected {
+        return Err(invalid("unexpected Cargo executable location"));
+    }
+    let (staged, digest) = stage(&source, &root, target, &filename)?;
+    let display = staged
+        .to_str()
+        .filter(|path| !path.contains(['\r', '\n']))
+        .ok_or_else(|| invalid("staged path cannot be represented in the report"))?;
+    println!("artifact={display}");
+    println!("sha256={digest}");
+    println!("protocol={PROTOCOL_VERSION}");
+    println!("target={target}");
+    println!("size={}", fs::metadata(staged)?.len());
+    Ok(())
+}
+
+fn same_path(value: &Value, expected: &Path) -> bool {
+    value.as_str().map(Path::new).is_some_and(|path| {
+        path.is_absolute() && (path == expected || path.canonicalize().is_ok_and(|p| p == expected))
+    })
+}
+
+fn binary(target: &Value) -> bool {
+    target["kind"]
+        .as_array()
+        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
+}
+
+fn select_bin<'a>(metadata: &'a Value, manifest: &Path, name: Option<&str>) -> io::Result<&'a str> {
+    let mut matching = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| same_path(&package["manifest_path"], manifest))
+        .flat_map(|package| package["targets"].as_array().into_iter().flatten())
+        .filter(|target| binary(target))
+        .filter_map(|target| target["name"].as_str())
+        .filter(|candidate| name.is_none_or(|name| *candidate == name));
+    let bin = matching
+        .next()
+        .filter(|bin| label(bin))
+        .ok_or_else(|| invalid("manifest does not contain the requested bin"))?;
+    if matching.next().is_some() {
+        return Err(invalid(
+            "manifest contains multiple binaries; select one with --bin",
+        ));
+    }
+    Ok(bin)
+}
+
+fn artifact(
+    reader: impl BufRead,
+    manifest: &Path,
+    bin: &str,
+    expected: &Path,
+) -> io::Result<PathBuf> {
+    let mut reported = None;
+    let mut duplicate = false;
+    for line in reader.lines() {
+        let line = line?;
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            eprintln!("{line}");
+            continue;
+        };
+        match event["reason"].as_str() {
+            Some("compiler-message") => {
+                if let Some(rendered) = event["message"]["rendered"].as_str() {
+                    eprint!("{rendered}");
+                }
+            }
+            Some("compiler-artifact")
+                if same_path(&event["manifest_path"], manifest)
+                    && binary(&event["target"])
+                    && event["target"]["name"] == bin
+                    && event["profile"]["test"] == false
+                    && same_path(&event["executable"], expected) =>
+            {
+                duplicate |= reported
+                    .replace(PathBuf::from(
+                        event["executable"].as_str().expect("matched path"),
+                    ))
+                    .is_some();
+            }
+            _ => {}
+        }
+    }
+    if duplicate {
+        return Err(invalid(
+            "Cargo reported multiple matching executable artifacts",
+        ));
+    }
+    reported.ok_or_else(|| invalid(format!("Cargo did not report {}", expected.display())))
+}
+
+fn symlink(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
+}
+
+pub(crate) fn regular_file(path: &Path) -> io::Result<PathBuf> {
+    if path
+        .ancestors()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .try_fold(false, |found, ancestor| {
+            fs::symlink_metadata(ancestor).map(|meta| found || symlink(&meta))
+        })?
+        || !fs::symlink_metadata(path)?.is_file()
+    {
+        return Err(invalid(format!(
+            "not a regular, non-symlink file: {}",
+            path.display()
+        )));
+    }
+    path.canonicalize()
+}
+
+fn ensure_tree(root: &Path, components: &[&str]) -> io::Result<PathBuf> {
+    let mut path = root.to_owned();
+    for component in components {
+        path.push(component);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let info = fs::symlink_metadata(&path)?;
+        if !info.is_dir() || symlink(&info) {
+            return Err(invalid("artifact directory must not be a symlink"));
+        }
+    }
+    Ok(path)
+}
+
+fn stage(
+    source: &Path,
+    root: &Path,
+    target: &str,
+    filename: &str,
+) -> io::Result<(PathBuf, String)> {
+    let digest = link::digest(source)?;
+    let dir = ensure_tree(root, &["dist", target, &digest])?;
+    let dest = dir.join(filename);
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    io::copy(&mut File::open(source)?, temporary.as_file_mut())?;
+    temporary.flush()?;
+    if link::digest(temporary.path())? != digest {
+        return Err(invalid("built executable changed while staging"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o500))?;
+    }
+    temporary.as_file().sync_all()?;
+    match temporary.persist_noclobber(&dest) {
+        Ok(_) => {}
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+            let existing = regular_file(&dest)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if fs::metadata(&existing)?.permissions().mode() & 0o777 != 0o500 {
+                    return Err(invalid(
+                        "existing staged executable has unexpected permissions",
+                    ));
+                }
+            }
+            if link::digest(&existing)? != digest {
+                return Err(invalid(
+                    "existing staged executable does not match its digest",
+                ));
+            }
+        }
+        Err(e) => return Err(e.error),
+    }
+    Ok((dest, digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use link::json;
+
+    use super::*;
+
+    #[test]
+    fn options_and_exact_manifest_binary_selection_are_checked() {
+        let args = [
+            "x86_64-unknown-linux-gnu",
+            "--manifest-path",
+            "app/Cargo.toml",
+            "--bin",
+            "run-me",
+        ]
+        .map(OsString::from);
+        let options = parse(&args).unwrap();
+        assert_eq!(options.target, Some("x86_64-unknown-linux-gnu"));
+        assert_eq!(options.manifest, Some(Path::new("app/Cargo.toml")));
+        assert_eq!(options.bin, Some("run-me"));
+        for invalid in [
+            vec!["--bin"],
+            vec!["--bin", "a", "--bin", "b"],
+            vec!["--manifest-path", "--bin"],
+            vec!["../target"],
+            vec!["--bin", "../program"],
+        ] {
+            let args: Vec<_> = invalid.into_iter().map(OsString::from).collect();
+            assert!(parse(&args).is_err());
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let manifest = root.path().canonicalize().unwrap().join("Cargo.toml");
+        let metadata = json!({"packages":[
+            {"manifest_path":manifest, "targets":[
+                {"name":"first","kind":["bin"]},
+                {"name":"second","kind":["bin"]},
+                {"name":"not-bin","kind":["example"]}
+            ]},
+            {"manifest_path":manifest.with_file_name("other.toml"), "targets":[
+                {"name":"unrelated","kind":["bin"]}
+            ]}
+        ]});
+        assert!(select_bin(&metadata, &manifest, None).is_err());
+        assert!(select_bin(&metadata, &manifest, Some("unrelated")).is_err());
+        assert_eq!(
+            select_bin(&metadata, &manifest, Some("second")).unwrap(),
+            "second"
+        );
+    }
+
+    #[test]
+    fn cargo_message_must_name_current_manifest_binary_and_profile_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let manifest = root.join("Cargo.toml");
+        let expected = root.join("release").join("expected");
+        let event = json!({"reason":"compiler-artifact", "manifest_path":manifest,
+            "target":{"kind":["bin"],"name":"expected"}, "profile":{"test":false},
+            "executable":expected,
+        });
+        let select = |message: Value| {
+            artifact(
+                message.to_string().as_bytes(),
+                &manifest,
+                "expected",
+                &expected,
+            )
+        };
+        assert_eq!(select(event.clone()).unwrap(), expected);
+        for (field, replacement) in [
+            ("executable", json!(root.join("debug/expected"))),
+            ("manifest_path", json!(root.join("different/Cargo.toml"))),
+            ("target", json!({"kind":["bin"],"name":"different"})),
+            ("profile", json!({"test":true})),
+        ] {
+            let mut wrong = event.clone();
+            wrong[field] = replacement;
+            assert!(select(wrong).is_err());
+        }
+        let duplicate = format!("{event}\n{event}");
+        assert!(artifact(duplicate.as_bytes(), &manifest, "expected", &expected).is_err());
+    }
+
+    #[test]
+    fn staging_is_idempotent_and_does_not_replace_existing_content() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let source = root.join("source");
+        fs::write(&source, b"first").unwrap();
+        let (first, _) = stage(&source, &root, "target", "provider").unwrap();
+        assert_eq!(
+            stage(&source, &root, "target", "provider").unwrap().0,
+            first
+        );
+        fs::write(&source, b"second").unwrap();
+        let (second, _) = stage(&source, &root, "target", "provider").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first).unwrap(), b"first");
+        fs::remove_file(&second).unwrap();
+        fs::write(&second, b"different").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&second, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        assert!(stage(&source, &root, "target", "provider").is_err());
+        assert_eq!(fs::read(second).unwrap(), b"different");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn artifact_directories_and_manifest_symlinks_are_refused() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let actual = root.join("actual");
+        fs::create_dir(&actual).unwrap();
+        fs::write(actual.join("Cargo.toml"), b"manifest").unwrap();
+        symlink(&actual, root.join("alias")).unwrap();
+        assert!(regular_file(&root.join("alias/Cargo.toml")).is_err());
+        symlink(&actual, root.join("dist")).unwrap();
+        assert!(ensure_tree(&root, &["dist", "extra"]).is_err());
+        assert!(!actual.join("extra").exists());
+    }
+}

@@ -1,4 +1,4 @@
-name: Native Rust bindings
+name: Typed Rust bindings
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -20,7 +20,7 @@ jobs:
       - name: Build and exercise a local provider
         shell: pwsh
         run: |
-          $report = @(cargo run --locked -j2 -p link-builder -- build)
+          $report = @(cargo link-build)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report | Write-Output
           $artifact = @($report | Where-Object { $_.StartsWith('artifact=') })
@@ -28,9 +28,17 @@ jobs:
           if ($artifact.Count -ne 1 -or $pin.Count -ne 1) {
             throw 'Expected one locally built provider path and digest'
           }
-          $env:LINK_PROVIDER_PATH = $artifact[0].Substring(9)
-          $env:LINK_PROVIDER_SHA256 = $pin[0].Substring(7)
-          cargo run --locked -j2 -p link-demo -- $env:LINK_PROVIDER_PATH $env:LINK_PROVIDER_SHA256
+          $path = $artifact[0].Substring(9)
+          $digest = $pin[0].Substring(7)
+          cargo link-verify $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -j2 -p link-demo --test cli -- --ignored
+          cargo link-inspect $path $digest > target/catalog.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $consumer = 'target/generated-consumer'
+          Copy-Item -Recurse examples/imported $consumer
+          cargo link-import target/catalog.json Imported > "$consumer/src/imported.rs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo link-demo $path $digest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --offline -j2 --manifest-path "$consumer/Cargo.toml" -- $path $digest
           exit $LASTEXITCODE

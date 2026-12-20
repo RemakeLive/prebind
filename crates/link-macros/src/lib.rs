@@ -1,78 +1,420 @@
 #![forbid(unsafe_code)]
 
-/// Passes the v1 catalog (excluding the two special symbols) to a macro.
-#[macro_export]
-macro_rules! catalog {
-    ($callback:ident) => {
-        $callback! {
-            path_basename, path_extension, path_parent, path_stem,
-            fs_read, fs_size, text_upper, text_lower, text_trim,
-            bytes_reverse, bytes_len, hex_encode, hex_decode, base64_encode,
-            base64_decode, sha256, gzip, gunzip, json_basenames, time_unix_ms,
-            os_name, arch_name, url_encode, url_decode,
-        }
-    };
+use proc_macro::TokenStream;
+use proc_macro2::{Span, TokenStream as Tokens, TokenTree};
+use quote::{format_ident, quote, ToTokens};
+use syn::{
+    ext::IdentExt, parse_macro_input, Attribute, Data, DeriveInput, Error, Fields, FnArg,
+    GenericArgument, Ident, ItemTrait, LitInt, LitStr, Pat, PathArguments, ReturnType, TraitItem,
+    Type, Visibility,
+};
+
+fn output(result: syn::Result<Tokens>) -> TokenStream {
+    result.unwrap_or_else(Error::into_compile_error).into()
 }
 
-/// Exports safe `link_abi::Operation` functions in the invoking module.
-///
-/// Use one invocation per module and provide `link-abi` as a dependency.
-/// The ordinary operation names `target` and `read_at` are reserved.
-#[macro_export]
-macro_rules! export_ops {
-    ($($name:ident),+ $(,)?) => {
-        mod link_v1_exports {
-            $(
-                const _: () = assert!(::link_abi::ordinary_name(stringify!($name)), "invalid or reserved v1 operation name");
+fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
+    for attr in attrs {
+        if ["serde", "cfg", "cfg_attr"]
+            .iter()
+            .any(|key| attr.path().is_ident(key))
+        {
+            return Err(Error::new_spanned(
+                attr,
+                "wire schema does not support custom serde or conditional fields",
+            ));
+        }
+    }
+    Ok(())
+}
 
-                #[unsafe(export_name = concat!("link_v1_", stringify!($name)))]
-                unsafe extern "C" fn $name(
-                    input: *const u8,
-                    input_len: usize,
-                    output: *mut u8,
-                    output_len: usize,
-                    arg: u64,
-                    handle: u64,
-                ) -> ::link_abi::Reply {
-                    if handle != 0 {
-                        return ::link_abi::Reply::invalid();
-                    }
-                    let op: ::link_abi::Operation = super::$name;
-                    // SAFETY: The caller owes the buffer contract of v1.
-                    unsafe { ::link_abi::dispatch(input, input_len, output, output_len, arg, op) }
+fn schema(input: &DeriveInput) -> syn::Result<Tokens> {
+    for attr in &input.attrs {
+        if attr.path().is_ident("serde") {
+            attr.parse_nested_meta(|meta| {
+                if !meta.path.is_ident("crate") {
+                    return Err(meta.error("custom serde representations are not supported"));
                 }
-            )+
+                let _: LitStr = meta.value()?.parse()?;
+                Ok(())
+            })?;
+        } else {
+            check_attrs(std::slice::from_ref(attr))?;
+        }
+    }
+    let name = &input.ident;
+    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
+        return Err(Error::new_spanned(name, "wire DTOs cannot be generic"));
+    }
+    let (shape, validate) = match &input.data {
+        Data::Struct(record) => {
+            let Fields::Named(fields) = &record.fields else {
+                return Err(Error::new_spanned(
+                    name,
+                    "wire records must have named fields",
+                ));
+            };
+            let entries = fields
+                .named
+                .iter()
+                .map(|field| {
+                    check_attrs(&field.attrs)?;
+                    let field_name = field
+                        .ident
+                        .as_ref()
+                        .expect("named field")
+                        .unraw()
+                        .to_string();
+                    let ty = owned(&field.ty)?;
+                    Ok(quote!(::link::Field {
+                        name: #field_name.into(), ty: <#ty as ::link::LinkType>::schema(),
+                    }))
+                })
+                .collect::<syn::Result<Vec<_>>>()?;
+            let members = fields
+                .named
+                .iter()
+                .map(|field| field.ident.as_ref().expect("named field"));
+            (
+                quote!(::link::Type::Record(vec![#(#entries),*])),
+                quote!(fn valid_wire_value(&self) -> bool {
+                    true #(&& ::link::LinkType::valid_wire_value(&self.#members))*
+                }),
+            )
+        }
+        Data::Enum(enumeration) if !enumeration.variants.is_empty() => {
+            let names = enumeration
+                .variants
+                .iter()
+                .map(|variant| {
+                    check_attrs(&variant.attrs)?;
+                    if !matches!(variant.fields, Fields::Unit) || variant.discriminant.is_some() {
+                        return Err(Error::new_spanned(
+                            variant,
+                            "wire enums must have plain unit variants",
+                        ));
+                    }
+                    Ok(variant.ident.unraw().to_string())
+                })
+                .collect::<syn::Result<Vec<_>>>()?;
+            (
+                quote!(::link::Type::Enum(vec![#(#names.into()),*])),
+                Tokens::new(),
+            )
+        }
+        _ => {
+            return Err(Error::new_spanned(
+                name,
+                "expected a named record or nonempty unit enum",
+            ))
         }
     };
+    Ok(quote!(
+        impl ::link::LinkType for #name {
+            fn schema() -> ::link::Type { ::link::dto_schema::<Self>(|| #shape) }
+            #validate
+        }
+    ))
 }
 
-/// Exports the v1 target query. In `build.rs`, pass Cargo's target to rustc:
-///
-/// ```no_run
-/// println!("cargo:rustc-env=LINK_CARGO_TARGET={}", std::env::var("TARGET").unwrap());
-/// ```
-#[macro_export]
-macro_rules! export_target {
-    () => {
-        #[doc = "Reports the exact Cargo target.\n\n# Safety\n\nThe caller must uphold `link_abi::dispatch`'s buffer contract."]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn link_v1_target(
-            input: *const u8,
-            input_len: usize,
-            output: *mut u8,
-            output_len: usize,
-            arg: u64,
-            handle: u64,
-        ) -> ::link_abi::Reply {
-            if input_len != 0 || arg != 0 || handle != 0 {
-                return ::link_abi::Reply::invalid();
+/// Derive the schema for a named record or unit enum using the default Serde representation.
+#[proc_macro_derive(LinkType, attributes(serde))]
+pub fn derive_schema(input: TokenStream) -> TokenStream {
+    let ast = parse_macro_input!(input as DeriveInput);
+    output(schema(&ast))
+}
+
+/// Generate the schema and the default Serde implementations for a wire DTO.
+#[proc_macro_attribute]
+pub fn data(attr: TokenStream, input: TokenStream) -> TokenStream {
+    let ast = parse_macro_input!(input as DeriveInput);
+    output(if attr.is_empty() {
+        check_attrs(&ast.attrs)
+            .and_then(|()| schema(&ast))
+            .map(|implementation| {
+                quote!(
+                    #[derive(::link::serde::Serialize, ::link::serde::Deserialize)]
+                    #[serde(crate = "::link::serde")]
+                    #ast
+                    #implementation
+                )
+            })
+    } else {
+        Err(Error::new_spanned(
+            &ast.ident,
+            "data does not accept options",
+        ))
+    })
+}
+
+fn owned(ty: &Type) -> syn::Result<&Type> {
+    match ty {
+        Type::Path(path) if path.qself.is_none() => {
+            for segment in &path.path.segments {
+                if let PathArguments::AngleBracketed(args) = &segment.arguments {
+                    for arg in &args.args {
+                        match arg {
+                            GenericArgument::Type(inner) => {
+                                owned(inner)?;
+                            }
+                            _ => return Err(Error::new_spanned(arg, "wire types must be owned")),
+                        }
+                    }
+                }
             }
-            // SAFETY: The caller guarantees the v1 buffer contract.
-            unsafe {
-                ::link_abi::dispatch(input, input_len, output, output_len, arg, |_, out, _| {
-                    ::link_abi::write(out, env!("LINK_CARGO_TARGET").as_bytes())
-                })
+            Ok(ty)
+        }
+        Type::Tuple(tuple) if tuple.elems.is_empty() => Ok(ty),
+        _ => Err(Error::new_spanned(
+            ty,
+            "expected an owned LinkType (non-unit tuples are unsupported)",
+        )),
+    }
+}
+
+fn result_type(return_type: &ReturnType) -> syn::Result<&Type> {
+    if let ReturnType::Type(_, ty) = return_type {
+        if let Type::Path(path) = ty.as_ref() {
+            if let Some(segment) = path.path.segments.last().filter(|s| s.ident == "Result") {
+                if let PathArguments::AngleBracketed(args) = &segment.arguments {
+                    if let (1, Some(GenericArgument::Type(ty))) =
+                        (args.args.len(), args.args.first())
+                    {
+                        return owned(ty);
+                    }
+                }
             }
         }
-    };
+    }
+    Err(Error::new_spanned(
+        return_type,
+        "expected link::Result<OwnedType>",
+    ))
+}
+
+struct Operation<'a> {
+    ident: &'a Ident,
+    name: String,
+    params: Vec<(&'a Ident, String, &'a Type)>,
+    reply: &'a Type,
+}
+
+fn operations(item: &ItemTrait) -> syn::Result<Vec<Operation<'_>>> {
+    if !matches!(item.vis, Visibility::Public(_))
+        || item.unsafety.is_some()
+        || item.auto_token.is_some()
+        || !item.generics.params.is_empty()
+        || item.generics.where_clause.is_some()
+        || !item.supertraits.is_empty()
+    {
+        return Err(Error::new_spanned(
+            &item.ident,
+            "expected a public non-generic library trait without supertraits",
+        ));
+    }
+    item.items
+        .iter()
+        .map(|item| {
+            let TraitItem::Fn(method) = item else {
+                return Err(Error::new_spanned(item, "only methods are supported"));
+            };
+            check_attrs(&method.attrs)?;
+            let sig = &method.sig;
+            if sig.asyncness.is_some()
+                || sig.constness.is_some()
+                || sig.unsafety.is_some()
+                || sig.abi.is_some()
+                || sig.variadic.is_some()
+                || !sig.generics.params.is_empty()
+                || sig.generics.where_clause.is_some()
+                || !matches!(sig.receiver(), Some(receiver) if receiver.reference.is_some()
+                && receiver.mutability.is_some() && receiver.colon_token.is_none())
+            {
+                return Err(Error::new_spanned(
+                    sig,
+                    "expected a synchronous non-generic &mut self method",
+                ));
+            }
+            let name = sig.ident.unraw().to_string();
+            if ["resolve", "contract", "runtime_mut"].contains(&name.as_str()) {
+                return Err(Error::new_spanned(
+                    &sig.ident,
+                    "method conflicts with generated client API",
+                ));
+            }
+            let params = sig
+                .inputs
+                .iter()
+                .skip(1)
+                .map(|arg| {
+                    let FnArg::Typed(arg) = arg else {
+                        return Err(Error::new_spanned(arg, "expected a named owned parameter"));
+                    };
+                    check_attrs(&arg.attrs)?;
+                    let Pat::Ident(pat) = arg.pat.as_ref() else {
+                        return Err(Error::new_spanned(
+                            &arg.pat,
+                            "expected a named owned parameter",
+                        ));
+                    };
+                    if pat.by_ref.is_some() || pat.subpat.is_some() || pat.mutability.is_some() {
+                        return Err(Error::new_spanned(pat, "expected a plain parameter name"));
+                    }
+                    Ok((&pat.ident, pat.ident.unraw().to_string(), owned(&arg.ty)?))
+                })
+                .collect::<syn::Result<_>>()?;
+            Ok(Operation {
+                ident: &sig.ident,
+                name,
+                params,
+                reply: result_type(&sig.output)?,
+            })
+        })
+        .collect()
+}
+
+fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Tokens> {
+    if version.base10_parse::<u32>()? == 0 {
+        return Err(Error::new_spanned(
+            version,
+            "version must be a positive u32",
+        ));
+    }
+    let value = name.value();
+    if value.is_empty()
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(Error::new_spanned(name, "invalid wire library name"));
+    }
+    let operations = operations(&item)?;
+    let trait_name = &item.ident;
+    let client = format_ident!("{trait_name}Client");
+    let service = format_ident!("{trait_name}Service");
+    let provider = provider_generic(&item);
+    let table = operations.iter().map(|operation| {
+        let name = &operation.name;
+        let reply = operation.reply;
+        let fields = operation.params.iter().map(|(_, name, ty)| quote!(
+            ::link::Field { name: #name.into(), ty: <#ty as ::link::LinkType>::schema() }
+        ));
+        quote!(::link::Method {
+            name: #name.into(), params: vec![#(#fields),*], output: <#reply as ::link::LinkType>::schema(),
+        })
+    });
+    let argument_map = Ident::new("__link_args", Span::mixed_site());
+    let client_methods = operations.iter().map(|operation| {
+        let ident = operation.ident;
+        let name = &operation.name;
+        let reply = operation.reply;
+        let args = operation.params.iter().map(|(ident, _, ty)| quote!(#ident: #ty));
+        let mutability = (!operation.params.is_empty()).then(|| quote!(mut));
+        let encode = operation.params.iter().map(|(ident, name, _)| quote!(
+            #argument_map.insert(#name.into(), ::link::to_wire(#ident)?);
+        ));
+        quote!(
+            pub fn #ident(&mut self, #(#args),*) -> ::link::Result<#reply> {
+                let #mutability #argument_map = ::link::serde_json::Map::new();
+                #(#encode)*
+                let value = self.0.call(#name, ::link::Value::Object(#argument_map))?;
+                ::link::serde_json::from_value(value)
+                    .map_err(|error| ::std::io::Error::new(::std::io::ErrorKind::InvalidData, error))
+            }
+        )
+    });
+    let dispatch = operations.iter().map(|operation| {
+        let ident = operation.ident;
+        let name = &operation.name;
+        let decode = operation.params.iter().map(|(_, name, ty)| {
+            quote!(
+                ::link::serde_json::from_value::<#ty>(
+                    #argument_map.remove(#name).ok_or(::std::io::ErrorKind::InvalidInput)?
+                )?
+            )
+        });
+        quote!(
+            #name => ::link::to_wire(#trait_name::#ident(&mut self.0, #(#decode),*)?)
+        )
+    });
+    let needs_mut = operations
+        .iter()
+        .any(|operation| !operation.params.is_empty());
+    let mutability = needs_mut.then(|| quote!(mut));
+    Ok(quote!(
+        #item
+
+        pub struct #client(::link::Runtime);
+
+        impl #client {
+            pub fn contract() -> ::link::Contract {
+                ::link::Contract { name: #name.into(), version: #version, methods: vec![#(#table),*] }
+            }
+            pub fn resolve(runtime: ::link::Runtime) -> ::link::Result<Self> {
+                runtime.require(Self::contract())?;
+                Ok(Self(runtime))
+            }
+            pub fn runtime_mut(&mut self) -> &mut ::link::Runtime { &mut self.0 }
+            #(#client_methods)*
+        }
+
+        impl ::link::Client for #client {
+            fn contract() -> ::link::Contract { Self::contract() }
+            fn resolve(runtime: ::link::Runtime) -> ::link::Result<Self> { Self::resolve(runtime) }
+        }
+
+        pub struct #service<#provider: #trait_name>(pub #provider);
+
+        impl<#provider: #trait_name> ::link::Service for #service<#provider> {
+            fn contract(&self) -> ::link::Contract { #client::contract() }
+            fn dispatch(&mut self, method: &str, args: ::link::Value) -> ::link::Result<::link::Value> {
+                let ::link::Value::Object(#mutability #argument_map) = args else {
+                    return Err(::std::io::ErrorKind::InvalidInput.into());
+                };
+                match method {
+                    #(#dispatch,)*
+                    _ => Err(::std::io::ErrorKind::InvalidInput.into()),
+                }
+            }
+        }
+    ))
+}
+
+fn provider_generic(item: &ItemTrait) -> Ident {
+    fn contains(tokens: Tokens, name: &str) -> bool {
+        tokens.into_iter().any(|token| match token {
+            TokenTree::Ident(ident) => ident.unraw() == name,
+            TokenTree::Group(group) => contains(group.stream(), name),
+            _ => false,
+        })
+    }
+    let tokens = item.to_token_stream();
+    let mut name = "__LinkProviderImpl".to_owned();
+    while contains(tokens.clone(), &name) {
+        name.push('_');
+    }
+    Ident::new(&name, Span::mixed_site())
+}
+
+/// Generate a typed client and service dispatch from one public trait.
+#[proc_macro_attribute]
+pub fn library(attr: TokenStream, input: TokenStream) -> TokenStream {
+    let mut name = None;
+    let mut version = None;
+    let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("name") && name.is_none() {
+            name = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("version") && version.is_none() {
+            version = Some(meta.value()?.parse()?);
+        } else {
+            return Err(meta.error("expected one name and one version"));
+        }
+        Ok(())
+    });
+    parse_macro_input!(attr with parser);
+    let item = parse_macro_input!(input as ItemTrait);
+    output(match (name, version) {
+        (Some(name), Some(version)) => generate(item, name, version),
+        _ => Err(Error::new_spanned(&item.ident, "expected name and version")),
+    })
 }

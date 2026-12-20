@@ -6,9 +6,9 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
 const root = resolve(import.meta.dir, "../..");
-const [destination = "results/reload", provider, pin] = Bun.argv.slice(2);
+const [destination = "results/process-reload", provider, pin] = Bun.argv.slice(2);
 const output = resolve(destination);
-const phases = ["html", "rust-view", "rust-host"] as const;
+const phases = ["html", "rust-view", "rust-logic"] as const;
 type Phase = typeof phases[number];
 type Ack = { revision: number; pid: number; replies: number; at: number };
 type Sample = { phase: Phase; round: number; ms: number; restarted: boolean; publishedMs?: number };
@@ -20,8 +20,8 @@ async function capture(path: string, sha256: string) {
   mkdirSync(join(root, "target"), { recursive: true });
   const scratch = mkdtempSync(join(root, "target/reload-bench-"));
   console.log("Isolated copy:", scratch);
-  for (const part of ["tooling", "package.json", "examples/webview/app", "examples/webview/ui.rs",
-    "crates/link-consumer", "crates/link-abi", "crates/link-macros"]) {
+  for (const part of ["tooling/webview.ts", "tooling/webview-dev.ts", "package.json", "examples/webview/app",
+    "crates/link-webview", "crates/link", "crates/link-macros"]) {
     const dest = join(scratch, part);
     mkdirSync(dirname(dest), { recursive: true });
     cpSync(join(root, part), dest, {
@@ -29,7 +29,7 @@ async function capture(path: string, sha256: string) {
     });
   }
   const app = join(scratch, "examples/webview/app");
-  const files = { html: "index.html", "rust-view": "src/view.rs", "rust-host": "src/main.rs" };
+  const files = { html: "index.html", "rust-view": "src/view.rs", "rust-logic": "src/logic.rs" };
   const original = Object.fromEntries(phases.map(key => [key, readFileSync(join(app, files[key]), "utf8")]));
   const child = Bun.spawn([process.execPath, "tooling/webview.ts", "dev"], {
     cwd: scratch, stdout: "pipe", stderr: "inherit", stdin: "ignore",
@@ -54,7 +54,7 @@ async function capture(path: string, sha256: string) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([ack(), new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("No WebView ACK within 30 s")), 30_000);
+        timer = setTimeout(() => reject(new Error("No WebView ACK within 60 s")), 60_000);
       })]);
     } finally {
       clearTimeout(timer);
@@ -70,10 +70,10 @@ async function capture(path: string, sha256: string) {
       for (const phase of phases) {
         const target = join(app, files[phase]);
         const source = original[phase];
-        const edited = phase === "html"
-          ? source.replace("A local WebView connected", `Preview ${round}: a local WebView connected`)
-          : phase === "rust-view" ? source.replace("A signal through Rust.", `Rust view ${round}.`)
-          : source.replace("let count = ui.webview_dev(", `eprintln!("dev host ${round}");\n    let count = ui.webview_dev(`);
+        const marker = { html: "Signal monitor", "rust-view": "A signal through Rust.",
+          "rust-logic": "A local WebView connected to a separately built Rust process." }[phase];
+        const replacement = `Edit ${phase} ${round}`;
+        const edited = source.replace(marker, replacement);
         assert.notEqual(edited, source, `Missing ${phase} edit marker`);
         // Vary delay to avoid sampling the same point in the watcher's poll interval.
         await Bun.sleep(150 + 17 * round);
@@ -83,11 +83,10 @@ async function capture(path: string, sha256: string) {
         renameSync(`${target}.swap`, target);
         const next = await waitAck();
         const restarted = previous.pid !== next.pid;
-        assert.equal(restarted, phase === "rust-host", `${phase} PID change`);
-        if (!restarted) assert(next.revision > previous.revision, "Stale acknowledgement");
-        const publishedMs = restarted ? undefined : Math.round(statSync(preview).mtimeMs - wallStart);
-        if (!restarted) assert(readFileSync(preview, "utf8").includes(
-          phase === "html" ? `Preview ${round}:` : `Rust view ${round}.`));
+        assert.equal(restarted, false, `${phase} changed provider PID`);
+        assert.equal(next.revision, previous.revision + 1, "Unexpected page revision");
+        const publishedMs = Math.round(statSync(preview).mtimeMs - wallStart);
+        assert(readFileSync(preview, "utf8").includes(replacement));
         samples.push({ phase, round, ms: Number((next.at - start).toFixed(2)), restarted, publishedMs });
         previous = next;
         console.log(phase, samples.at(-1)!.ms, "ms", publishedMs ?? "restart");
@@ -109,7 +108,7 @@ const data: Sample[] = JSON.parse(readFileSync(join(output, "samples.json"), "ut
 for (const phase of phases) {
   const samples = data.filter(s => s.phase === phase);
   assert.equal(samples.length, 5);
-  assert(samples.every(s => s.ms > 0 && s.restarted === (phase === "rust-host")));
+  assert(samples.every(s => s.ms > 0 && !s.restarted));
   const times = samples.map(s => s.ms).sort((a, b) => a - b);
   console.log(phase, "min/median/max ms", times[0], times[2], times[4]);
 }

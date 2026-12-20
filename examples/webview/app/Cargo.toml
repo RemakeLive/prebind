@@ -10,7 +10,7 @@ publish = false
 dev-host = []
 
 [dependencies]
-link-consumer = { path = "../../../crates/link-consumer" }
+link-webview = { path = "../../../crates/link-webview" }
 
 [profile.dev]
 debug = 0

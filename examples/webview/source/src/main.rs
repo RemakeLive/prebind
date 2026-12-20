@@ -1,5 +1,9 @@
+#![forbid(unsafe_code)]
+
 use std::io;
 
+#[path = "../../app/src/logic.rs"]
+mod logic;
 #[path = "../../ui.rs"]
 pub mod ui;
 #[path = "../../app/src/view.rs"]
@@ -18,7 +22,19 @@ fn main() -> io::Result<()> {
         }
     };
     let page = view::render(include_str!("../../app/index.html"));
-    let status = ui::run(&page, smoke).map_err(io::Error::other)?;
-    println!("webview: {status}");
+    let status = ui::run_source(page, smoke)?;
+    if status.revision == 0 && smoke {
+        return Err(io::Error::other(
+            "WebView closed before the page acknowledged",
+        ));
+    }
+    println!(
+        "webview: {}",
+        if status.revision == 0 {
+            "closed"
+        } else {
+            "ready"
+        }
+    );
     Ok(())
 }

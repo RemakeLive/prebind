@@ -1,3 +1,4 @@
 dist/
 target/
 node_modules/
+/examples/imported/src/imported.rs

@@ -5,7 +5,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { dev } from "./webview-dev";
 
 const root = resolve(import.meta.dir, "..");
-const receipt = join(root, "target", "webview-local.json");
+const receipt = join(root, "target", "webview-process.json");
 const provider = "examples/webview/provider/Cargo.toml";
 const app = "examples/webview/app/Cargo.toml";
 const pinPattern = /^[a-f0-9]{64}$/i;
@@ -53,7 +53,7 @@ function prepare(target: string | undefined) {
   const report = result.stdout.toString().trimEnd();
   const fields = new Map<string, string>();
   for (const line of report.split(/\r?\n/)) {
-    const match = /^(artifact|sha256|abi|target|size)=(.+)$/.exec(line);
+    const match = /^(artifact|sha256|protocol|target|size)=(.+)$/.exec(line);
     if (!match || fields.has(match[1])) throw new Error("unexpected link-builder report");
     fields.set(match[1], match[2]);
   }
@@ -63,10 +63,10 @@ function prepare(target: string | undefined) {
   const size = fields.get("size");
   if (!path || !isAbsolute(path) || !sha256 || !pinPattern.test(sha256) ||
       !triple || !targetPattern.test(triple) || triple !== (target ?? host) ||
-      fields.get("abi") !== "v1" || !size || !/^[1-9]\d*$/.test(size)) {
-    throw new Error("link-builder did not report a complete v1 artifact for the requested target");
+      fields.get("protocol") !== "1" || !size || !/^[1-9]\d*$/.test(size)) {
+    throw new Error("link-builder did not report a complete protocol 1 executable for the requested target");
   }
-  const filename = triple.includes("-windows-") ? "webview_provider.dll" : "webview_provider.so";
+  const filename = triple.includes("-windows-") ? "webview-provider.exe" : "webview-provider";
   const expected = join(root, "dist", triple, sha256, filename);
   const info = statSync(path, { bigint: true });
   if (realpathSync(path) !== realpathSync(expected) || !info.isFile() || info.size !== BigInt(size)) {

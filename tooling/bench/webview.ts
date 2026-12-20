@@ -4,7 +4,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { basename, dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "../..");
-const output = resolve(Bun.argv[2] ?? "results/webview");
+const output = resolve(Bun.argv[2] ?? "results/process-build");
 const [artifact, pin] = Bun.argv.slice(3);
 const phases = ["cold", "warm", "edit"] as const;
 type Phase = typeof phases[number];
@@ -36,7 +36,7 @@ function collect(artifact: string, pin: string) {
   };
   console.log(`Isolated builds: ${scratch}`);
   const t = performance.now();
-  const library = join(scratch, "app", "webview_provider.so");
+  const library = join(scratch, "app", "webview-provider");
   mkdirSync(dirname(library));
   copyFileSync(artifact, library);
   const copyMs = ms(t);
@@ -44,10 +44,11 @@ function collect(artifact: string, pin: string) {
   const digest = Bun.CryptoHasher.hash("sha256", readFileSync(library), "hex");
   assert.equal(digest, pin.toLowerCase());
   const verifyMs = ms(check);
+  const sdk = ["crates/link", "crates/link-webview", "crates/link-macros"];
   const inputs: Record<Arm, string[]> = {
-    app: ["examples/webview/app", "crates/link-consumer", "crates/link-abi", "crates/link-macros"],
+    app: ["examples/webview/app", ...sdk],
     source: ["examples/webview/source", "examples/webview/ui.rs", "examples/webview/app/index.html",
-      "examples/webview/app/src/view.rs"],
+      "examples/webview/app/src/view.rs", "examples/webview/app/src/logic.rs", ...sdk],
   };
   const binaries = new Map<Arm, string>();
   const observations: Sample[] = [];

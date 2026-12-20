@@ -1,71 +1,59 @@
-# Link Console: a precompiled Rust WebView
+# Link Console: a separately built Rust WebView
 
-Link Console is a local page in a real Tao window and Wry WebView. The bundle
-contains no remote resources. When the DOM is ready, JavaScript signals Rust over
-IPC. Rust updates the page, which replies with an ACK. **Ping Rust** repeats a
-round trip and redraws the signal trace with the new native count.
+Link Console runs a local page in a Tao window and Wry WebView owned by a
+separate Rust executable. The lightweight app uses `link-webview`, not Tao or
+Wry. A render succeeds only when the page acknowledges its revision over IPC.
 
-![Link Console after two native round trips](../../results/webview/console.png)
+![Link Console after two native round trips](../../results/process-reload/console.png)
 
 ## Run it
 
-Run commands from the repository root. Install Rust and Bun. For a Linux
-provider build, you need GTK 3 and WebKitGTK 4.1 development files and
-`pkg-config`, for example `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` on Debian
-or Ubuntu. Running needs the matching native runtime libraries and a graphical
-session. Windows requires a matching Rust target/linker for the build and
-Microsoft Edge WebView2 Runtime on the machine running the app.
+Run from the repo root with Rust and Bun. On Linux, install GTK 3, WebKitGTK
+4.1 development files and `pkg-config` to build the provider (for example,
+`libgtk-3-dev` and `libwebkit2gtk-4.1-dev` on Ubuntu). Running needs the
+corresponding runtime libraries and a desktop session. On Windows, build
+with a matching Rust toolchain and run with Microsoft Edge WebView2 Runtime.
 
 ```sh
 bun run webview:prepare
 bun run webview
+bun run webview:smoke
 ```
 
-`prepare` builds and stages a provider, then records the trusted local path
-and SHA-256 in ignored `target/webview-local.json`. `run` and `smoke` use that
-receipt or an explicit `LINK_WEBVIEW_PATH` and `LINK_WEBVIEW_SHA256` pair.
-Neither command builds or discovers a provider. `bun run webview:prepare TARGET`
-can stage a cross-build without replacing the host receipt.
-If this checkout is already prepared, just run `bun run webview`.
+Preparing builds and stages the provider, recording the local path and pin in
+ignored `target/webview-process.json`. If it is already prepared, just run
+`bun run webview`. Run, smoke, and dev accept the receipt or an explicit
+`LINK_WEBVIEW_PATH` and `LINK_WEBVIEW_SHA256` pair. They never discover or
+build a provider. `bun run webview:prepare TARGET` stages a cross-build
+without replacing the host receipt.
 
-For a headless Linux smoke test, install Xvfb and `xauth`, then run:
+Smoke opens a window, waits for a real acknowledgment, prints `webview: ready`,
+and closes it. With Xvfb and `xauth`, run it headless on Linux:
 
 ```sh
 timeout 40s xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun run webview:smoke
 ```
 
-The app exits with `webview: ready` only after Rust updates the local page and
-receives the IPC ACK. Smoke fails if the window closes before the ACK or the
-event loop deadline expires. The outer timeout also covers app startup.
-
 ## Live development
 
-Prepare the provider once with `bun run webview:prepare`, then start
-`bun run dev` (or `bun run webview:dev`) in a desktop session. Dev uses the same
-explicit local receipt or environment path and pin as `run`. If your provider
-lacks the dev export, prepare again or supply a trusted dev-capable artifact.
+After preparing, run `bun run dev` (also `bun run webview:dev`):
 
-| Edit | What happens |
+| Edit | What the watcher does |
 | --- | --- |
-| `app/index.html` | Runs the existing renderer and reloads the page in the same WebView. |
-| `app/src/view.rs` or `app/render.rs` | Uses `rustc` to compile just the small renderer, then reloads the page. |
-| Other Rust code under `app/src/` | Builds the lightweight dev host and restarts it only if the build succeeds. |
-| `ui.rs` or `provider/` sources | Prints a reminder to prepare again and restart dev; nothing native is swapped automatically. |
+| `app/index.html` | Runs the existing small renderer and replaces the page. |
+| `app/src/view.rs`, `app/src/logic.rs`, `app/render.rs` | Uses `rustc` to compile only the renderer, then replaces the page. |
+| Other Rust files under `app/src/` | Rebuilds the lightweight host and restarts it and the provider only after compilation succeeds. |
+| `ui.rs` or the provider | Prints a reminder to prepare again and restart dev; no native executable is swapped. |
 
-Compiler and renderer errors stay visible in the terminal, and a failed edit
-does not stop the watcher or replace the last working preview. During a page
-reload the native ping counter survives, but DOM state does not. When the
-new page acknowledges the handshake, the host logs
-`link-dev: ready rev=N pid=PID replies=COUNT`. A host restart has a new PID and
-starts the counter over. Closing the window or interrupting the command ends the
-session and removes its private preview directory. There is no HTTP server,
-native unloading, or Rust binary hotpatching.
+Page edits keep the provider PID, window, and native ping counter; they do
+not preserve DOM state or patch running machine code. Compile failures keep
+the prior preview and leave the watcher running. The log line
+`link-dev: ready rev=N pid=PID replies=COUNT` follows the page acknowledgment
+and reports the **provider's** PID. Closing the window or interrupting dev
+ends the session. `bun run webview:bench` reads the captured
+[build and reload measurements](../../results/typed.md).
 
-The normal `run` and `smoke` commands still ship a page and accept the original
-provider API. See the [reload results](../../results/reload.md) for measured
-feedback times.
-
-## Build without Bun
+## Use the SDK without Bun
 
 ```sh
 cargo link-build --manifest-path examples/webview/provider/Cargo.toml
@@ -73,32 +61,30 @@ cargo link-verify PATH SHA256
 cargo run --locked -j2 --manifest-path examples/webview/app/Cargo.toml -- PATH SHA256
 ```
 
-Supply a trusted `PATH` and `SHA256`; append `--smoke` after the pin to close
-automatically after the ACK. There is no JavaScript host runtime dependency:
-the bundled page executes inside the native WebView.
+Use an explicit trusted path and pin. An app depends only on `link-webview`
+from `crates/link-webview`; copy the [standalone app manifest](app/Cargo.toml)
+as a starting point and adjust its SDK path:
 
-| Directory | Build contents |
-| --- | --- |
-| `provider/` | Tao, Wry, and the `webview_run` export. |
-| `app/` | Page and entry point; only `link-consumer` as a direct dependency. |
-| `source/` | Same `ui.rs` and page, linking Tao and Wry directly, as a build comparison. |
+```rust
+use link_webview::WebView;
+use std::{io, path::Path};
 
-Edit `app/index.html` or the app entry point and run again without preparing
-the provider. Edit `ui.rs` or the provider and run `prepare` to create a new
-artifact and receipt. Check the consumer graph with
-`cargo tree --offline --locked --manifest-path examples/webview/app/Cargo.toml -e normal`:
-it contains no Tao, Wry, GTK, WebKitGTK, or provider. See the
-[build comparison](../../results/webview.md) for measurements.
+fn show(path: &Path, pin: &str) -> io::Result<()> {
+    let mut window = WebView::builder().title("Local preview").size(820, 540).build(path, pin)?;
+    window.render("<h1>Hello from Rust</h1>".into())?;
+    while !window.status()?.closed {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    Ok(())
+}
+```
 
-## Limits and trust
+The SDK supports one window per process, local HTML up to 256 KiB, and a
+12-second IPC deadline. The provider owns the native UI thread and has no
+arbitrary JavaScript-evaluation endpoint. The bundled page uses no external
+resources, and the WebView restricts navigation. Only use trusted HTML and
+providers; the provider runs with your OS permissions. See the
+[contract trust model](../../docs/contracts.md).
 
-Call on the process's main thread on either platform. On Linux the provider
-checks the thread via procfs; callers must honor the main-thread requirement
-on Windows. The native event loop is one-shot. Close the app and start a new
-process rather than attempting to reopen or hot-reload the provider.
-
-Only load a trusted provider in a private, immutable directory. A pin proves
-identity, not provenance or safety. Only pass trusted local HTML: the example
-rejects navigation and popups, uses a restrictive CSP for the bundled page,
-and accepts only four fixed IPC messages. It does not use sandbox-bypass
-flags or sandbox the native artifact. See the [ABI trust model](../../docs/abi.md).
+`source/` is the separate comparison that builds Tao and Wry directly from
+source against the same UI and page. It is not needed to build the app.

@@ -6,12 +6,8 @@ publish = false
 
 [workspace]
 
-[lib]
-name = "webview_provider"
-crate-type = ["cdylib"]
-
 [dependencies]
-link-abi = { path = "../../../crates/link-abi" }
-link-macros = { path = "../../../crates/link-macros" }
+link = { path = "../../../crates/link" }
+link-webview = { path = "../../../crates/link-webview" }
 tao = "=0.37.3"
 wry = "=0.57.4"

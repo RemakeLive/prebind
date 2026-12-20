@@ -1,4 +1,7 @@
-# Tao + Wry: what the application no longer compiles
+# Archive: Tao + Wry shared-library build
+
+Historical only. Commands below refer to commit `a9fc164`. For the current
+executable provider, see [the typed measurements](typed.md).
 
 The Rust application compiled offline **without the provider source** and
 opened the same page as the source-linked control. Both launched a real

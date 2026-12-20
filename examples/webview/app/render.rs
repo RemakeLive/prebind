@@ -1,5 +1,9 @@
+#![forbid(unsafe_code)]
+
 use std::io::{self, Read, Write};
 
+#[path = "src/logic.rs"]
+mod logic;
 #[path = "src/view.rs"]
 mod view;
 

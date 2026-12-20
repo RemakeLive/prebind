@@ -1,0 +1,110 @@
+{
+  "sha256": "1b815111356436c833a0c581066ffc7b33ab7a9b2e185924f7f600dc9749be07",
+  "samples": [
+    {
+      "phase": "html",
+      "round": 1,
+      "ms": 40.36,
+      "restarted": false,
+      "publishedMs": 27
+    },
+    {
+      "phase": "rust-view",
+      "round": 1,
+      "ms": 258.59,
+      "restarted": false,
+      "publishedMs": 244
+    },
+    {
+      "phase": "rust-logic",
+      "round": 1,
+      "ms": 240.73,
+      "restarted": false,
+      "publishedMs": 215
+    },
+    {
+      "phase": "html",
+      "round": 2,
+      "ms": 58.85,
+      "restarted": false,
+      "publishedMs": 37
+    },
+    {
+      "phase": "rust-view",
+      "round": 2,
+      "ms": 187.04,
+      "restarted": false,
+      "publishedMs": 171
+    },
+    {
+      "phase": "rust-logic",
+      "round": 2,
+      "ms": 186.21,
+      "restarted": false,
+      "publishedMs": 162
+    },
+    {
+      "phase": "html",
+      "round": 3,
+      "ms": 59.79,
+      "restarted": false,
+      "publishedMs": 43
+    },
+    {
+      "phase": "rust-view",
+      "round": 3,
+      "ms": 186.72,
+      "restarted": false,
+      "publishedMs": 172
+    },
+    {
+      "phase": "rust-logic",
+      "round": 3,
+      "ms": 172.34,
+      "restarted": false,
+      "publishedMs": 158
+    },
+    {
+      "phase": "html",
+      "round": 4,
+      "ms": 60.38,
+      "restarted": false,
+      "publishedMs": 36
+    },
+    {
+      "phase": "rust-view",
+      "round": 4,
+      "ms": 175.07,
+      "restarted": false,
+      "publishedMs": 156
+    },
+    {
+      "phase": "rust-logic",
+      "round": 4,
+      "ms": 189.24,
+      "restarted": false,
+      "publishedMs": 170
+    },
+    {
+      "phase": "html",
+      "round": 5,
+      "ms": 44.48,
+      "restarted": false,
+      "publishedMs": 34
+    },
+    {
+      "phase": "rust-view",
+      "round": 5,
+      "ms": 209.28,
+      "restarted": false,
+      "publishedMs": 191
+    },
+    {
+      "phase": "rust-logic",
+      "round": 5,
+      "ms": 228.88,
+      "restarted": false,
+      "publishedMs": 199
+    }
+  ]
+}

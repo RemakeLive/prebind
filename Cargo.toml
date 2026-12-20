@@ -6,16 +6,19 @@ publish = false
 
 [workspace]
 members = [
-    "crates/link-abi",
+    "crates/link",
     "crates/link-macros",
-    "crates/link-provider",
-    "crates/link-consumer",
+    "crates/link-catalog",
+    "crates/link-webview",
     "crates/link-builder",
+    "crates/link-provider",
     "crates/link-demo",
+    "examples/typed",
 ]
-default-members = ["."]
+default-members = [".", "crates/link"]
 exclude = [
     "tooling/napi/binding",
+    "examples/imported",
     "examples/webview/app",
     "examples/webview/provider",
     "examples/webview/source",

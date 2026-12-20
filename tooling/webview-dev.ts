@@ -21,13 +21,13 @@ function fileKey(path: string) {
   }
 }
 
-function treeKey(path: string, excluded?: string): string {
+function treeKey(path: string, excluded: readonly string[] = []): string {
   try {
     return JSON.stringify(readdirSync(path, { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name))
       .flatMap((entry) => {
         const child = join(path, entry.name);
-        if (child === excluded) return [];
+        if (excluded.includes(child)) return [];
         if (entry.isDirectory()) return [[entry.name, treeKey(child, excluded)]];
         return entry.isFile() ? [[entry.name, fileKey(child)]] : [];
       }));
@@ -36,14 +36,11 @@ function treeKey(path: string, excluded?: string): string {
   }
 }
 
-function revisionPage(html: string, revision: number): string {
+function validatePage(html: string) {
   const opening = /^\uFEFF?\s*(?:<!doctype html>\s*)?<html(?=[\s>])[^>]*>/i.exec(html);
-  if (!opening || !/<\/html>\s*$/i.test(html) || html.includes("{{headline}}") ||
-      /\bdata-link-revision\s*=/i.test(opening[0])) {
-    throw new Error("rendered page needs one HTML root, a closing tag, and no preexisting revision or unresolved headline");
+  if (!opening || !/<\/html>\s*$/i.test(html) || html.includes("{{headline}}") || html.includes("{{subtitle}}")) {
+    throw new Error("rendered page needs an HTML root, a closing tag, and resolved view placeholders");
   }
-  const stamped = opening[0].replace(/<html/i, `<html data-link-revision="${revision}"`);
-  return stamped + html.slice(opening[0].length);
 }
 
 function waitForExit(child: Bun.Subprocess, ms: number): Promise<boolean> {
@@ -66,6 +63,9 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
   const template = join(app, "index.html");
   const entry = join(app, "render.rs");
   const view = join(sources, "view.rs");
+  const logic = join(sources, "logic.rs");
+  const viewFiles = [entry, view, logic];
+  const viewKey = () => viewFiles.map(fileKey).join(":");
   const manifest = join(app, "Cargo.toml");
   const native = join(app, "..", "provider");
   const target = join(root, "target");
@@ -77,19 +77,18 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
   const buildEnv = { ...env, RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "" };
   const rustc = env.RUSTC || "rustc";
   const state = () => ({
-    view: `${fileKey(entry)}:${fileKey(view)}`,
+    view: viewKey(),
     page: fileKey(template),
-    host: `${fileKey(manifest)}:${fileKey(join(app, "Cargo.lock"))}:${treeKey(sources, view)}`,
+    host: `${fileKey(manifest)}:${fileKey(join(app, "Cargo.lock"))}:${treeKey(sources, viewFiles)}`,
   });
   const nativeKey = () => JSON.stringify([
     fileKey(join(app, "..", "ui.rs")), treeKey(join(native, "src")),
-    ...["Cargo.toml", "Cargo.lock", "build.rs"].map((name) => fileKey(join(native, name))),
+    ...["Cargo.toml", "Cargo.lock"].map((name) => fileKey(join(native, name))),
   ]);
   type State = ReturnType<typeof state>;
   type Host = { child: Bun.Subprocess; executable: string; stopping: boolean };
 
   let sequence = 0;
-  let revision = 0;
   let lastHtml: string | undefined;
   let renderer: { executable: string; key: string } | undefined;
   let host: Host | undefined;
@@ -158,22 +157,22 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
         if (build.status !== 0) throw new Error("Rust view compilation failed; keeping the last preview");
         executable = candidate;
       }
-      if (fileKey(template) !== snapshot.page || `${fileKey(entry)}:${fileKey(view)}` !== snapshot.view) return;
+      if (fileKey(template) !== snapshot.page || viewKey() !== snapshot.view) return;
       const result = await command([executable], readFileSync(template));
       if (exitCode !== undefined) return;
       if (result.status !== 0 || result.output === undefined) throw new Error("render failed; keeping the last preview");
-      if (fileKey(template) !== snapshot.page || `${fileKey(entry)}:${fileKey(view)}` !== snapshot.view) return;
+      if (fileKey(template) !== snapshot.page || viewKey() !== snapshot.view) return;
 
       if (result.output !== lastHtml) {
+        validatePage(result.output);
         const tmp = join(session, `page-${++sequence}.html`);
         try {
-          writeFileSync(tmp, revisionPage(result.output, revision + 1), { flag: "wx" });
+          writeFileSync(tmp, result.output, { flag: "wx" });
           renameSync(tmp, preview);
         } finally {
           rmSync(tmp, { force: true });
         }
         lastHtml = result.output;
-        revision++;
       }
       if (candidate) {
         if (renderer) rmSync(renderer.executable, { force: true });
@@ -191,7 +190,7 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
     if (!host) return;
     const active = host;
     askHostToStop();
-    if (!await waitForExit(active.child, 1200)) {
+    if (!await waitForExit(active.child, 13000)) {
       active.child.kill();
       if (!await waitForExit(active.child, 800)) active.child.kill("SIGKILL");
       await active.child.exited;

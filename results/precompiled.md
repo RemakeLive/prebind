@@ -1,4 +1,7 @@
-# Precompiled Rust vs. linked Rust vs. N-API + JavaScript
+# Archive: V1 native ABI vs. linked Rust vs. N-API + JavaScript
+
+Historical only. Commands below refer to commit `a9fc164`. For the current
+process transport, see [the typed measurements](typed.md).
 
 The v1 consumer passed the local performance gate: its median was lower
 than Bun calling the napi-rs binding in each of six matched runs for every

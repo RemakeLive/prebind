@@ -1,4 +1,7 @@
-# Live WebView development: save to page acknowledgment
+# Archive: V1 live WebView development
+
+Historical only. Commands below refer to commit `a9fc164`. For the current
+process transport, see [the typed measurements](typed.md).
 
 Start with `bun run dev` after a trusted `bun run webview:prepare`.
 Change the headline in `examples/webview/app/src/view.rs` and save.

@@ -47,13 +47,18 @@ pub(crate) fn read(reader: &mut impl Read, mut body: Vec<u8>) -> Result<Option<P
 }
 
 pub(crate) fn write(writer: &mut impl Write, packet: &Packet) -> Result<()> {
-    let (body, flag) = match packet {
-        Packet::Json(body) => (body, 0),
-        Packet::Binary(body) => (body, BINARY),
+    let (body, binary) = match packet {
+        Packet::Json(body) => (body, false),
+        Packet::Binary(body) => (body, true),
     };
+    write_frame(writer, binary, body)
+}
+
+pub(crate) fn write_frame(writer: &mut impl Write, binary: bool, body: &[u8]) -> Result<()> {
     if body.is_empty() || body.len() > MAX_BODY {
         return Err(invalid("invalid frame length"));
     }
+    let flag = if binary { BINARY } else { 0 };
     writer.write_all(&((body.len() as u32) | flag).to_le_bytes())?;
     writer.write_all(body)?;
     writer.flush()

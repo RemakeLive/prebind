@@ -296,6 +296,65 @@ struct Operation<'a> {
     reply: &'a Type,
 }
 
+#[derive(Clone, Copy)]
+enum Borrowed {
+    Text,
+    Bytes,
+}
+
+impl Borrowed {
+    fn of(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Paren(ty) => return Self::of(&ty.elem),
+            Type::Group(ty) => return Self::of(&ty.elem),
+            _ => {}
+        }
+        let Type::Path(path) = ty else { return None };
+        if path.qself.is_some()
+            || path
+                .path
+                .segments
+                .iter()
+                .any(|segment| !matches!(segment.arguments, PathArguments::None))
+        {
+            return None;
+        }
+        let path_name = path
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect::<Vec<_>>()
+            .join("::");
+        match path_name.as_str() {
+            "String" | "std::string::String" => Some(Self::Text),
+            "Bytes" | "link::Bytes" => Some(Self::Bytes),
+            _ => None,
+        }
+    }
+
+    fn wire(self) -> Tokens {
+        match self {
+            Self::Text => quote!(&'__link_borrow str),
+            Self::Bytes => quote!(::link::BytesRef<'__link_borrow>),
+        }
+    }
+
+    fn param(self) -> Tokens {
+        match self {
+            Self::Text => quote!(&str),
+            Self::Bytes => quote!(&[u8]),
+        }
+    }
+
+    fn value(self, name: &Ident) -> Tokens {
+        match self {
+            Self::Text => quote!(#name),
+            Self::Bytes => quote!(::link::BytesRef(#name)),
+        }
+    }
+}
+
 impl Operation<'_> {
     fn wire_order(&self) -> Vec<syn::Index> {
         let mut indices: Vec<_> = (0..self.params.len()).collect();
@@ -320,6 +379,141 @@ impl Operation<'_> {
                 quote!(#args),
             )
         }
+    }
+
+    fn borrowed_wire(
+        &self,
+        order: &[syn::Index],
+        args: &Ident,
+        borrow: &[Option<Borrowed>],
+    ) -> (Tokens, Tokens) {
+        if order.len() <= 16 {
+            return (Tokens::new(), Tokens::new());
+        }
+        if borrow.iter().all(Option::is_none) {
+            let (decl, ctor, _) = self.wire_tuple(order, args);
+            return (decl, ctor);
+        }
+        let types = order.iter().map(|index| {
+            let i = index.index as usize;
+            let ty = self.params[i].2;
+            borrow[i].map_or_else(|| quote!(#ty), Borrowed::wire)
+        });
+        (
+            quote! {
+                #[derive(::link::serde::Serialize)]
+                #[serde(crate = "::link::serde")]
+                struct #args<'__link_borrow>(#(#types),*);
+            },
+            quote!(#args),
+        )
+    }
+
+    fn borrowed_methods(
+        &self,
+        operations: &[Operation<'_>],
+        index: usize,
+        args_name: &Ident,
+        output: &Ident,
+        names: &Ident,
+    ) -> Tokens {
+        let borrow: Vec<_> = self
+            .params
+            .iter()
+            .map(|(_, _, ty)| Borrowed::of(ty))
+            .collect();
+        let reply = self.reply;
+        let mut methods = Tokens::new();
+        for (suffix, into) in [("ref", None), ("into", Borrowed::of(reply))] {
+            if (suffix == "ref" && borrow.iter().all(Option::is_none))
+                || (suffix == "into" && into.is_none())
+            {
+                continue;
+            }
+            let helper = format!("{}_{suffix}", self.name);
+            if operations.iter().any(|operation| operation.name == helper) {
+                continue;
+            }
+            let helper = format_ident!("{helper}");
+            let method = &self.name;
+            let params = self
+                .params
+                .iter()
+                .zip(&borrow)
+                .map(|((name, _, ty), buffer)| {
+                    let ty = buffer.map_or_else(|| quote!(#ty), Borrowed::param);
+                    quote!(#name: #ty,)
+                });
+            let order = self.wire_order();
+            let (wire_decl, wire_ctor) = self.borrowed_wire(&order, args_name, &borrow);
+            let values = order.iter().map(|index| {
+                let i = index.index as usize;
+                let name = self.params[i].0;
+                borrow[i].map_or_else(|| quote!(#name), |buffer| buffer.value(name))
+            });
+            let wire = quote!(#wire_ctor(#(#values,)*));
+            let encode = self
+                .params
+                .iter()
+                .zip(&borrow)
+                .map(|((name, key, _), buffer)| {
+                    let value = match buffer {
+                        Some(buffer) => {
+                            let value = buffer.value(name);
+                            quote!(::link::serde_json::to_value(#value)?)
+                        }
+                        None => quote!(::link::to_wire(#name)?),
+                    };
+                    quote!(#names.insert(#key.into(), #value);)
+                });
+            let mutability = (!self.params.is_empty()).then(|| quote!(mut));
+            let (output_parameter, returns, binary, json) = match into {
+                Some(Borrowed::Text) => (
+                    quote!(#output: &mut ::std::string::String),
+                    quote!(()),
+                    quote!(self.0.call_string_into(self.1[#index], #wire, #output)),
+                    quote! {
+                        let value: ::std::string::String = ::link::serde_json::from_value(value)?;
+                        #output.clear();
+                        #output.push_str(&value);
+                        ::core::result::Result::Ok(())
+                    },
+                ),
+                Some(Borrowed::Bytes) => (
+                    quote!(#output: &mut ::link::Bytes),
+                    quote!(()),
+                    quote!(self.0.call_bytes_into(self.1[#index], #wire, #output)),
+                    quote! {
+                        let value: ::link::Bytes = ::link::serde_json::from_value(value)?;
+                        #output.0.clear();
+                        #output.0.extend_from_slice(&value);
+                        ::core::result::Result::Ok(())
+                    },
+                ),
+                None => (
+                    Tokens::new(),
+                    quote!(#reply),
+                    quote!(self.0.call_typed(self.1[#index], #wire)),
+                    quote! {
+                        ::link::serde_json::from_value(value)
+                            .map_err(|error| ::std::io::Error::new(::std::io::ErrorKind::InvalidData, error))
+                    },
+                ),
+            };
+            methods.extend(quote! {
+                pub fn #helper(&mut self, #(#params)* #output_parameter) -> ::link::Result<#returns> {
+                    if self.0.supports_binary() {
+                        #wire_decl
+                        return #binary;
+                    }
+                    let #mutability #names = ::link::serde_json::Map::new();
+                    #(#encode)*
+                    let value = self.0.call(#method, ::link::Value::Object(#names))?;
+                    #json
+                }
+            });
+        }
+        methods
     }
 }
 
@@ -500,6 +694,16 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
         }).collect::<Vec<_>>()
     };
     let client_batches = batch_methods(false);
+    let output_buffer = private_ident(&item, "__link_output");
+    let client_borrows = operations.iter().enumerate().map(|(index, operation)| {
+        operation.borrowed_methods(
+            &operations,
+            index,
+            &large_tuple,
+            &output_buffer,
+            &argument_map,
+        )
+    });
     let direct_batches = batch_methods(true);
     let direct_methods = operations.iter().map(|operation| {
         let ident = operation.ident;
@@ -547,10 +751,10 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
                 #wire_decl
                 if request.is_batch() {
                     let calls = request.decode::<::std::vec::Vec<#wire_ty>>()?;
-                    ::link::binary::finish_many(calls.into_iter().map(|#pattern| #invoke))
+                    ::link::binary::finish_many_into(response, calls.into_iter().map(|#pattern| #invoke))
                 } else {
                     let #pattern = request.decode::<#wire_ty>()?;
-                    ::link::binary::finish(#invoke)
+                    ::link::binary::finish_into(response, #invoke)
                 }
             }
         }
@@ -575,6 +779,7 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
             pub fn runtime_mut(&mut self) -> &mut ::link::Runtime { &mut self.0 }
             #(#client_methods)*
             #(#client_batches)*
+            #(#client_borrows)*
         }
 
         impl ::link::Client for #client {
@@ -599,6 +804,16 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
                 method: &str,
                 request: ::link::binary::BinaryRequest<'_>
             ) -> ::link::Result<::std::vec::Vec<u8>> {
+                let mut response = ::std::vec::Vec::new();
+                <Self as ::link::Service>::dispatch_typed_into(self, method, request, &mut response)?;
+                ::core::result::Result::Ok(response)
+            }
+            fn dispatch_typed_into(
+                &mut self,
+                method: &str,
+                request: ::link::binary::BinaryRequest<'_>,
+                response: &mut ::std::vec::Vec<u8>
+            ) -> ::link::Result<()> {
                 match method {
                     #(#typed_dispatch,)*
                     _ => Err(::std::io::ErrorKind::InvalidInput.into()),

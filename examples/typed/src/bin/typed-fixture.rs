@@ -75,7 +75,10 @@ fn main() -> Result<()> {
     send(&mut out, hello)?;
     if mode == "blocked-write" {
         std::thread::sleep(Duration::from_secs(30));
-    } else if matches!(mode, "bad-result" | "slow-call" | "bad-bytes" | "extra") {
+    } else if matches!(
+        mode,
+        "bad-result" | "slow-call" | "bad-bytes" | "extra" | "trailing-title"
+    ) {
         let mut input = io::stdin().lock();
         let Some((binary, call)) = read(&mut input)? else {
             return Ok(());
@@ -92,6 +95,9 @@ fn main() -> Result<()> {
             assert!(binary);
             let mut service = FixtureService;
             send_binary(&mut out, &link::dispatch_binary(&mut service, &call)?)?;
+        } else if mode == "trailing-title" {
+            assert!(binary);
+            send_binary(&mut out, &[0, 0xa1, b'x', 0])?;
         } else {
             assert!(binary);
             send_binary(&mut out, &[0, 0xa1, b'x'])?;

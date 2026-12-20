@@ -54,6 +54,8 @@ mod transport;
 
 pub use binary::{dispatch_binary, BinaryDispatcher, BinaryTransport, MAX_BATCH};
 pub use bytes::Bytes;
+#[doc(hidden)]
+pub use bytes::BytesRef;
 use contract::invalid;
 pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
 #[cfg(feature = "distribution")]

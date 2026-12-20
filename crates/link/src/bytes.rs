@@ -37,10 +37,19 @@ impl Deref for Bytes {
 
 impl Serialize for Bytes {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        BytesRef(self).serialize(serializer)
+    }
+}
+
+#[doc(hidden)]
+pub struct BytesRef<'a>(pub &'a [u8]);
+
+impl Serialize for BytesRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
-            serializer.serialize_str(&STANDARD.encode_to_string(self))
+            serializer.serialize_str(&STANDARD.encode_to_string(self.0))
         } else {
-            serializer.serialize_bytes(self)
+            serializer.serialize_bytes(self.0)
         }
     }
 }

@@ -277,6 +277,17 @@ pub trait Service {
     ) -> Result<Vec<u8>> {
         Err(ErrorKind::Unsupported.into())
     }
+
+    #[doc(hidden)]
+    fn dispatch_typed_into(
+        &mut self,
+        name: &str,
+        request: crate::binary::BinaryRequest<'_>,
+        response: &mut Vec<u8>,
+    ) -> Result<()> {
+        *response = self.dispatch_typed(name, request)?;
+        Ok(())
+    }
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> io::Error {

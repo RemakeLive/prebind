@@ -56,6 +56,18 @@ pub(crate) fn dispatch_normalized(
     contract: &Contract,
     request: &[u8],
 ) -> Result<Vec<u8>> {
+    let mut response = Vec::new();
+    dispatch_normalized_into(service, contract, request, &mut response)?;
+    Ok(response)
+}
+
+pub(crate) fn dispatch_normalized_into(
+    service: &mut (impl Service + ?Sized),
+    contract: &Contract,
+    request: &[u8],
+    response: &mut Vec<u8>,
+) -> Result<()> {
+    response.clear();
     let [mode, a, b, c, d, payload @ ..] = request else {
         return Err(invalid("truncated typed request"));
     };
@@ -70,10 +82,10 @@ pub(crate) fn dispatch_normalized(
         .get(id as usize)
         .ok_or_else(|| invalid("unknown typed method ID"))?;
     let count = validate_request(method, payload, batch)?;
-    match service.dispatch_typed(&method.name, BinaryRequest { batch, payload }) {
-        Ok(response) => {
-            let _ = validate_response(method, &response, count)?;
-            Ok(response)
+    match service.dispatch_typed_into(&method.name, BinaryRequest { batch, payload }, response) {
+        Ok(()) => {
+            let _ = validate_response(method, response, count)?;
+            Ok(())
         }
         Err(error) => {
             let text = error.to_string();
@@ -82,10 +94,10 @@ pub(crate) fn dispatch_normalized(
             } else {
                 "call error exceeds frame limit"
             };
-            let mut response = Vec::with_capacity(1 + text.len());
-            response.push(1);
-            response.extend_from_slice(text.as_bytes());
-            Ok(response)
+            response.clear();
+            let mut out = Frame(response);
+            out.write_all(&[1])?;
+            out.write_all(text.as_bytes())
         }
     }
 }
@@ -169,11 +181,17 @@ pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
     T::deserialize(&mut decoder).map_err(|e| invalid(format!("invalid MessagePack value: {e}")))
 }
 
-pub(crate) fn encode_request(id: u32, batch: bool, args: &impl Serialize) -> Result<Vec<u8>> {
-    let mut out = Frame(vec![u8::from(batch)]);
-    out.0.extend_from_slice(&id.to_le_bytes());
-    write_value(&mut out, args)?;
-    Ok(out.0)
+pub(crate) fn encode_request_into(
+    buffer: &mut Vec<u8>,
+    id: u32,
+    batch: bool,
+    args: &impl Serialize,
+) -> Result<()> {
+    buffer.clear();
+    let mut out = Frame(buffer);
+    out.write_all(&[u8::from(batch)])?;
+    out.write_all(&id.to_le_bytes())?;
+    write_value(&mut out, args)
 }
 
 pub fn check_batch(count: usize) -> Result<()> {
@@ -187,18 +205,36 @@ pub fn check_batch(count: usize) -> Result<()> {
 }
 
 pub fn finish<T: crate::LinkType>(value: Result<T>) -> Result<Vec<u8>> {
+    let mut response = Vec::new();
+    finish_into(&mut response, value)?;
+    Ok(response)
+}
+
+pub fn finish_into<T: crate::LinkType>(response: &mut Vec<u8>, value: Result<T>) -> Result<()> {
+    response.clear();
     let value = value?;
-    let mut out = Frame(vec![0]);
-    write_result(&mut out, &value)?;
-    Ok(out.0)
+    let mut out = Frame(response);
+    out.write_all(&[0])?;
+    write_result(&mut out, &value)
 }
 
 pub fn finish_many<T: crate::LinkType>(
     values: impl ExactSizeIterator<Item = Result<T>>,
 ) -> Result<Vec<u8>> {
+    let mut response = Vec::new();
+    finish_many_into(&mut response, values)?;
+    Ok(response)
+}
+
+pub fn finish_many_into<T: crate::LinkType>(
+    response: &mut Vec<u8>,
+    values: impl ExactSizeIterator<Item = Result<T>>,
+) -> Result<()> {
+    response.clear();
     let size = values.len();
     check_batch(size)?;
-    let mut out = Frame(vec![0]);
+    let mut out = Frame(response);
+    out.write_all(&[0])?;
     if size < 16 {
         out.write_all(&[0x90 | size as u8])?;
     } else {
@@ -208,14 +244,32 @@ pub fn finish_many<T: crate::LinkType>(
     for value in values {
         write_result(&mut out, &value?)?;
     }
-    Ok(out.0)
+    Ok(())
 }
 
-fn write_result<T: crate::LinkType>(out: &mut Frame, value: &T) -> Result<()> {
+fn write_result<T: crate::LinkType>(out: &mut Frame<'_>, value: &T) -> Result<()> {
     if !value.valid_wire_value() {
         return Err(invalid("invalid typed result"));
     }
     write_value(out, value)
+}
+
+pub(crate) fn string_into(payload: &[u8], output: &mut String) -> Result<()> {
+    let mut reader = Reader(payload);
+    let value = reader.text()?;
+    reader.end()?;
+    output.clear();
+    output.push_str(value);
+    Ok(())
+}
+
+pub(crate) fn bytes_into(payload: &[u8], output: &mut crate::Bytes) -> Result<()> {
+    let mut reader = Reader(payload);
+    let value = reader.bytes()?;
+    reader.end()?;
+    output.0.clear();
+    output.0.extend_from_slice(value);
+    Ok(())
 }
 
 pub(crate) fn validate_request(

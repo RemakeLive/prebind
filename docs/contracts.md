@@ -46,6 +46,23 @@ For in-process dispatch and the same validation, pass
 serialization, transport validation, or process isolation. See
 [`examples/typed`](../examples/typed/) for examples.
 
+Generated clients also expose `method_ref` for top-level `String` and
+`link::Bytes` arguments (`&str` and `&[u8]`, respectively) and `method_into`
+for top-level string and byte results. For example, `client.echo_into(data,
+&mut output)` borrows a byte slice and reuses a caller-owned `link::Bytes`
+buffer. The destination is unchanged on error, including malformed or
+trailing reply bytes. These are client-only helpers: interfaces and wire
+shapes still use owned values. Helpers are not generated when the authored
+API already uses the name, and are inferred from the type spelling rather
+than through aliases.
+
+The standard process client and provider retain bounded frame buffers for
+both JSON and MessagePack, clearing them between frames. Borrowed binary
+calls encode directly from the slices; `*_into` copies from the validated
+reply without allocating a temporary owned result. Custom local services
+that only support JSON still work with the same client API, but JSON
+conversion can allocate intermediate values.
+
 Supported wire types are `()`, `bool`, `String`, signed and unsigned integers
 through 64 bits, finite `f32`/`f64`, `Vec<T>`, `Option<T>`,
 `BTreeMap<String, T>`, `link::Bytes`, named records, tuples with 1–12

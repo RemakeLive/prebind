@@ -50,13 +50,19 @@ impl<'a> Reader<'a> {
         (size <= self.0.len() / 2).then_some(size).ok_or_else(bad)
     }
 
-    fn text(&mut self) -> Result<&'a str> {
+    pub(super) fn text(&mut self) -> Result<&'a str> {
         let tag = self.byte()?;
         let size = match tag {
             0xa0..=0xbf => usize::from(tag & 0x1f),
             _ => self.len(tag, [0xd9, 0xda, 0xdb])?,
         };
         std::str::from_utf8(self.take(size)?).map_err(|_| bad())
+    }
+
+    pub(super) fn bytes(&mut self) -> Result<&'a [u8]> {
+        let tag = self.byte()?;
+        let size = self.len(tag, [0xc4, 0xc5, 0xc6])?;
+        self.take(size)
     }
 
     fn integer(&mut self) -> Result<i128> {
@@ -87,9 +93,7 @@ impl<'a> Reader<'a> {
                 true
             }
             Type::Bytes => {
-                let tag = self.byte()?;
-                let size = self.len(tag, [0xc4, 0xc5, 0xc6])?;
-                self.take(size)?;
+                self.bytes()?;
                 true
             }
             Type::I8 => i8::try_from(self.integer()?).is_ok(),

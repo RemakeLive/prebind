@@ -309,6 +309,84 @@ fn real_probe_round_trips_raw_bytes_and_batches_then_recovers_from_call_errors()
 }
 
 #[test]
+fn borrowed_ipc_calls_reuse_output_across_typed_batches_and_json() -> link::Result<()> {
+    let provider = Path::new(env!("CARGO_BIN_EXE_link-probe"));
+    let mut api = ProbeClient::resolve(Runtime::spawn(provider, &digest(provider)?, TIMEOUT)?)?;
+    let bytes = (0..(512 * 1024)).map(|n| n as u8).collect::<Vec<_>>();
+    let mut output = Bytes::default();
+    api.echo_into(&bytes, &mut output)?;
+    let ptr = output.as_ptr();
+    assert_eq!(output.as_ref(), bytes);
+    assert_eq!(api.echo_ref(&[255, 0])?.as_ref(), &[255, 0]);
+    assert_eq!(
+        api.echo_many(vec![(Bytes::default(),), (vec![0, 255].into(),)])?[1].as_ref(),
+        &[0, 255]
+    );
+    assert_eq!(
+        api.runtime_mut().call("echo", json!({"bytes":"AP8="}))?,
+        json!("AP8=")
+    );
+    assert!(api.increment_many(vec![(1,), (u64::MAX,), (2,)]).is_err());
+    assert!(api
+        .echo_into(&vec![0; link::MAX_FRAME], &mut output)
+        .is_err());
+    assert_eq!(output.as_ref(), bytes);
+    for bytes in [&b""[..], &[0, 255][..], &bytes[..]] {
+        api.echo_into(bytes, &mut output)?;
+        assert_eq!(output.as_ref(), bytes);
+        assert_eq!(output.as_ptr(), ptr);
+    }
+    let provider = Path::new(env!("CARGO_BIN_EXE_typed-provider"));
+    let mut sample = SampleClient::resolve(Runtime::spawn(provider, &digest(provider)?, TIMEOUT)?)?;
+    assert_eq!(sample.title_ref("Straße")?, "STRASSE");
+    let mut title = String::with_capacity(32);
+    let ptr = title.as_ptr();
+    sample.title_into("Zoë", &mut title)?;
+    assert_eq!(title, "ZOË");
+    assert_eq!(title.as_ptr(), ptr);
+    Ok(())
+}
+
+#[test]
+fn invalid_into_replies_leave_the_destination_unchanged_and_poison_the_transport() {
+    fixture("trailing-title", |path, pin| {
+        let mut api = SampleClient::resolve(Runtime::spawn(path, pin, TIMEOUT).unwrap()).unwrap();
+        let mut title = String::from("preserve");
+        assert_eq!(
+            api.title_into("test", &mut title).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(title, "preserve");
+        assert_eq!(
+            api.title_ref("after").unwrap_err().kind(),
+            ErrorKind::BrokenPipe
+        );
+    });
+    for (reply, error) in [
+        (vec![0, 0xc4, 1, 23, 0], ErrorKind::InvalidData),
+        (vec![0, 0xa0], ErrorKind::InvalidData),
+        (b"\x01call error".to_vec(), ErrorKind::Other),
+    ] {
+        let mut api = ProbeClient::resolve(
+            Runtime::from_transport(ProbeClient::contract(), FakeReply(reply)).unwrap(),
+        )
+        .unwrap();
+        let mut bytes = Bytes(vec![1, 255]);
+        assert_eq!(
+            api.echo_into(&[1, 2], &mut bytes).unwrap_err().kind(),
+            error
+        );
+        assert_eq!(bytes.as_ref(), &[1, 255]);
+        let after = if error == ErrorKind::Other {
+            ErrorKind::Other
+        } else {
+            ErrorKind::BrokenPipe
+        };
+        assert_eq!(api.echo_ref(&[]).unwrap_err().kind(), after);
+    }
+}
+
+#[test]
 fn local_probe_uses_the_same_generated_client_contract() {
     check_probe(&mut ProbeClient::resolve(Runtime::local(ProbeService(Identity))).unwrap())
         .unwrap();
@@ -448,6 +526,90 @@ fn generated_bindings_fall_back_to_json_for_custom_local_services() {
     let mut api = ProbeClient::resolve(Runtime::local(OlderService)).unwrap();
     assert_eq!(api.increment_many(vec![(2,), (5,)]).unwrap(), [3, 6]);
     assert_eq!(api.echo(Bytes(vec![0, 255])).unwrap(), Bytes(vec![0, 255]));
+    assert_eq!(api.echo_ref(&[0, 255]).unwrap(), Bytes(vec![0, 255]));
+    let mut output = Bytes(vec![9; 32]);
+    let ptr = output.as_ptr();
+    api.echo_into(&[0, 255], &mut output).unwrap();
+    assert_eq!(output, Bytes(vec![0, 255]));
+    assert_eq!(output.as_ptr(), ptr);
+}
+
+#[allow(clippy::too_many_arguments)]
+mod borrowed_signatures {
+    #[link::library(name = "wide", version = 1)]
+    pub trait Wide {
+        fn combine(
+            &mut self,
+            z: String,
+            blob: link::Bytes,
+            a: u8,
+            b: u8,
+            c: u8,
+            d: u8,
+            e: u8,
+            f: u8,
+            g: u8,
+            h: u8,
+            i: u8,
+            j: u8,
+            k: u8,
+            l: u8,
+            m: u8,
+            n: u8,
+            o: u8,
+        ) -> link::Result<String> {
+            let sum = a + b + c + d + e + f + g + h + i + j + k + l + m + n + o;
+            Ok(format!("{z}:{sum}:{:02x}", blob[0]))
+        }
+
+        fn title(&mut self, text: String) -> link::Result<String> {
+            Ok(text)
+        }
+
+        fn title_ref(&mut self) -> link::Result<u32> {
+            Ok(34)
+        }
+
+        fn title_into(&mut self) -> link::Result<u32> {
+            Ok(51)
+        }
+    }
+
+    struct Example;
+
+    impl Wide for Example {}
+
+    #[test]
+    fn wide_borrowed_signatures_follow_wire_order_and_preserve_user_names() -> link::Result<()> {
+        let mut api = WideClient::resolve(link::Runtime::local(WideService(Example)))?;
+        let result = api.combine_ref("Zoë", &[255], 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5)?;
+        assert_eq!(result, "Zoë:60:ff");
+        let mut out = String::new();
+        api.combine_into(
+            "Ana",
+            &[5],
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut out,
+        )?;
+        assert_eq!(out, "Ana:0:05");
+        assert_eq!(api.title_ref()?, 34);
+        assert_eq!(api.title_into()?, 51);
+        Ok(())
+    }
 }
 
 #[test]

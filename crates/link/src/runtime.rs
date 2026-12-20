@@ -6,7 +6,7 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::binary::{self, BinaryTransport};
 use crate::contract::{accepts_fields, invalid, Method};
-use crate::process::Remote;
+use crate::process::{self, Remote};
 use crate::transport::{self, Packet, Reply, Request, PROTOCOL};
 use crate::{Contract, Result, Service, Value};
 
@@ -15,6 +15,8 @@ use crate::{Contract, Result, Service, Value};
 pub struct Runtime {
     contract: Contract,
     backend: Backend,
+    request: Vec<u8>,
+    reply: Vec<u8>,
 }
 
 enum Backend {
@@ -26,6 +28,15 @@ enum Backend {
 }
 
 impl Runtime {
+    fn new(contract: Contract, backend: Backend) -> Self {
+        Self {
+            contract,
+            backend,
+            request: Vec::new(),
+            reply: Vec::new(),
+        }
+    }
+
     /// Dispatches on the caller's thread without a subprocess. For no
     /// serialization or validation overhead at all, call the provider trait directly.
     pub fn local(service: impl Service + 'static) -> Self {
@@ -34,7 +45,7 @@ impl Runtime {
             Ok(()) => Backend::Local(Box::new(service)),
             Err(error) => Backend::InvalidLocal(error),
         };
-        Self { contract, backend }
+        Self::new(contract, backend)
     }
 
     /// Runs an explicitly selected executable with the caller's OS permissions.
@@ -55,10 +66,7 @@ impl Runtime {
             Ok(contract)
         })();
         match result {
-            Ok(contract) => Ok(Self {
-                contract,
-                backend: Backend::Remote(remote),
-            }),
+            Ok(contract) => Ok(Self::new(contract, Backend::Remote(remote))),
             Err(e) => {
                 remote.stop(false);
                 Err(e)
@@ -87,10 +95,7 @@ impl Runtime {
         transport: impl BinaryTransport + 'static,
     ) -> Result<Self> {
         contract.normalize()?;
-        Ok(Self {
-            contract,
-            backend: Backend::Binary(Box::new(transport)),
-        })
+        Ok(Self::new(contract, Backend::Binary(Box::new(transport))))
     }
 
     #[doc(hidden)]
@@ -118,7 +123,31 @@ impl Runtime {
 
     #[doc(hidden)]
     pub fn call_typed<R: DeserializeOwned>(&mut self, id: u32, args: impl Serialize) -> Result<R> {
-        self.exchange_typed(id, false, &args)
+        self.exchange_typed(id, false, &args, binary::decode)
+    }
+
+    #[doc(hidden)]
+    pub fn call_string_into(
+        &mut self,
+        id: u32,
+        args: impl Serialize,
+        output: &mut String,
+    ) -> Result<()> {
+        self.exchange_typed(id, false, &args, |payload| {
+            binary::string_into(payload, output)
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn call_bytes_into(
+        &mut self,
+        id: u32,
+        args: impl Serialize,
+        output: &mut crate::Bytes,
+    ) -> Result<()> {
+        self.exchange_typed(id, false, &args, |payload| {
+            binary::bytes_into(payload, output)
+        })
     }
 
     #[doc(hidden)]
@@ -128,14 +157,15 @@ impl Runtime {
         args: Vec<impl Serialize>,
     ) -> Result<Vec<R>> {
         binary::check_batch(args.len())?;
-        self.exchange_typed(id, true, &args)
+        self.exchange_typed(id, true, &args, binary::decode)
     }
 
-    fn exchange_typed<R: DeserializeOwned>(
+    fn exchange_typed<R>(
         &mut self,
         id: u32,
         batch: bool,
         args: &impl Serialize,
+        decode: impl FnOnce(&[u8]) -> Result<R>,
     ) -> Result<R> {
         if let Backend::Closed = self.backend {
             return Err(ErrorKind::BrokenPipe.into());
@@ -145,28 +175,28 @@ impl Runtime {
             .methods
             .get(id as usize)
             .ok_or_else(|| invalid("unknown typed method ID"))?;
-        let body = binary::encode_request(id, batch, args)?;
-        let count = binary::validate_request(method, &body[5..], batch)?;
-        let reply = match &mut self.backend {
-            Backend::Local(service) => {
-                binary::dispatch_normalized(service.as_mut(), &self.contract, &body)
-            }
+        binary::encode_request_into(&mut self.request, id, batch, args)?;
+        let count = binary::validate_request(method, &self.request[5..], batch)?;
+        let result = match &mut self.backend {
+            Backend::Local(service) => binary::dispatch_normalized_into(
+                service.as_mut(),
+                &self.contract,
+                &self.request,
+                &mut self.reply,
+            ),
             Backend::Remote(remote) => {
-                remote
-                    .exchange(Packet::Binary(body))
-                    .and_then(|packet| match packet {
-                        Packet::Binary(reply) => Ok(reply),
-                        Packet::Json(_) => Err(invalid("expected a typed reply")),
-                    })
+                exchange_frame(remote, true, &mut self.request, &mut self.reply)
             }
-            Backend::Binary(transport) => transport.exchange(&body),
+            Backend::Binary(transport) => transport
+                .exchange(&self.request)
+                .map(|reply| self.reply = reply),
             Backend::InvalidLocal(error) => return Err(invalid(error.to_string())),
             Backend::Closed => return Err(ErrorKind::BrokenPipe.into()),
         };
         let decoded =
-            reply.and_then(
-                |reply| match binary::validate_response(method, &reply, count)? {
-                    Ok(payload) => binary::decode(payload).map(Ok),
+            result.and_then(
+                |()| match binary::validate_response(method, &self.reply, count)? {
+                    Ok(payload) => decode(payload).map(Ok),
                     Err(error) => Ok(Err(error)),
                 },
             );
@@ -201,13 +231,15 @@ impl Runtime {
             Backend::Closed => Err(ErrorKind::BrokenPipe.into()),
             Backend::Local(service) => check_output(method, service.dispatch(name, args)?),
             Backend::Remote(remote) => {
-                let frame = transport::encode(&Request::Call {
-                    method: name.to_owned(),
-                    args,
-                })?;
-                let reply = remote
-                    .exchange(frame)
-                    .and_then(Packet::json)
+                transport::encode_into(
+                    &mut self.request,
+                    &Request::Call {
+                        method: name.to_owned(),
+                        args,
+                    },
+                )?;
+                let reply = exchange_frame(remote, false, &mut self.request, &mut self.reply)
+                    .and_then(|()| transport::decode(&self.reply))
                     .and_then(|reply| match reply {
                         Reply::Ok { value } => check_output(method, value).map(Ok),
                         Reply::Error { message } => Ok(Err(io::Error::other(message))),
@@ -223,6 +255,35 @@ impl Runtime {
             }
         }
     }
+}
+
+fn exchange_frame(
+    remote: &Remote,
+    binary: bool,
+    request: &mut Vec<u8>,
+    reply: &mut Vec<u8>,
+) -> Result<()> {
+    let body = std::mem::take(request);
+    let packet = if binary {
+        Packet::Binary(body)
+    } else {
+        Packet::Json(body)
+    };
+    let (returned, used) = remote.exchange_reusing(packet, std::mem::take(reply))?;
+    *request = used;
+    let (body, typed) = match returned {
+        Packet::Binary(body) => (body, true),
+        Packet::Json(body) => (body, false),
+    };
+    *reply = body;
+    if binary != typed {
+        return Err(invalid(if binary {
+            "expected a typed reply"
+        } else {
+            "expected a JSON frame"
+        }));
+    }
+    Ok(())
 }
 
 fn check_input<'a>(contract: &'a Contract, name: &str, args: &Value) -> Result<&'a Method> {
@@ -263,35 +324,193 @@ pub fn serve_io(
         protocol: PROTOCOL,
         contract: contract.clone(),
     };
-    transport::write(&mut writer, &transport::encode(&hello)?)?;
-    while let Some(frame) = transport::read(&mut reader)? {
-        if let Packet::Binary(body) = frame {
-            let reply = binary::dispatch_normalized(&mut service, &contract, &body)?;
-            transport::write(&mut writer, &Packet::Binary(reply))?;
-            continue;
+    let mut response = Vec::new();
+    let mut input = Vec::new();
+    transport::encode_into(&mut response, &hello)?;
+    process::write_frame(&mut writer, false, &response)?;
+    while let Some(frame) = process::read(&mut reader, input)? {
+        match frame {
+            Packet::Binary(body) => {
+                binary::dispatch_normalized_into(&mut service, &contract, &body, &mut response)?;
+                process::write_frame(&mut writer, true, &response)?;
+                input = body;
+            }
+            Packet::Json(body) => {
+                let Request::Call { method, args } = transport::decode(&body)?;
+                let result = check_input(&contract, &method, &args).and_then(|signature| {
+                    check_output(signature, service.dispatch(&method, args)?)
+                });
+                let reply = match result {
+                    Ok(value) => Reply::Ok { value },
+                    Err(error) => Reply::Error {
+                        message: error.to_string(),
+                    },
+                };
+                transport::encode_into(&mut response, &reply).or_else(|_| {
+                    transport::encode_into(
+                        &mut response,
+                        &Reply::Error {
+                            message: "reply exceeds frame limit".into(),
+                        },
+                    )
+                })?;
+                process::write_frame(&mut writer, false, &response)?;
+                input = body;
+            }
         }
-        let Request::Call { method, args } = frame.json()?;
-        let result = check_input(&contract, &method, &args)
-            .and_then(|signature| check_output(signature, service.dispatch(&method, args)?));
-        let reply = match result {
-            Ok(value) => Reply::Ok { value },
-            Err(error) => Reply::Error {
-                message: error.to_string(),
-            },
-        };
-        let bytes = transport::encode(&reply).or_else(|_| {
-            transport::encode(&Reply::Error {
-                message: "reply exceeds frame limit".into(),
-            })
-        })?;
-        transport::write(&mut writer, &bytes)?;
     }
     Ok(())
 }
 
-impl Remote {
-    fn exchange(&self, frame: Packet) -> Result<Packet> {
-        self.exchange_reusing(frame, Vec::new())
-            .map(|(reply, _)| reply)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Field, Type};
+
+    struct Echo;
+
+    impl Service for Echo {
+        fn contract(&self) -> Contract {
+            Contract {
+                name: "echo".into(),
+                version: 1,
+                methods: vec![Method {
+                    name: "echo".into(),
+                    params: vec![Field {
+                        name: "text".into(),
+                        ty: Type::String,
+                    }],
+                    output: Type::String,
+                }],
+            }
+        }
+
+        fn dispatch(&mut self, _: &str, args: Value) -> Result<Value> {
+            Ok(args["text"].clone())
+        }
+
+        fn supports_binary(&self) -> bool {
+            true
+        }
+
+        fn dispatch_typed_into(
+            &mut self,
+            _: &str,
+            request: binary::BinaryRequest<'_>,
+            response: &mut Vec<u8>,
+        ) -> Result<()> {
+            let (text,): (String,) = request.decode()?;
+            binary::finish_into(
+                response,
+                if text == "fail" {
+                    Err(io::Error::other("test error"))
+                } else {
+                    Ok(text)
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn reuses_local_frame_allocations_after_short_calls_and_errors() -> Result<()> {
+        let mut rt = Runtime::local(Echo);
+        let long = "abcdefgh".repeat(4096);
+        let mut output = String::new();
+        rt.call_string_into(0, (long.as_str(),), &mut output)?;
+        assert_eq!(output, long);
+        let request = rt.request.as_ptr();
+        let reply = rt.reply.as_ptr();
+        let output_ptr = output.as_ptr();
+        rt.call_string_into(0, ("abc",), &mut output)?;
+        assert_eq!(output, "abc");
+        assert_eq!(rt.request, [0, 0, 0, 0, 0, 0x91, 0xa3, b'a', b'b', b'c']);
+        assert_eq!(rt.reply, b"\x00\xa3abc");
+        assert_eq!(
+            rt.call_string_into(0, ("fail",), &mut output)
+                .unwrap_err()
+                .to_string(),
+            "test error"
+        );
+        assert_eq!(rt.reply, b"\x01test error");
+        assert_eq!(output, "abc");
+        assert!(rt
+            .call_string_into(0, (&"a".repeat(crate::MAX_FRAME),), &mut output)
+            .is_err());
+        assert_eq!(output, "abc");
+        rt.call_string_into(0, ("z",), &mut output)?;
+        assert_eq!(output, "z");
+        assert_eq!(rt.request.as_ptr(), request);
+        assert_eq!(rt.reply.as_ptr(), reply);
+        assert_eq!(output.as_ptr(), output_ptr);
+        Ok(())
+    }
+
+    #[test]
+    fn reuses_provider_reply_storage_for_typed_and_json_frames() -> Result<()> {
+        #[derive(Default)]
+        struct Capture {
+            bytes: Vec<u8>,
+            buffers: Vec<*const u8>,
+        }
+
+        impl Write for Capture {
+            fn write(&mut self, value: &[u8]) -> Result<usize> {
+                self.buffers.push(value.as_ptr());
+                self.bytes.write(value)
+            }
+
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut input = Vec::new();
+        let mut buffer = Vec::new();
+        let long = "x".repeat(32 * 1024);
+        binary::encode_request_into(&mut buffer, 0, false, &(&long,))?;
+        process::write_frame(&mut input, true, &buffer)?;
+        transport::encode_into(
+            &mut buffer,
+            &Request::Call {
+                method: "echo".into(),
+                args: crate::json!({"text": "small"}),
+            },
+        )?;
+        process::write_frame(&mut input, false, &buffer)?;
+        binary::encode_request_into(&mut buffer, 0, false, &("fail",))?;
+        process::write_frame(&mut input, true, &buffer)?;
+        binary::encode_request_into(&mut buffer, 0, false, &("z",))?;
+        process::write_frame(&mut input, true, &buffer)?;
+        let mut writer = Capture::default();
+        serve_io(Echo, input.as_slice(), &mut writer)?;
+        let buffers: Vec<_> = writer.buffers.into_iter().skip(3).step_by(2).collect();
+        assert_eq!(buffers.len(), 4);
+        assert!(buffers.iter().all(|ptr| *ptr == buffers[0]));
+
+        let mut reader = writer.bytes.as_slice();
+        assert!(matches!(
+            process::read(&mut reader, Vec::new())?,
+            Some(Packet::Json(_))
+        ));
+        let Some(Packet::Binary(warm)) = process::read(&mut reader, Vec::new())? else {
+            panic!("typed reply")
+        };
+        let warmed_at = warm.as_ptr();
+        assert_eq!(&warm[4..], long.as_bytes());
+        let Some(Packet::Json(json)) = process::read(&mut reader, warm)? else {
+            panic!("JSON reply")
+        };
+        assert_eq!(warmed_at, json.as_ptr());
+        assert!(matches!(transport::decode(&json)?, Reply::Ok { value } if value == "small"));
+        let Some(Packet::Binary(error)) = process::read(&mut reader, json)? else {
+            panic!("typed error")
+        };
+        assert_eq!(error, b"\x01test error");
+        let Some(Packet::Binary(last)) = process::read(&mut reader, error)? else {
+            panic!("typed reply")
+        };
+        assert_eq!(last, b"\x00\xa1z");
+        assert!(reader.is_empty());
+        Ok(())
     }
 }

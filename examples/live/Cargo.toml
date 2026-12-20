@@ -7,6 +7,4 @@ publish = false
 [dependencies]
 link = { path = "../../crates/link" }
 link-live = { path = "../../crates/link-live" }
-
-[dev-dependencies]
 futures = "=0.3.32"

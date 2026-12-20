@@ -10,6 +10,7 @@
 
 extern crate self as link_live;
 
+pub mod channel;
 mod live;
 mod worker;
 

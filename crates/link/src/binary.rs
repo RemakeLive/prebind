@@ -4,7 +4,7 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::contract::{invalid, Method};
 use crate::transport::{Frame, MAX_BODY};
-use crate::{Contract, Result, Service, Type};
+use crate::{Contract, LinkType, Result, Service, Type};
 
 #[path = "binary_shape.rs"]
 mod shape;
@@ -106,10 +106,60 @@ impl BinaryRequest<'_> {
     }
 }
 
-fn write_value(out: &mut Frame, value: &impl Serialize) -> Result<()> {
+fn write_value(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
     value
         .serialize(&mut rmp_serde::Serializer::new(out).with_struct_map())
         .map_err(|e| invalid(format!("cannot encode MessagePack: {e}")))
+}
+
+/// Encode one schema-checked, named MessagePack value into a bounded byte buffer.
+pub fn encode_value<T: LinkType>(value: &T, limit: usize) -> Result<Vec<u8>> {
+    if limit > MAX_BODY || !value.valid_wire_value() {
+        return Err(invalid("invalid MessagePack value or limit"));
+    }
+    let mut out = LimitedValue {
+        body: Vec::new(),
+        limit,
+    };
+    write_value(&mut out, value)?;
+    check_value::<T>(&out.body, limit)?;
+    Ok(out.body)
+}
+
+/// Decode exactly one schema-checked MessagePack value, within the supplied byte limit.
+pub fn decode_value<T: LinkType>(body: &[u8], limit: usize) -> Result<T> {
+    check_value::<T>(body, limit)?;
+    decode(body)
+}
+
+fn check_value<T: LinkType>(body: &[u8], limit: usize) -> Result<()> {
+    if limit > MAX_BODY || body.len() > limit {
+        return Err(invalid("MessagePack value exceeds limit"));
+    }
+    let mut schema = T::schema();
+    schema.normalize(0)?;
+    let mut reader = Reader(body);
+    reader.value(&schema)?;
+    reader.end()
+}
+
+struct LimitedValue {
+    body: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for LimitedValue {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.limit - self.body.len() {
+            return Err(invalid("MessagePack value exceeds limit"));
+        }
+        self.body.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {

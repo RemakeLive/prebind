@@ -94,9 +94,29 @@ impl<C: 'static> Worker<C> {
         capacity: usize,
         open: impl FnOnce() -> Result<C> + Send + 'static,
     ) -> Result<Self> {
+        let (ready, initialized) = mpsc::sync_channel(1);
+        let worker = Self::spawn(capacity, open, move |result| ready.send(result).is_ok())?;
+        initialized.recv().map_err(|_| ErrorKind::BrokenPipe)??;
+        Ok(worker)
+    }
+
+    pub(crate) async fn start_async(
+        capacity: usize,
+        open: impl FnOnce() -> Result<C> + Send + 'static,
+    ) -> Result<Self> {
+        let (ready, initialized) = oneshot::channel();
+        let worker = Self::spawn(capacity, open, move |result| ready.send(result).is_ok())?;
+        initialized.await.map_err(|_| ErrorKind::BrokenPipe)??;
+        Ok(worker)
+    }
+
+    fn spawn(
+        capacity: usize,
+        open: impl FnOnce() -> Result<C> + Send + 'static,
+        ready: impl FnOnce(Result<()>) -> bool + Send + 'static,
+    ) -> Result<Self> {
         check_capacity(capacity)?;
         let (jobs, queue) = mpsc::sync_channel::<Job<C>>(capacity);
-        let (ready, initialized) = mpsc::sync_channel(1);
         let shared = Arc::new(Shared::default());
         let owner = shared.clone();
         thread::Builder::new()
@@ -105,7 +125,7 @@ impl<C: 'static> Worker<C> {
                 let _close = CloseEvents(&owner);
                 match open() {
                     Ok(mut client) => {
-                        if ready.send(Ok(())).is_ok() {
+                        if ready(Ok(())) {
                             while let Ok(job) = queue.recv() {
                                 if owner.stopped() {
                                     break;
@@ -115,11 +135,10 @@ impl<C: 'static> Worker<C> {
                         }
                     }
                     Err(error) => {
-                        let _ = ready.send(Err(error));
+                        ready(Err(error));
                     }
                 }
             })?;
-        initialized.recv().map_err(|_| ErrorKind::BrokenPipe)??;
         Ok(Self {
             jobs: Some(jobs),
             shared,
@@ -152,6 +171,22 @@ impl<C: 'static> Worker<C> {
         &self,
         f: impl FnOnce(&mut C, &Shared) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.enqueue_with_events(f)?
+            .await
+            .map_err(|_| ErrorKind::BrokenPipe)?
+    }
+
+    pub(crate) fn enqueue<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut C) -> Result<T> + Send + 'static,
+    ) -> Result<oneshot::Receiver<Result<T>>> {
+        self.enqueue_with_events(move |client, _| f(client))
+    }
+
+    fn enqueue_with_events<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut C, &Shared) -> Result<T> + Send + 'static,
+    ) -> Result<oneshot::Receiver<Result<T>>> {
         let (reply, result) = oneshot::channel();
         self.submit(Box::new(move |client, shared| {
             if !reply.is_canceled() {
@@ -160,7 +195,7 @@ impl<C: 'static> Worker<C> {
                 let _ = reply.send(result);
             }
         }))?;
-        result.await.map_err(|_| ErrorKind::BrokenPipe)?
+        Ok(result)
     }
 
     /// Queue one producer on the owner. Backpressure can stall that worker,

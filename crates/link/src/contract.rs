@@ -351,7 +351,7 @@ fn normalize_fields(fields: &mut [Field], depth: usize) -> Result<()> {
 }
 
 impl Type {
-    fn normalize(&mut self, depth: usize) -> Result<()> {
+    pub(crate) fn normalize(&mut self, depth: usize) -> Result<()> {
         if depth >= MAX_SCHEMA_DEPTH {
             return Err(invalid("schema nesting limit exceeded"));
         }

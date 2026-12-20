@@ -24,7 +24,9 @@ native loading nor ordinary IPC is sufficient. The
 [import-free Wasm component](component.md) explores a narrower boundary for
 pure workloads; it does not generalize to arbitrary providers.
 
-The next work is the [Rust-first roadmap](roadmap.md), beginning with portable
-schema semantics and reproducible Rust generation. No upstream migration or
+The [Rust-first roadmap](roadmap.md) now has a runnable comparison:
+[Link Studio](../examples/studio/README.md) uses the same workbench pipeline
+with direct Rust or generated pinned process clients. Measure both before
+choosing a deployment for any upstream app. No upstream migration or
 hosted CI savings are assumed. See [prior art](prior-art.md), the
 [threat model](threat-model.md), and the [measurement plan](measurements.md).

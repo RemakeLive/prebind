@@ -33,6 +33,7 @@ exclude = [
     "examples/recipes/provider",
     "examples/resources/app",
     "examples/resources/provider",
+    "examples/studio",
     "examples/webview/app",
     "examples/webview/provider",
     "examples/webview/source",

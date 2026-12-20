@@ -53,12 +53,19 @@ separate, import-free probe, not a general provider loader.
 
 ## Run the examples
 
+- **Link Studio:** run the same [image workbench](examples/studio/README.md)
+  with generated, pinned IPC clients or direct Rust engines. The headless
+  smoke prints the same report in both builds; the WebView adds previews,
+  typed SQLite history, and optional live module replacement.
 - **Async and live state:** [`link-live`](docs/live.md) adds a worker for
-  generated clients, incremental streams, and transactional replacement of
-  pinned Rust providers. Run `cargo link dev live` to watch the counter module.
+  generated clients, [typed pull-based IPC streams](docs/streams.md), and
+  [named modular reload](docs/modules.md) over pinned providers. Run
+  `cargo link dev modules examples/live/modules.toml --once` for a Rust-only
+  run, or `cargo link dev live` for the earlier counter demo.
 - **Persistent resources:** build with
   `cargo link build --manifest-path examples/resources/provider/Cargo.toml`,
   then run the lightweight [demo](docs/resources.md) with its path and pin.
+  [Recipes](docs/recipes.md) generate the typed Studio resource bindings.
 - **WebView:** `bun run webview:prepare`, then `bun run webview` or
   `cargo link dev webview`. HTML and renderer edits reuse the provider.
 

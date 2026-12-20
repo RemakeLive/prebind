@@ -2,9 +2,10 @@
 
 **One Rust implementation, one portable contract, multiple generated bindings.**
 
-Proposed path:
+Direction:
 `Rust trait + DTOs -> versioned, language-neutral contract artifact -> Rust generator + conformance fixtures -> future Node-API (napi-rs) / Python (PyO3 + maturin) generators or independent IPC clients`.
-The next milestone is Rust-only. No cross-language generators, supported
+The project has reached a Rust integration app. Measurements and language
+bindings are separate milestones. No cross-language generators, supported
 addons, or wheels are shipped today.
 
 ## What exists today
@@ -12,23 +13,29 @@ addons, or wheels are shipped today.
 - The [Rust schema](../crates/link/src/contract.rs) is a `Contract` (library
   name, major version, methods), with `Method` (name, parameters, output),
   `Field` (name and type), and `Type` (owned wire shapes). Records and unit
-  enums encode structure, not nominal type identity. Offline import deduplicates
+  enums encode structure, not nominal type identity. Legacy offline import deduplicates
   equal shapes and emits synthetic names such as `LinkRecord0` and `LinkEnum2`.
 - Trait-generated Rust clients preserve the declaration order in their API.
   The normalized schema sorts arguments by name; an offline import therefore
-  exposes that order instead. The typed runtime uses numeric method IDs from
-  the negotiated contract only for that resolved session.
+  exposes that order instead. The [named portable artifact](portable.md)
+  retains aliases, declaration order and documentation. The typed runtime
+  uses numeric method IDs from the negotiated contract only for that session.
 - Protocol 2 uses [JSON for the handshake and dynamic calls and MessagePack for
   typed calls](contracts.md). Ordinary provider failures carry a message that
-  becomes `io::Error`, not a portable error type. `link-live` worker streams,
-  cancellation, and events are consumer-side mechanisms, not wire streams.
+  becomes `io::Error`; typed domain errors use `link::Outcome`.
+  [Typed IPC channels](streams.md) add polling, cancellation and events
+  over ordinary calls, not a new streaming transport.
 - Today's `cargo link inspect PATH SHA256` runs the trusted provider. Its
   output can be passed to `cargo link import SCHEMA_PATH ApiName` for offline
   Rust generation. See the [contract guide](contracts.md#import-without-an-interface-crate)
-  for a runnable example; the milestones below do not describe new commands
-  available now.
+  for a runnable example, or export a portable artifact from source without
+  launching the provider.
 
 ## P0: Rust-only contract and generation
+
+Implemented in Rust: [named export, generation and diff](portable.md),
+[pinned installation](distribution.md), and [allowlisted resource recipes](recipes.md).
+Target-specific mappings and conformance for other languages remain future work.
 
 1. **Define the portable artifact.** Preserve stable nominal type IDs,
    public names and aliases, docs, and declaration order independently of
@@ -62,16 +69,17 @@ addons, or wheels are shipped today.
 
 ## P1: Rust integration and iteration
 
-Build a Rust integration app on the P0 contract and generator. Exercise async
-calls, incremental results, cancellation, bounded backpressure, and events,
-extending the [existing worker and hot reload](live.md). Specify what cancels
-queued work versus work already running. Reconnection must refresh method-ID
-caches and invalidate old handles and other session-scoped state; failed
-reloads must leave the last working generation active.
+The [worker](live.md), [typed IPC streams](streams.md), and
+[modular reload](modules.md) implement the Rust iteration model. Tests
+exercise slow consumers, cancellation and events, replacement, and stale
+handles. Replacement re-resolves the contract and its method IDs; an
+application-owned resource provider can keep its independent session.
 
-**Accept when** end-to-end tests cover slow consumers, cancellation, events,
-and provider replacement or restart. Before adding a language target, publish
-matched cold/warm Rust consumer builds, time-to-edit, and p50/p95 runtime
+## P2a: Link Studio and the Rust measurement gate
+
+The [Link Studio workbench](../examples/studio/README.md) runs the same
+pipeline over direct Rust or generated IPC. Before adding a language target,
+publish matched cold/warm Rust consumer builds, time-to-edit, and p50/p95 runtime
 latency for representative calls and batches, with proof that the generated
 process consumer does not compile the engines. Use the
 [measurement plan](measurements.md) rather than the original native microbench

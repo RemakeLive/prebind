@@ -65,5 +65,8 @@ Unsupported artifact formats or wire protocol versions fail validation.
   cycles, invalid identifiers, and excessive depth or expansion are rejected.
 
 The older `cargo link inspect`/`import` flow still works for structural
-contracts and is used by local installation. Portable generation does not
-change that flow or add foreign-language bindings.
+contracts and legacy local installations. Named [local installations](distribution.md)
+use the portable artifact to preserve declarations. [Recipes](recipes.md)
+generate the named Studio contract, client, and typed provider adapter;
+[Link Studio](../examples/studio/README.md) consumes them without adding
+foreign-language bindings.

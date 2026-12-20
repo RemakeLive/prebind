@@ -1,0 +1,24 @@
+[package]
+name = "link-studio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[features]
+direct = ["dep:link-common", "dep:link-studio-provider"]
+
+[dependencies]
+base64-simd = "=0.8.0"
+futures = "=0.3.32"
+link = { path = "../../crates/link" }
+link-catalog = { path = "../../crates/link-catalog" }
+link-live = { path = "../../crates/link-live" }
+link-webview = { path = "../../crates/link-webview" }
+link-common = { path = "../../crates/link-common", optional = true }
+link-studio-provider = { path = "../recipes/provider", optional = true }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

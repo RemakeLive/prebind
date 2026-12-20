@@ -7,8 +7,10 @@ calls, use the generated direct wrapper or invoke the provider trait instead
 of going through the dispatcher.
 The [native research transport](native.md) uses protocol 2 typed bodies,
 not the retired native ABI, and does not support dynamic JSON calls. The
-[Rust-first roadmap](roadmap.md) distinguishes today's structural schema from
-the proposed portable contract.
+[portable contract](portable.md) preserves names and declaration order that
+the structural wire handshake omits; the [roadmap](roadmap.md) tracks
+remaining work. [Link Studio](../examples/studio/README.md) exercises the same
+generated resource API over direct Rust and pinned IPC.
 
 ## Declare the contract
 
@@ -183,8 +185,10 @@ Protocol 2 uses bounded frames of at most 1 MiB, including the prefix, with
 one request in flight. Typed and JSON frames share the same pipes.
 Outer provider errors cross the wire as messages and surface as `io::Error`
 without closing the transport; typed application errors travel as outcomes
-instead. The [async worker](live.md) streams results on the consumer
-side, not over a streaming wire protocol.
+instead. The [async worker](live.md) can stream locally produced results.
+[Typed IPC channels](streams.md) add bounded application-level polling,
+events, controls, and cancellation over ordinary calls, not wire-level
+multiplexing or unsolicited push.
 Malformed replies and handshake or call deadlines close the transport and
 terminate the direct child. Dropping the runtime first allows a short graceful
 exit; it does not manage a process tree or guarantee recovery of external

@@ -1,0 +1,322 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::Path;
+
+use link::serde::{Deserialize, Serialize};
+use link::{Bytes, Result};
+
+use crate::backend::{
+    self,
+    bindings::{Cell, DatabaseId, Image},
+    Catalog, Studio,
+};
+use crate::fixture;
+
+const MAX_PNG: usize = 512 * 1024;
+const PRESET: [Profile; 2] = [
+    Profile {
+        width: 192,
+        height: 144,
+    },
+    Profile {
+        width: 128,
+        height: 96,
+    },
+];
+
+#[derive(Clone)]
+pub struct Input {
+    pub name: String,
+    data: Bytes,
+    width: u32,
+    height: u32,
+}
+
+impl Input {
+    pub fn read(path: Option<&Path>) -> Result<Self> {
+        let (name, data) = match path {
+            Some(path) => {
+                let info = fs::metadata(path)?;
+                if !info.is_file() || info.len() > MAX_PNG as u64 {
+                    return Err(input("expected a PNG file no larger than 512 KiB"));
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| name.len() <= 240 && !name.chars().any(char::is_control))
+                    .ok_or_else(|| input("expected a UTF-8 PNG filename of at most 240 bytes"))?;
+                let mut bytes = Vec::new();
+                File::open(path)?
+                    .take(MAX_PNG as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                (name.to_owned(), bytes)
+            }
+            None => (
+                "sample.png".into(),
+                include_bytes!("../../resources/fixtures/sample.png").to_vec(),
+            ),
+        };
+        let (width, height) = dimensions(&data)?;
+        if width * height > 262_144 {
+            return Err(input("PNG exceeds 262144 pixels"));
+        }
+        Ok(Self {
+            name,
+            data: Bytes(data),
+            width,
+            height,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+pub struct Profile {
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn preset(index: usize) -> Profile {
+    PRESET[index % PRESET.len()]
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+pub struct Metadata {
+    pub source: String,
+    pub profile: Profile,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(crate = "link::serde")]
+pub struct Report {
+    pub name: String,
+    pub input_bytes: usize,
+    pub width: u32,
+    pub height: u32,
+    pub png_bytes: usize,
+    pub gzip_bytes: usize,
+    pub history_rows: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct History {
+    pub id: u64,
+    pub name: String,
+    pub width: u64,
+    pub height: u64,
+    pub png: u64,
+    pub gzip: u64,
+}
+
+pub struct Preview {
+    pub report: Report,
+    pub png: Bytes,
+    pub gzip: Bytes,
+    pub history: Vec<History>,
+}
+
+pub struct Workspace {
+    studio: Studio,
+    catalog: Catalog,
+    db: DatabaseId,
+}
+
+impl Workspace {
+    pub fn open(path: String) -> Result<Self> {
+        let (mut studio, catalog) = backend::connect()?;
+        let db = studio.db_open(path)?;
+        studio.db_execute(db.clone(), "CREATE TABLE IF NOT EXISTS studio_history (id INTEGER PRIMARY KEY, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])?;
+        Ok(Self {
+            studio,
+            catalog,
+            db,
+        })
+    }
+
+    pub fn process(&mut self, image: &Input, profile: Profile) -> Result<Preview> {
+        let metadata = Metadata {
+            source: image.name.clone(),
+            profile,
+        };
+        let json = fixture::fetch(&mut self.studio, &metadata)?;
+        let metadata: Metadata = link::serde_json::from_slice(&json)?;
+        if metadata.source != image.name || metadata.profile != profile {
+            return Err(data("unexpected loopback metadata"));
+        }
+        let request = link::serde_json::to_string(&link::json!({"paths": [&metadata.source]}))?;
+        let names = self.catalog.json_basenames(request)?;
+        #[derive(Deserialize)]
+        #[serde(crate = "link::serde", deny_unknown_fields)]
+        struct Names {
+            names: Vec<Option<String>>,
+        }
+        let names: Names = link::serde_json::from_str(&names)?;
+        let [Some(name)] = names.names.as_slice() else {
+            return Err(data("expected one catalog filename"));
+        };
+        if name.is_empty() || name.len() > 240 || name.chars().any(char::is_control) {
+            return Err(data("invalid catalog filename"));
+        }
+        let (width, height) = fit(image.width, image.height, profile);
+        let mut handle = Image::load(&mut self.studio, image.data.clone())?;
+        handle.resize(width, height)?;
+        let png = handle.encode()?;
+        handle.close()?;
+        if dimensions(png.as_ref())? != (width, height) {
+            return Err(data("engine returned incorrect preview dimensions"));
+        }
+        let gzip = self.catalog.gzip(png.clone())?;
+        let decompressed = self.catalog.gunzip(
+            gzip.clone(),
+            png.len()
+                .try_into()
+                .map_err(|_| data("PNG exceeds catalog limit"))?,
+        )?;
+        if decompressed != png {
+            return Err(data("gzip round trip did not preserve the PNG"));
+        }
+        self.studio.db_execute(
+            self.db.clone(),
+            "INSERT INTO studio_history (name,width,height,png,gzip) VALUES (?1,?2,?3,?4,?5)"
+                .into(),
+            vec![
+                Cell::Text(name.clone()),
+                Cell::Integer(i64::from(width)),
+                Cell::Integer(i64::from(height)),
+                Cell::Integer(png.len() as i64),
+                Cell::Integer(gzip.len() as i64),
+            ],
+        )?;
+        let history = self
+            .studio
+            .db_query(
+                self.db.clone(),
+                "SELECT id,name,width,height,png,gzip FROM studio_history ORDER BY id DESC LIMIT 5"
+                    .into(),
+                vec![],
+                5,
+            )?
+            .into_iter()
+            .map(history_row)
+            .collect::<Result<Vec<_>>>()?;
+        let report = Report {
+            name: name.clone(),
+            input_bytes: image.data.len(),
+            width,
+            height,
+            png_bytes: png.len(),
+            gzip_bytes: gzip.len(),
+            history_rows: self.count()?,
+        };
+        Ok(Preview {
+            report,
+            png,
+            gzip,
+            history,
+        })
+    }
+
+    pub fn count(&mut self) -> Result<u64> {
+        let rows = self.studio.db_query(
+            self.db.clone(),
+            "SELECT count(*) FROM studio_history".into(),
+            vec![],
+            1,
+        )?;
+        match rows.as_slice() {
+            [row] => match row.as_slice() {
+                [Cell::Integer(count)] => positive(*count),
+                _ => Err(data("invalid SQLite count")),
+            },
+            _ => Err(data("missing SQLite count")),
+        }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = self.studio.db_close(self.db.clone());
+    }
+}
+
+fn fit(w: u32, h: u32, profile: Profile) -> (u32, u32) {
+    if profile.width * h <= profile.height * w {
+        (profile.width, (profile.width * h / w).max(1))
+    } else {
+        ((profile.height * w / h).max(1), profile.height)
+    }
+}
+
+fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
+    if bytes.len() > MAX_PNG || bytes.get(..16) != Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") {
+        return Err(input("expected a bounded PNG with an IHDR header"));
+    }
+    let word = |offset| {
+        bytes
+            .get(offset..offset + 4)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u32::from_be_bytes)
+            .filter(|size| (1..=1024).contains(size))
+            .ok_or_else(|| input("invalid PNG dimensions"))
+    };
+    Ok((word(16)?, word(20)?))
+}
+
+fn history_row(row: Vec<Cell>) -> Result<History> {
+    match row.as_slice() {
+        [Cell::Integer(id), Cell::Text(name), Cell::Integer(w), Cell::Integer(h), Cell::Integer(png), Cell::Integer(gzip)] =>
+        {
+            if name.len() > 240 || name.chars().any(char::is_control) {
+                return Err(data("invalid SQLite history filename"));
+            }
+            Ok(History {
+                id: positive(*id)?,
+                name: name.clone(),
+                width: positive(*w)?,
+                height: positive(*h)?,
+                png: positive(*png)?,
+                gzip: positive(*gzip)?,
+            })
+        }
+        _ => Err(data("invalid typed SQLite history row")),
+    }
+}
+
+pub fn export(path: &Path, gzip: &Bytes) -> Result<()> {
+    if path.extension().is_none_or(|ext| ext != "gz") {
+        return Err(input("export path must end in .gz"));
+    }
+    let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
+    file.write_all(gzip.as_ref())?;
+    file.sync_all()
+}
+
+fn positive(n: i64) -> Result<u64> {
+    n.try_into()
+        .map_err(|_| data("negative SQLite history value"))
+}
+
+pub fn input(message: &str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, message)
+}
+
+fn data(message: &str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dimensions_are_bounded_and_fit_preserves_proportions() -> Result<()> {
+        let png = Input::read(None)?;
+        assert_eq!((png.width, png.height), (32, 24));
+        assert_eq!(fit(png.width, png.height, preset(0)), (192, 144));
+        assert_eq!(fit(10, 4096, preset(1)), (1, 96));
+        assert!(dimensions(&png.data[..20]).is_err());
+        assert!(dimensions(&[0; 24]).is_err());
+        Ok(())
+    }
+}

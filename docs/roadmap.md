@@ -78,10 +78,9 @@ application-owned resource provider can keep its independent session.
 ## P2a: Link Studio and the Rust measurement gate
 
 The [Link Studio workbench](../examples/studio/README.md) runs the same
-pipeline over direct Rust or generated IPC. Before adding a language target,
-publish matched cold/warm Rust consumer builds, time-to-edit, and p50/p95 runtime
-latency for representative calls and batches, with proof that the generated
-process consumer does not compile the engines. Use the
+pipeline over direct Rust or generated IPC. [Matched local captures](../results/studio.md)
+cover cold/warm builds, edit-to-output, compiler logs and release p50/p95.
+See the [protocol probe](../results/protocol.md) for batch results. Use the
 [measurement plan](measurements.md) rather than the original native microbench
 targets as the gate.
 

@@ -10,7 +10,7 @@ use std::io::{self, BufRead, Read};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::{executor::block_on, FutureExt, StreamExt};
 use link::Result;
@@ -27,6 +27,7 @@ use pipeline::{input, preset, Input, Preview, Workspace};
 enum Mode {
     #[default]
     Smoke,
+    Timing,
     Window,
     WindowSmoke,
     Live,
@@ -41,7 +42,7 @@ struct Options {
     export: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: link-studio [--smoke|--window|--window-smoke|--live|--live-smoke] [--db PATH] [--input PNG] [--export FILE.gz]";
+const USAGE: &str = "usage: link-studio [--smoke|--timing|--window|--window-smoke|--live|--live-smoke] [--db PATH] [--input PNG] [--export FILE.gz]";
 
 impl Options {
     fn parse(args: Vec<OsString>) -> Result<Self> {
@@ -51,6 +52,7 @@ impl Options {
         while let Some(arg) = args.next() {
             let selection = match arg.to_str() {
                 Some("--smoke") => Mode::Smoke,
+                Some("--timing") => Mode::Timing,
                 Some("--window") => Mode::Window,
                 Some("--window-smoke") => Mode::WindowSmoke,
                 Some("--live") => Mode::Live,
@@ -215,6 +217,14 @@ fn main() -> Result<()> {
 }
 
 fn run(options: Options) -> Result<()> {
+    if options.mode == Mode::Timing {
+        if options.db.is_some() || options.input.is_some() || options.export.is_some() {
+            return Err(input(
+                "--timing uses only the built-in fixture and in-memory database",
+            ));
+        }
+        return timing();
+    }
     let image = Input::read(options.input.as_deref())?;
     let db = options
         .db
@@ -296,6 +306,28 @@ fn run(options: Options) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn timing() -> Result<()> {
+    let image = Input::read(None)?;
+    let start = Instant::now();
+    let mut app = StudioApp::open(":memory:".into())?;
+    println!("open,0,{}", start.elapsed().as_nanos());
+    let start = Instant::now();
+    let first = app.preview(image.clone(), 0)?;
+    println!("first,0,{}", start.elapsed().as_nanos());
+    for i in 1..=105 {
+        let start = Instant::now();
+        let next = app.preview(image.clone(), 0)?;
+        let ns = start.elapsed().as_nanos();
+        if next.png != first.png || next.gzip != first.gzip || next.report.history_rows != i + 1 {
+            return Err(io::Error::other("inconsistent preview or SQLite history"));
+        }
+        if i > 5 {
+            println!("preview,{},{}", i - 5, ns);
+        }
+    }
+    Ok(())
 }
 
 fn redraw(

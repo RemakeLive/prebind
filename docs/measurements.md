@@ -1,5 +1,8 @@
 # Measurement index
 
+[Link Studio](../results/studio.md) compares matched consumer builds,
+compiler logs, edits and release-mode previews for the Rust workbench.
+
 Use [protocol 2](../results/protocol.md) for current reports, raw samples,
 host, workloads, counts and commands. `cargo link bench` **reads** stored
 samples; use the capture commands for new timings. For experiments use a

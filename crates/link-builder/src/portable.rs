@@ -53,6 +53,31 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
             runtime.require(expected)?;
             println!("pinned provider matches required wire signatures");
         }
+        (Some("recipe"), [path, output @ ..]) => {
+            let output = match output {
+                [] => "contract",
+                [value] => value.to_str().ok_or_else(usage)?,
+                _ => return Err(usage()),
+            };
+            let input = read(path)?;
+            let recipe = link_codegen::recipe(
+                std::str::from_utf8(&input).map_err(|err| invalid(err.to_string()))?,
+            )?;
+            let mut stdout = io::stdout().lock();
+            match output {
+                "contract" => writeln!(
+                    stdout,
+                    "{}",
+                    link::serde_json::to_string_pretty(&recipe.artifact)?
+                )?,
+                "client" => stdout.write_all(recipe.artifact.generate()?.as_bytes())?,
+                "provider" => {
+                    stdout.write_all(recipe.artifact.generate()?.as_bytes())?;
+                    stdout.write_all(recipe.provider.as_bytes())?;
+                }
+                _ => return Err(usage()),
+            }
+        }
         _ => return Err(usage()),
     }
     Ok(())

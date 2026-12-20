@@ -147,6 +147,7 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
         docs,
         types,
         methods,
+        resources: Vec::new(),
     };
     artifact.contract()?;
     Ok(artifact)

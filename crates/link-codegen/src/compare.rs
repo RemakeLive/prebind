@@ -109,6 +109,29 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
     if docs_changed {
         push(false, "documentation changed".into());
     }
+    for resource in &old.resources {
+        match new
+            .resources
+            .iter()
+            .find(|other| other.name == resource.name)
+        {
+            None => push(true, format!("resource removed: {}", resource.name)),
+            Some(next) if next != resource => push(
+                true,
+                format!("resource lifecycle changed: {}", resource.name),
+            ),
+            _ => {}
+        }
+    }
+    for resource in &new.resources {
+        if !old
+            .resources
+            .iter()
+            .any(|other| other.name == resource.name)
+        {
+            push(false, format!("resource added: {}", resource.name));
+        }
+    }
     changes.sort_unstable_by(|a, b| a.description.cmp(&b.description));
     Ok(changes)
 }

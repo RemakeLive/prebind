@@ -1,9 +1,14 @@
 use std::io;
 use std::time::Duration;
 
-use link::Result;
+use link::{Bytes, Result};
 use link_resources::Row;
-use rusqlite::{limits::Limit, params_from_iter, types::ValueRef, Connection, OpenFlags};
+use rusqlite::{
+    limits::Limit,
+    params_from_iter,
+    types::{ToSqlOutput, ValueRef},
+    Connection, OpenFlags, ToSql,
+};
 
 use crate::{input, invalid_data, MAX_BODY};
 
@@ -11,7 +16,34 @@ pub const CHARGE: usize = 1024 * 1024;
 const MAX_ROWS: u32 = 1024;
 const MAX_SQL: i32 = 64 * 1024;
 const MAX_COLUMNS: i32 = 64;
-const MAX_PARAMS: i32 = 128;
+pub const MAX_SQLITE_PARAMS: usize = 128;
+
+#[link::data]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cell {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Bytes),
+}
+
+impl ToSql for Cell {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::Borrowed(match self {
+            Self::Null => ValueRef::Null,
+            Self::Integer(n) => ValueRef::Integer(*n),
+            Self::Real(n) if n.is_finite() => ValueRef::Real(*n),
+            Self::Real(_) => {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(input(
+                    "SQLite real parameter must be finite",
+                ))))
+            }
+            Self::Text(text) => ValueRef::Text(text.as_bytes()),
+            Self::Blob(blob) => ValueRef::Blob(blob.as_ref()),
+        }))
+    }
+}
 
 pub fn open(path: &str) -> Result<Connection> {
     if path.is_empty() || path.len() > 4096 || path.contains('\0') || path.starts_with("file:") {
@@ -39,7 +71,10 @@ pub fn open(path: &str) -> Result<Connection> {
         (Limit::SQLITE_LIMIT_LENGTH, MAX_BODY as i32),
         (Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL),
         (Limit::SQLITE_LIMIT_COLUMN, MAX_COLUMNS),
-        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS),
+        (
+            Limit::SQLITE_LIMIT_VARIABLE_NUMBER,
+            MAX_SQLITE_PARAMS as i32,
+        ),
         (Limit::SQLITE_LIMIT_ATTACHED, 0),
     ] {
         connection
@@ -107,6 +142,84 @@ pub fn query(
     Ok(rows)
 }
 
+pub fn execute_typed(connection: &Connection, sql: &str, params: &[Cell]) -> Result<u64> {
+    check_typed_args(sql, params)?;
+    connection
+        .execute(sql, params_from_iter(params))
+        .map(|changed| changed as u64)
+        .map_err(io::Error::other)
+}
+
+pub fn query_typed(
+    connection: &Connection,
+    sql: &str,
+    params: &[Cell],
+    limit: u32,
+) -> Result<Vec<Vec<Cell>>> {
+    check_typed_args(sql, params)?;
+    if !(1..=MAX_ROWS).contains(&limit) {
+        return Err(input("query row limit must be between 1 and 1024"));
+    }
+    let mut statement = connection.prepare(sql).map_err(io::Error::other)?;
+    if !statement.readonly() {
+        return Err(input("db_query requires a read-only statement"));
+    }
+    let columns = statement.column_count();
+    if columns > MAX_COLUMNS as usize {
+        return Err(input("SQLite result exceeds 64 columns"));
+    }
+    let mut cursor = statement
+        .query(params_from_iter(params))
+        .map_err(io::Error::other)?;
+    let mut rows = Vec::new();
+    let mut remaining = MAX_BODY;
+    while rows.len() < limit as usize {
+        let Some(row) = cursor.next().map_err(io::Error::other)? else {
+            break;
+        };
+        charge(&mut remaining, 16 + 32 * columns)?;
+        let mut values = Vec::with_capacity(columns);
+        for index in 0..columns {
+            values.push(match row.get_ref(index).map_err(io::Error::other)? {
+                ValueRef::Null => Cell::Null,
+                ValueRef::Integer(n) => Cell::Integer(n),
+                ValueRef::Real(n) if n.is_finite() => Cell::Real(n),
+                ValueRef::Real(_) => return Err(invalid_data("SQLite real result must be finite")),
+                ValueRef::Text(bytes) => {
+                    charge(&mut remaining, bytes.len())?;
+                    Cell::Text(std::str::from_utf8(bytes).map_err(invalid_data)?.into())
+                }
+                ValueRef::Blob(bytes) => {
+                    charge(&mut remaining, bytes.len())?;
+                    Cell::Blob(Bytes(bytes.to_vec()))
+                }
+            });
+        }
+        rows.push(values);
+    }
+    Ok(rows)
+}
+
+fn check_typed_args(sql: &str, params: &[Cell]) -> Result<()> {
+    if sql.len() > MAX_SQL as usize || sql.contains('\0') || params.len() > MAX_SQLITE_PARAMS {
+        return Err(input("invalid SQL text or too many parameters"));
+    }
+    params.iter().try_fold(MAX_BODY, |remaining, param| {
+        let len = match param {
+            Cell::Real(n) if !n.is_finite() => {
+                return Err(input("SQLite real parameter must be finite"))
+            }
+            Cell::Text(text) => text.len(),
+            Cell::Blob(bytes) => bytes.as_ref().len(),
+            _ => 0,
+        };
+        remaining
+            .checked_sub(len.saturating_add(32))
+            .ok_or_else(|| input("SQLite parameters exceed 512 KiB"))
+    })?;
+    Ok(())
+}
+
 fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
     *remaining = remaining
         .checked_sub(bytes)
@@ -115,7 +228,7 @@ fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
 }
 
 fn check_args(sql: &str, params: &[String]) -> Result<()> {
-    if sql.len() > MAX_SQL as usize || sql.contains('\0') || params.len() > MAX_PARAMS as usize {
+    if sql.len() > MAX_SQL as usize || sql.contains('\0') || params.len() > MAX_SQLITE_PARAMS {
         return Err(input("invalid SQL text or too many parameters"));
     }
     params.iter().try_fold(MAX_BODY, |remaining, param| {

@@ -1,0 +1,74 @@
+# Curated resource recipes
+
+[`recipes/studio.toml`](../recipes/studio.toml) selects five versioned adapters:
+`sqlite@1`, `png@1`, `regex@1`, `wav@1`, and `http@1`. A recipe may select
+a nonempty subset; the catalog determines output order. Names and versions
+are allowlisted, not resolved from Cargo. Recipes do not run user code,
+interpolate Rust supplied by users, discover crates, or fetch dependencies.
+The example provider uses the existing pinned resource engines; selecting a
+subset removes endpoints but does not prune that shared engine crate.
+
+## Run the example
+
+From the repository root, with dependencies already cached:
+
+```sh
+mkdir -p target
+cargo link recipe recipes/studio.toml contract > target/studio.json
+cargo link recipe recipes/studio.toml client > target/studio.rs
+cargo link build --manifest-path examples/recipes/provider/Cargo.toml --bin link-studio-provider
+```
+
+Review the output and independently authorize the executable pin. Replace
+`EXE` and `PIN` below with the reported `artifact=` and `sha256=`:
+
+```sh
+cargo link test target/studio.json EXE PIN
+LINK_STUDIO_BINDINGS="$PWD/target/studio.rs" \
+  cargo run --locked --offline -j2 --manifest-path examples/recipes/app/Cargo.toml -- EXE PIN
+cargo tree --locked --offline --manifest-path examples/recipes/app/Cargo.toml -e normal,build --depth 1
+```
+
+On Windows, set `LINK_STUDIO_BINDINGS` to the absolute path in PowerShell
+before running Cargo. The app prints `studio: five typed SQLite cells, 16×12 PNG, regex=42`.
+The standalone app compiles only the `link` SDK with macros, not the
+generator, resource SDK, or engine crates.
+
+`cargo link recipe FILE` defaults to `contract`. The `provider` output is a
+Rust module containing both the generated interface and its typed engine
+adapter. The example provider builds those same two pieces using
+`link_codegen::recipe`; a direct Rust app can depend on `link-studio-provider`
+and call `link_studio_provider::direct()`, which intentionally links the
+engines. A process app uses the same traits and resource wrappers with
+`StudioClient`, resolved from a pinned `link::Runtime`. Either implements
+`Studio`. For example:
+
+```rust
+fn read_number(api: &mut impl studio::Studio) -> link::Result<Vec<Vec<studio::Cell>>> {
+    let mut db = studio::Database::open(api, ":memory:".into())?;
+    db.query("SELECT ?1".into(), vec![studio::Cell::Integer(42)], 1)
+}
+```
+
+Artifacts optionally describe resources by wrapper name, nominal ID,
+constructor, operations, and close function. `cargo link generate` and
+[`cargo link install`](distribution.md) preserve this metadata and generate
+the same wrappers. Removing or changing an existing lifecycle spec is
+breaking. Each wrapper exclusively borrows the API, has consuming
+`close()` and attempts one best-effort close on drop. The underlying child
+owns resources; closed, reused, foreign, and pre-restart IDs are rejected.
+Handles are not persisted or transferred between providers.
+
+## Limits and trust
+
+- SQLite binds typed `Null`, `Integer(i64)`, finite `Real(f64)`, UTF-8
+  `Text`, and raw `Blob` values. `query` requires a read-only statement;
+  limits are 1,024 rows, 64 columns, 128 parameters, 64 KiB of SQL, and
+  separately 512 KiB of parameter and result budgets, including per-cell
+  overhead and result row overhead. Treat SQL as trusted local input.
+  The legacy `resources` v1 contract remains unchanged.
+- Image/PNG, regex, WAV, explicit HTTP(S) GET, pool quotas and timeouts use
+  the [existing resource limits](resources.md). HTTP tests only use a
+  loopback fixture. Do not accept arbitrary remote URLs from untrusted callers.
+- The provider has the caller's OS permissions. Pools are not process-wide
+  memory limits, and neither the direct adapter nor IPC is a sandbox.

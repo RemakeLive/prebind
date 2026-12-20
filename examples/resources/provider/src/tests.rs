@@ -3,6 +3,67 @@ use super::*;
 const PNG: &[u8] = include_bytes!("../../fixtures/sample.png");
 
 #[test]
+fn typed_sqlite_preserves_cells_and_rejects_invalid_values_and_budgets() -> Result<()> {
+    let mut engines = Engines::default();
+    let db = engines.db_open(":memory:".into())?;
+    engines.execute_typed(db.clone(), "CREATE TABLE sample (a,b,c,d,e)".into(), vec![])?;
+    let cells = vec![
+        Cell::Null,
+        Cell::Integer(-8),
+        Cell::Real(1.25),
+        Cell::Text("Renée 🦀".into()),
+        Cell::Blob(Bytes(vec![0, 255])),
+    ];
+    assert_eq!(
+        engines.execute_typed(
+            db.clone(),
+            "INSERT INTO sample VALUES (?1,?2,?3,?4,?5)".into(),
+            cells.clone()
+        )?,
+        1
+    );
+    assert_eq!(
+        engines.query_typed(
+            db.clone(),
+            "SELECT * FROM sample WHERE e=?1".into(),
+            vec![cells[4].clone()],
+            1
+        )?,
+        [cells]
+    );
+    for sql in [
+        "SELECT 1e999",
+        "SELECT CAST(X'FF' AS TEXT)",
+        "SELECT zeroblob(300000) UNION ALL SELECT zeroblob(300000)",
+        "DELETE FROM sample RETURNING a",
+        "SELECT 1; SELECT 2",
+    ] {
+        assert!(
+            engines
+                .query_typed(db.clone(), sql.into(), vec![], 2)
+                .is_err(),
+            "{sql}"
+        );
+    }
+    let wide = format!("SELECT {}", ["1"; 65].join(","));
+    assert!(engines.query_typed(db.clone(), wide, vec![], 1).is_err());
+    for params in [
+        vec![Cell::Real(f64::INFINITY)],
+        vec![Cell::Blob(Bytes(vec![0; MAX_BODY]))],
+        vec![Cell::Null; 129],
+    ] {
+        assert!(engines
+            .query_typed(db.clone(), "SELECT ?1".into(), params, 1)
+            .is_err());
+    }
+    engines.db_close(db.clone())?;
+    assert!(engines
+        .query_typed(db, "SELECT 1".into(), vec![], 1)
+        .is_err());
+    Ok(())
+}
+
+#[test]
 fn sqlite_reopens_real_files_and_returns_strict_bounded_cells() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("resources.sqlite");

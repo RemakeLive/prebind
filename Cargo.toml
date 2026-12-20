@@ -29,6 +29,8 @@ exclude = [
     "tooling/napi/binding",
     "examples/imported",
     "examples/installed",
+    "examples/recipes/app",
+    "examples/recipes/provider",
     "examples/resources/app",
     "examples/resources/provider",
     "examples/webview/app",

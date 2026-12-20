@@ -75,6 +75,7 @@ pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
         writeln!(out, ") -> ::link::Result<{}>;", method.output.rust()).unwrap();
     }
     writeln!(out, "}}").unwrap();
+    super::resource::generate(artifact, &mut out);
     syn::parse_file(&out)
         .map_err(|error| super::invalid(format!("invalid generated source: {error}")))?;
     Ok(out)
@@ -102,7 +103,7 @@ fn tuple(items: &[Shape]) -> String {
 }
 
 impl Shape {
-    fn rust(&self) -> String {
+    pub(super) fn rust(&self) -> String {
         match self {
             Self::Primitive(Primitive::Unit) => "()".into(),
             Self::Primitive(Primitive::String) => "::std::string::String".into(),

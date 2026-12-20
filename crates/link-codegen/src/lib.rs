@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod compare;
+mod recipe;
+mod resource;
 mod rust;
 mod source;
 
@@ -11,6 +13,8 @@ use link::serde::{Deserialize, Serialize};
 use link::{Contract, Field, Method, Type, Variant};
 
 pub use compare::{diff, Change};
+pub use recipe::{recipe, Recipe};
+pub use resource::{Resource, ResourceMethod};
 pub use source::export;
 
 pub const FORMAT: u32 = 1;
@@ -30,6 +34,8 @@ pub struct Artifact {
     pub docs: Vec<String>,
     pub types: Vec<Definition>,
     pub methods: Vec<Function>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<Resource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +273,7 @@ impl Artifact {
                 return Err(invalid("parameter name collides with a prelude variant"));
             }
         }
+        resource::validate(self, &mut names, &definitions)?;
         Ok(definitions)
     }
 }

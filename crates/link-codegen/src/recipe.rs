@@ -1,0 +1,236 @@
+use std::collections::BTreeSet;
+use std::fmt::Write;
+use std::io;
+
+use toml_edit::DocumentMut;
+
+use super::{bounded, export, invalid, resource, Artifact, Resource, ResourceMethod};
+
+pub struct Recipe {
+    pub artifact: Artifact,
+    /// Trusted provider adapter, included in the same module as the generated client.
+    pub provider: String,
+}
+
+/// Compile an allowlisted recipe without Cargo, discovery, or engine execution.
+pub fn recipe(source: &str) -> io::Result<Recipe> {
+    bounded(source.len())?;
+    let spec = source
+        .parse::<DocumentMut>()
+        .map_err(|error| invalid(error.to_string()))?;
+    if spec.len() != 2 || spec.get("format").and_then(toml_edit::Item::as_integer) != Some(1) {
+        return Err(invalid("expected recipe format 1 and adapters"));
+    }
+    let adapters = spec
+        .get("adapters")
+        .and_then(toml_edit::Item::as_array)
+        .ok_or_else(|| invalid("expected an array of versioned adapters"))?;
+    if adapters.is_empty() || adapters.len() > CATALOG.len() {
+        return Err(invalid("expected one to five adapters"));
+    }
+    let mut selected = BTreeSet::new();
+    for adapter in adapters {
+        let id = adapter
+            .as_str()
+            .ok_or_else(|| invalid("adapter ID must be a string"))?;
+        if !CATALOG.iter().any(|entry| entry.id == id) || !selected.insert(id) {
+            return Err(invalid(format!("unknown or repeated adapter: {id:?}")));
+        }
+    }
+    let mut declarations = String::new();
+    let mut signatures = String::new();
+    let mut resources = Vec::new();
+    for adapter in CATALOG.iter().filter(|entry| selected.contains(entry.id)) {
+        declarations.push_str(adapter.dto);
+        if let Some((name, id, ctor, ctor_method, close)) = adapter.resource {
+            writeln!(declarations, "#[link::data] pub struct {id} {{ pub session: u64, pub slot: u32, pub generation: u64 }}").unwrap();
+            resources.push(Resource {
+                name: name.into(),
+                id: format!("studio::{id}"),
+                constructor: resource_method(ctor, ctor_method),
+                close: close.into(),
+                methods: adapter
+                    .calls
+                    .iter()
+                    .filter_map(|call| call.wrapper.map(|name| resource_method(name, call.name)))
+                    .collect(),
+            });
+        }
+        for call in adapter.calls {
+            writeln!(
+                signatures,
+                "fn {}(&mut self{}) -> link::Result<{}>;",
+                call.name, call.params, call.output
+            )
+            .unwrap();
+        }
+    }
+    writeln!(
+        declarations,
+        "#[link::library(name = \"studio\", version = 1)] pub trait Studio {{ {signatures} }}"
+    )
+    .unwrap();
+    let mut artifact = export(&declarations, "Studio", "1.0.0")?;
+    artifact.resources = resources;
+    artifact.contract()?;
+
+    let mut provider = String::from(
+        "
+use ::link_resources::Resources as _;
+
+#[derive(Default)]
+pub struct Adapter(::link_resources_provider::Engines);
+
+pub fn direct() -> StudioDirect<Adapter> { StudioDirect(Adapter::default()) }
+",
+    );
+    for res in &artifact.resources {
+        let id = res
+            .id
+            .strip_prefix("studio::")
+            .expect("catalog resource ID");
+        writeln!(provider, "
+impl From<{id}> for ::link_resources::{id} {{
+    fn from(id: {id}) -> Self {{ Self {{ session: id.session, slot: id.slot, generation: id.generation }} }}
+}}
+impl From<::link_resources::{id}> for {id} {{
+    fn from(id: ::link_resources::{id}) -> Self {{ Self {{ session: id.session, slot: id.slot, generation: id.generation }} }}
+}}").unwrap();
+    }
+    if selected.contains("sqlite@1") {
+        provider.push_str(CELL_ADAPTER);
+    }
+    writeln!(provider, "\nimpl Studio for Adapter {{").unwrap();
+    let calls = CATALOG
+        .iter()
+        .filter(|entry| selected.contains(entry.id))
+        .flat_map(|entry| entry.calls);
+    for (call, method) in calls.zip(&artifact.methods) {
+        let params = resource::declarations(method, 0);
+        let ty = method.output.rust();
+        writeln!(
+            provider,
+            "    fn {}(&mut self{params}) -> ::link::Result<{ty}> {{ {} }}",
+            call.name, call.body
+        )
+        .unwrap();
+    }
+    writeln!(provider, "}}").unwrap();
+    Ok(Recipe { artifact, provider })
+}
+
+fn resource_method(name: &str, method: &str) -> ResourceMethod {
+    ResourceMethod {
+        name: name.into(),
+        method: method.into(),
+    }
+}
+
+const CELL: &str = "
+/// An owned SQLite value. Real values must be finite.
+#[link::data]
+pub enum Cell { Null, Integer(i64), Real(f64), Text(String), Blob(link::Bytes) }
+";
+
+const CELL_ADAPTER: &str = "
+macro_rules! convert_cell {
+    ($from:path, $to:path) => {
+        impl From<$from> for $to {
+            fn from(value: $from) -> Self {
+                use $from as Source;
+                match value {
+                    Source::Null => Self::Null,
+                    Source::Integer(value) => Self::Integer(value),
+                    Source::Real(value) => Self::Real(value),
+                    Source::Text(value) => Self::Text(value),
+                    Source::Blob(value) => Self::Blob(value),
+                }
+            }
+        }
+    };
+}
+convert_cell!(Cell, ::link_resources_provider::Cell);
+convert_cell!(::link_resources_provider::Cell, Cell);
+
+fn convert_params(params: Vec<Cell>) -> ::link::Result<Vec<::link_resources_provider::Cell>> {
+    if params.len() > ::link_resources_provider::MAX_SQLITE_PARAMS {
+        return Err(::std::io::Error::new(::std::io::ErrorKind::InvalidInput, \"too many SQLite parameters\"));
+    }
+    Ok(params.into_iter().map(Into::into).collect())
+}
+";
+
+struct Adapter {
+    id: &'static str,
+    dto: &'static str,
+    resource: Option<ResourceTemplate>,
+    calls: &'static [Call],
+}
+
+type ResourceTemplate = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+struct Call {
+    name: &'static str,
+    wrapper: Option<&'static str>,
+    params: &'static str,
+    output: &'static str,
+    body: &'static str,
+}
+
+macro_rules! call {
+    ($name:ident $([$wrapper:literal])?, $params:literal, $output:literal, $body:literal) => {
+        Call { name: stringify!($name), wrapper: call!(@wrapper $($wrapper)?), params: $params, output: $output, body: $body }
+    };
+    (@wrapper $name:literal) => { Some($name) };
+    (@wrapper) => { None };
+}
+
+const CATALOG: &[Adapter] = &[
+    Adapter {
+        id: "sqlite@1", dto: CELL, resource: Some(("Database", "DatabaseId", "open", "db_open", "db_close")),
+        calls: &[
+            call!(db_open, ", path: String", "DatabaseId", "self.0.db_open(path).map(Into::into)"),
+            call!(db_execute ["execute"], ", id: DatabaseId, sql: String, params: Vec<Cell>", "u64", "self.0.execute_typed(id.into(), sql, convert_params(params)?)"),
+            call!(db_query ["query"], ", id: DatabaseId, sql: String, params: Vec<Cell>, limit: u32", "Vec<Vec<Cell>>", "self.0.query_typed(id.into(), sql, convert_params(params)?, limit).map(|rows| rows.into_iter().map(|row| row.into_iter().map(Into::into).collect()).collect())"),
+            call!(db_close, ", id: DatabaseId", "()", "self.0.db_close(id.into())"),
+        ],
+    },
+    Adapter {
+        id: "png@1", dto: "", resource: Some(("Image", "ImageId", "load", "image_load", "image_close")),
+        calls: &[
+            call!(image_load, ", png: link::Bytes", "ImageId", "self.0.image_load(png).map(Into::into)"),
+            call!(image_resize ["resize"], ", id: ImageId, width: u32, height: u32", "()", "self.0.image_resize(id.into(), width, height)"),
+            call!(image_blur ["blur"], ", id: ImageId, sigma: f32", "()", "self.0.image_blur(id.into(), sigma)"),
+            call!(image_encode ["encode"], ", id: ImageId", "link::Bytes", "self.0.image_encode(id.into())"),
+            call!(image_close, ", id: ImageId", "()", "self.0.image_close(id.into())"),
+        ],
+    },
+    Adapter {
+        id: "regex@1", dto: "", resource: Some(("Regex", "RegexId", "compile", "regex_compile", "regex_close")),
+        calls: &[
+            call!(regex_compile, ", pattern: String", "RegexId", "self.0.regex_compile(pattern).map(Into::into)"),
+            call!(regex_test ["test"], ", id: RegexId, text: String", "bool", "self.0.regex_test(id.into(), text)"),
+            call!(regex_find ["find"], ", id: RegexId, text: String", "Option<String>", "self.0.regex_find(id.into(), text)"),
+            call!(regex_close, ", id: RegexId", "()", "self.0.regex_close(id.into())"),
+        ],
+    },
+    Adapter {
+        id: "wav@1", dto: "", resource: Some(("Audio", "AudioId", "load", "audio_load", "audio_close")),
+        calls: &[
+            call!(audio_load, ", wav: link::Bytes", "AudioId", "self.0.audio_load(wav).map(Into::into)"),
+            call!(audio_gain ["gain"], ", id: AudioId, gain: f32", "()", "self.0.audio_gain(id.into(), gain)"),
+            call!(audio_encode ["encode"], ", id: AudioId", "link::Bytes", "self.0.audio_encode(id.into())"),
+            call!(audio_close, ", id: AudioId", "()", "self.0.audio_close(id.into())"),
+        ],
+    },
+    Adapter {
+        id: "http@1", dto: "", resource: None,
+        calls: &[call!(http_get, ", url: String", "link::Bytes", "self.0.http_get(url)")],
+    },
+];

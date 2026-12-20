@@ -6,7 +6,7 @@ use link::{Contract, Type};
 
 use crate::invalid;
 
-fn ident(name: &str) -> io::Result<&str> {
+pub(crate) fn ident(name: &str) -> io::Result<&str> {
     if !name.is_empty()
         && name.bytes().enumerate().all(|(index, byte)| {
             byte == b'_' || byte.is_ascii_alphabetic() || (index > 0 && byte.is_ascii_digit())
@@ -34,6 +34,7 @@ impl<'a> Types<'a> {
             Type::Unit => "()",
             Type::Bool => "::core::primitive::bool",
             Type::String => "::std::string::String",
+            Type::Bytes => "::link::Bytes",
             Type::I8 => "::core::primitive::i8",
             Type::I16 => "::core::primitive::i16",
             Type::I32 => "::core::primitive::i32",
@@ -183,6 +184,16 @@ mod tests {
         assert_eq!(source.matches("pub enum").count(), 1);
         assert!(source
             .contains("fn echo(&mut self, value: LinkRecord1) -> ::link::Result<LinkRecord1>"));
+    }
+
+    #[test]
+    fn generates_compact_bytes_and_keeps_byte_sequences_distinct() {
+        let mut contract = schema();
+        contract.methods[0].params[0].ty = Type::Vec(Box::new(Type::U8));
+        contract.methods[0].output = Type::Vec(Box::new(Type::Bytes));
+        let source = generate(contract, "Imported").unwrap();
+        assert!(source.contains("value: ::std::vec::Vec<::core::primitive::u8>"));
+        assert!(source.contains("-> ::link::Result<::std::vec::Vec<::link::Bytes>>"));
     }
 
     #[test]

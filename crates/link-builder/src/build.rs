@@ -57,7 +57,7 @@ fn word(value: &OsString) -> io::Result<&str> {
         .ok_or_else(usage)
 }
 
-fn tool(name: &str, key: &str) -> Command {
+pub(crate) fn tool(name: &str, key: &str) -> Command {
     Command::new(env::var_os(key).unwrap_or_else(|| name.into()))
 }
 
@@ -73,16 +73,23 @@ fn rustc(args: &[&str]) -> io::Result<String> {
     String::from_utf8(output.stdout).map_err(|e| invalid(e.to_string()))
 }
 
+pub(crate) fn host() -> io::Result<String> {
+    let output = rustc(&["-vV"])?;
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .filter(|target| label(target))
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("rustc did not report a valid host target"))
+}
+
 pub(crate) fn run(options: Options<'_>) -> io::Result<()> {
-    let host;
+    let default_host;
     let target = match options.target {
         Some(target) => target,
         None => {
-            host = rustc(&["-vV"])?;
-            host.lines()
-                .find_map(|line| line.strip_prefix("host: "))
-                .filter(|target| label(target))
-                .ok_or_else(|| invalid("rustc did not report a valid host target"))?
+            default_host = host()?;
+            &default_host
         }
     };
     let cfg = rustc(&["--print", "cfg", "--target", target])?;
@@ -97,11 +104,7 @@ pub(crate) fn run(options: Options<'_>) -> io::Result<()> {
         ));
     };
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("builder resides under crates/link-builder")
-        .canonicalize()?;
+    let root = workspace()?;
     let builtin = root.join("crates/link-provider/Cargo.toml");
     let default_bin = options.manifest.is_none().then_some("link-provider");
     let manifest = regular_file(options.manifest.unwrap_or(&builtin))?;
@@ -184,6 +187,14 @@ pub(crate) fn run(options: Options<'_>) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn workspace() -> io::Result<PathBuf> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("builder resides under crates/link-builder")
+        .canonicalize()
+}
+
 fn same_path(value: &Value, expected: &Path) -> bool {
     value.as_str().map(Path::new).is_some_and(|path| {
         path.is_absolute() && (path == expected || path.canonicalize().is_ok_and(|p| p == expected))
@@ -262,7 +273,7 @@ fn artifact(
     reported.ok_or_else(|| invalid(format!("Cargo did not report {}", expected.display())))
 }
 
-fn symlink(metadata: &Metadata) -> bool {
+pub(crate) fn symlink(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -317,11 +328,17 @@ fn stage(
     let digest = link::digest(source)?;
     let dir = ensure_tree(root, &["dist", target, &digest])?;
     let dest = dir.join(filename);
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    copy_pinned(source, &dest, &digest)?;
+    Ok((dest, digest))
+}
+
+pub(crate) fn copy_pinned(source: &Path, dest: &Path, digest: &str) -> io::Result<()> {
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(dest.parent().expect("destination parent"))?;
     io::copy(&mut File::open(source)?, temporary.as_file_mut())?;
     temporary.flush()?;
     if link::digest(temporary.path())? != digest {
-        return Err(invalid("built executable changed while staging"));
+        return Err(invalid("executable digest mismatch while staging"));
     }
     #[cfg(unix)]
     {
@@ -331,10 +348,10 @@ fn stage(
             .set_permissions(fs::Permissions::from_mode(0o500))?;
     }
     temporary.as_file().sync_all()?;
-    match temporary.persist_noclobber(&dest) {
+    match temporary.persist_noclobber(dest) {
         Ok(_) => {}
         Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
-            let existing = regular_file(&dest)?;
+            let existing = regular_file(dest)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -352,7 +369,7 @@ fn stage(
         }
         Err(e) => return Err(e.error),
     }
-    Ok((dest, digest))
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,0 +1,127 @@
+use std::io;
+use std::time::Duration;
+
+use link::Result;
+use link_resources::Row;
+use rusqlite::{limits::Limit, params_from_iter, types::ValueRef, Connection, OpenFlags};
+
+use crate::{input, invalid_data, MAX_BODY};
+
+pub const CHARGE: usize = 1024 * 1024;
+const MAX_ROWS: u32 = 1024;
+const MAX_SQL: i32 = 64 * 1024;
+const MAX_COLUMNS: i32 = 64;
+const MAX_PARAMS: i32 = 128;
+
+pub fn open(path: &str) -> Result<Connection> {
+    if path.is_empty() || path.len() > 4096 || path.contains('\0') || path.starts_with("file:") {
+        return Err(input(
+            "expected :memory: or a literal SQLite path of at most 4 KiB",
+        ));
+    }
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )
+    .map_err(io::Error::other)?;
+    connection
+        .busy_timeout(Duration::from_secs(1))
+        .map_err(io::Error::other)?;
+    connection
+        .execute_batch("PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;")
+        .map_err(io::Error::other)?;
+    if path == ":memory:" {
+        connection
+            .execute_batch("PRAGMA page_size=4096; PRAGMA max_page_count=128;")
+            .map_err(io::Error::other)?;
+    }
+    for (limit, value) in [
+        (Limit::SQLITE_LIMIT_LENGTH, MAX_BODY as i32),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL),
+        (Limit::SQLITE_LIMIT_COLUMN, MAX_COLUMNS),
+        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS),
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+    ] {
+        connection
+            .set_limit(limit, value)
+            .map_err(io::Error::other)?;
+    }
+    Ok(connection)
+}
+
+pub fn execute(connection: &Connection, sql: &str, params: &[String]) -> Result<u64> {
+    check_args(sql, params)?;
+    connection
+        .execute(sql, params_from_iter(params))
+        .map(|changed| changed as u64)
+        .map_err(io::Error::other)
+}
+
+pub fn query(
+    connection: &Connection,
+    sql: &str,
+    params: &[String],
+    limit: u32,
+) -> Result<Vec<Row>> {
+    check_args(sql, params)?;
+    if !(1..=MAX_ROWS).contains(&limit) {
+        return Err(input("query row limit must be between 1 and 1024"));
+    }
+    let mut statement = connection.prepare(sql).map_err(io::Error::other)?;
+    if !statement.readonly() {
+        return Err(input("db_query requires a read-only statement"));
+    }
+    let columns = statement.column_count();
+    let mut cursor = statement
+        .query(params_from_iter(params))
+        .map_err(io::Error::other)?;
+    let mut rows = Vec::new();
+    let mut remaining = MAX_BODY;
+    while rows.len() < limit as usize {
+        let Some(row) = cursor.next().map_err(io::Error::other)? else {
+            break;
+        };
+        charge(&mut remaining, 16 + 8 * columns)?;
+        let mut values = Vec::with_capacity(columns);
+        for index in 0..columns {
+            let value = match row.get_ref(index).map_err(io::Error::other)? {
+                ValueRef::Null => None,
+                ValueRef::Integer(number) => Some(number.to_string()),
+                ValueRef::Real(number) => Some(number.to_string()),
+                ValueRef::Text(bytes) => {
+                    charge(&mut remaining, bytes.len())?;
+                    values.push(Some(
+                        std::str::from_utf8(bytes).map_err(invalid_data)?.into(),
+                    ));
+                    continue;
+                }
+                ValueRef::Blob(_) => {
+                    return Err(invalid_data("SQLite BLOB cells are not supported"))
+                }
+            };
+            charge(&mut remaining, value.as_ref().map_or(0, String::len))?;
+            values.push(value);
+        }
+        rows.push(Row { values });
+    }
+    Ok(rows)
+}
+
+fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| invalid_data("SQLite result exceeds 512 KiB"))?;
+    Ok(())
+}
+
+fn check_args(sql: &str, params: &[String]) -> Result<()> {
+    if sql.len() > MAX_SQL as usize || sql.contains('\0') || params.len() > MAX_PARAMS as usize {
+        return Err(input("invalid SQL text or too many parameters"));
+    }
+    params.iter().try_fold(MAX_BODY, |remaining, param| {
+        remaining
+            .checked_sub(param.len())
+            .ok_or_else(|| input("SQLite parameters exceed 512 KiB"))
+    })?;
+    Ok(())
+}

@@ -3,8 +3,8 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use link::{json, Field, Method, Result, Type, Value};
-use link_typed_example::SampleClient;
+use link::{json, Field, Method, Result, Type, Value, PROTOCOL_VERSION};
+use link_typed_example::{Example, SampleClient, SampleService};
 
 fn send(out: &mut impl Write, message: Value) -> Result<()> {
     let bytes = link::serde_json::to_vec(&message)?;
@@ -37,7 +37,11 @@ fn main() -> Result<()> {
         return out.flush();
     }
     let mut contract = SampleClient::contract();
-    let protocol = if mode == "wire-version" { 2 } else { 1 };
+    let protocol = if mode == "wire-version" {
+        1
+    } else {
+        PROTOCOL_VERSION
+    };
     match mode {
         "wrong-name" => contract.name = "other".into(),
         "wrong-major" => contract.version += 1,
@@ -52,6 +56,16 @@ fn main() -> Result<()> {
             }],
             output: Type::Unit,
         }),
+        "bad-bytes" => {
+            contract.methods = vec![Method {
+                name: "echo".into(),
+                params: vec![Field {
+                    name: "value".into(),
+                    ty: Type::Bytes,
+                }],
+                output: Type::Bytes,
+            }]
+        }
         _ => {}
     }
     let mut hello = json!({"kind":"hello","protocol":protocol,"contract":contract});
@@ -61,26 +75,81 @@ fn main() -> Result<()> {
     send(&mut out, hello)?;
     if mode == "blocked-write" {
         std::thread::sleep(Duration::from_secs(30));
-    } else if mode == "bad-result" || mode == "slow-call" {
+    } else if matches!(mode, "bad-result" | "slow-call" | "bad-bytes" | "extra") {
         let mut input = io::stdin().lock();
-        let _: Value = read(&mut input)?;
+        let Some((binary, call)) = read(&mut input)? else {
+            return Ok(());
+        };
         if mode == "slow-call" {
+            assert!(binary);
             std::thread::sleep(Duration::from_secs(30));
+        } else if mode == "bad-bytes" {
+            assert!(!binary);
+            let call: Value = link::serde_json::from_slice(&call)?;
+            assert_eq!(call["args"], json!({"value":"AP8="}));
+            send(&mut out, json!({"kind":"ok","value":"AP9="}))?;
+        } else if mode == "extra" {
+            assert!(binary);
+            let mut service = FixtureService;
+            send_binary(&mut out, &link::dispatch_binary(&mut service, &call)?)?;
         } else {
-            send(&mut out, json!({"kind":"ok","value":"wrong type"}))?;
+            assert!(binary);
+            send_binary(&mut out, &[0, 0xa1, b'x'])?;
         }
     }
     Ok(())
 }
 
-fn read(reader: &mut impl io::Read) -> Result<Value> {
+struct FixtureService;
+
+impl link::Service for FixtureService {
+    fn contract(&self) -> link::Contract {
+        let mut contract = SampleClient::contract();
+        contract.methods.push(Method {
+            name: "extra".into(),
+            params: vec![Field {
+                name: "flag".into(),
+                ty: Type::Bool,
+            }],
+            output: Type::Unit,
+        });
+        contract
+    }
+
+    fn dispatch(&mut self, name: &str, args: Value) -> Result<Value> {
+        SampleService(Example).dispatch(name, args)
+    }
+
+    fn dispatch_typed(
+        &mut self,
+        name: &str,
+        request: link::binary::BinaryRequest<'_>,
+    ) -> Result<Vec<u8>> {
+        SampleService(Example).dispatch_typed(name, request)
+    }
+}
+
+fn send_binary(out: &mut impl Write, body: &[u8]) -> Result<()> {
+    out.write_all(&((body.len() as u32) | 1 << 31).to_le_bytes())?;
+    out.write_all(body)?;
+    out.flush()
+}
+
+fn read(reader: &mut impl io::Read) -> Result<Option<(bool, Vec<u8>)>> {
     let mut size = [0; 4];
-    reader.read_exact(&mut size)?;
-    let size = u32::from_le_bytes(size) as usize;
+    match reader.read_exact(&mut size[..1]) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    reader.read_exact(&mut size[1..])?;
+    let size = u32::from_le_bytes(size);
+    let binary = size & (1 << 31) != 0;
+    let size = (size & !(1 << 31)) as usize;
     if size > link::MAX_FRAME - 4 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; size];
     reader.read_exact(&mut bytes)?;
-    Ok(link::serde_json::from_slice(&bytes)?)
+    Ok(Some((binary, bytes)))
 }

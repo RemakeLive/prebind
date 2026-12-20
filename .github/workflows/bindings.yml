@@ -41,4 +41,44 @@ jobs:
           cargo link-demo $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo run --locked --offline -j2 --manifest-path "$consumer/Cargo.toml" -- $path $digest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LINK_INSTALL_TEST_PATH = $path
+          $env:LINK_INSTALL_TEST_SHA256 = $digest
+          cargo test --locked -j2 -p link-builder --test install -- --ignored
+          exit $LASTEXITCODE
+      - name: Exercise the pinned native and IPC probe
+        shell: pwsh
+        run: |
+          cargo build --release --locked -j2 -p link-native-example
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked -j2 -p link-typed-example --bin link-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:RUNNER_OS -eq "Windows") {
+            $env:LINK_NATIVE_TEST_PATH = (Resolve-Path target/release/link_native_example.dll).Path
+            $env:LINK_IPC_TEST_PATH = (Resolve-Path target/release/link-probe.exe).Path
+          } else {
+            $env:LINK_NATIVE_TEST_PATH = (Resolve-Path target/release/liblink_native_example.so).Path
+            $env:LINK_IPC_TEST_PATH = (Resolve-Path target/release/link-probe).Path
+          }
+          $env:LINK_NATIVE_TEST_SHA256 = (Get-FileHash $env:LINK_NATIVE_TEST_PATH -Algorithm SHA256).Hash
+          $env:LINK_IPC_TEST_SHA256 = (Get-FileHash $env:LINK_IPC_TEST_PATH -Algorithm SHA256).Hash
+          cargo test --locked -j2 -p link-native-example --test pinned_probe -- --ignored
+          exit $LASTEXITCODE
+      - name: Exercise the standalone resources provider and client
+        shell: pwsh
+        run: |
+          $provider = 'examples/resources/provider/Cargo.toml'
+          cargo test --manifest-path $provider --locked -j2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = @(cargo link build --manifest-path $provider)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report | Write-Output
+          $artifact = @($report | Where-Object { $_.StartsWith('artifact=') })
+          $pin = @($report | Where-Object { $_ -cmatch '^sha256=[0-9a-f]{64}$' })
+          if ($artifact.Count -ne 1 -or $pin.Count -ne 1) {
+            throw 'Expected one locally built resources provider path and digest'
+          }
+          $path = $artifact[0].Substring(9)
+          $digest = $pin[0].Substring(7)
+          cargo run --locked -j2 --manifest-path examples/resources/app/Cargo.toml -- $path $digest
           exit $LASTEXITCODE

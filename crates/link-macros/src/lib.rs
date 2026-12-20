@@ -199,6 +199,33 @@ struct Operation<'a> {
     reply: &'a Type,
 }
 
+impl Operation<'_> {
+    fn wire_order(&self) -> Vec<syn::Index> {
+        let mut indices: Vec<_> = (0..self.params.len()).collect();
+        indices.sort_unstable_by_key(|&index| self.params[index].1.as_str());
+        indices.into_iter().map(syn::Index::from).collect()
+    }
+
+    fn wire_tuple(&self, order: &[syn::Index], args: &Ident) -> (Tokens, Tokens, Tokens) {
+        let types = order
+            .iter()
+            .map(|index| self.params[index.index as usize].2);
+        if order.len() <= 16 {
+            (Tokens::new(), Tokens::new(), quote!((#(#types,)*)))
+        } else {
+            (
+                quote! {
+                    #[derive(::link::serde::Serialize, ::link::serde::Deserialize)]
+                    #[serde(crate = "::link::serde")]
+                    struct #args(#(#types),*);
+                },
+                quote!(#args),
+                quote!(#args),
+            )
+        }
+    }
+}
+
 fn operations(item: &ItemTrait) -> syn::Result<Vec<Operation<'_>>> {
     if !matches!(item.vis, Visibility::Public(_))
         || item.unsafety.is_some()
@@ -292,7 +319,11 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
     let trait_name = &item.ident;
     let client = format_ident!("{trait_name}Client");
     let service = format_ident!("{trait_name}Service");
-    let provider = provider_generic(&item);
+    let direct = format_ident!("{trait_name}Direct");
+    let provider = private_ident(&item, "__LinkProviderImpl");
+    let large_tuple = private_ident(&item, "__LinkWireArgs");
+    let method_names = operations.iter().map(|operation| &operation.name);
+    let method_count = operations.len();
     let table = operations.iter().map(|operation| {
         let name = &operation.name;
         let reply = operation.reply;
@@ -304,7 +335,7 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
         })
     });
     let argument_map = Ident::new("__link_args", Span::mixed_site());
-    let client_methods = operations.iter().map(|operation| {
+    let client_methods = operations.iter().enumerate().map(|(index, operation)| {
         let ident = operation.ident;
         let name = &operation.name;
         let reply = operation.reply;
@@ -313,13 +344,78 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
         let encode = operation.params.iter().map(|(ident, name, _)| quote!(
             #argument_map.insert(#name.into(), ::link::to_wire(#ident)?);
         ));
+        let order = operation.wire_order();
+        let (wire_decl, wire_ctor, _) = operation.wire_tuple(&order, &large_tuple);
+        let values = order.iter().map(|index| operation.params[index.index as usize].0);
         quote!(
             pub fn #ident(&mut self, #(#args),*) -> ::link::Result<#reply> {
+                if self.0.supports_binary() {
+                    #wire_decl
+                    return self.0.call_typed(self.1[#index], #wire_ctor(#(#values,)*));
+                }
                 let #mutability #argument_map = ::link::serde_json::Map::new();
                 #(#encode)*
                 let value = self.0.call(#name, ::link::Value::Object(#argument_map))?;
                 ::link::serde_json::from_value(value)
                     .map_err(|error| ::std::io::Error::new(::std::io::ErrorKind::InvalidData, error))
+            }
+        )
+    });
+    let batch_methods = |direct: bool| {
+        operations.iter().enumerate().filter_map(|(index, operation)| {
+            let many_name = format!("{}_many", operation.name);
+            if operations.iter().any(|other| other.name == many_name) {
+                return None;
+            }
+            let ident = operation.ident;
+            let many = format_ident!("{many_name}");
+            let reply = operation.reply;
+            let types = operation.params.iter().map(|(_, _, ty)| ty);
+            let names: Vec<_> = operation.params.iter().map(|(ident, _, _)| ident).collect();
+            let calls = Ident::new("__link_calls", Span::mixed_site());
+            let map_call = quote! { #calls.into_iter().map(|(#(#names,)*)| self.#ident(#(#names),*)).collect() };
+            let body = if direct {
+                quote!(#map_call)
+            } else {
+                let order = operation.wire_order();
+                let (wire_decl, wire_ctor, _) = operation.wire_tuple(&order, &large_tuple);
+                let wire_calls = if order.len() <= 16 && order.iter().enumerate().all(|(i, index)| i == index.index as usize) {
+                    quote!(#calls)
+                } else {
+                    let values = order.iter().map(|index| &names[index.index as usize]);
+                    quote!(#calls.into_iter().map(|(#(#names,)*)| #wire_ctor(#(#values,)*)).collect())
+                };
+                quote! {
+                    if self.0.supports_binary() {
+                        #wire_decl
+                        return self.0.call_many(self.1[#index], #wire_calls);
+                    }
+                    #map_call
+                }
+            };
+            Some(quote! {
+                /// Call in order, stopping at the first error without rolling back earlier calls.
+                pub fn #many(&mut self, #calls: ::std::vec::Vec<(#(#types,)*)>) -> ::link::Result<::std::vec::Vec<#reply>> {
+                    ::link::binary::check_batch(#calls.len())?;
+                    #body
+                }
+            })
+        }).collect::<Vec<_>>()
+    };
+    let client_batches = batch_methods(false);
+    let direct_batches = batch_methods(true);
+    let direct_methods = operations.iter().map(|operation| {
+        let ident = operation.ident;
+        let reply = operation.reply;
+        let args = operation
+            .params
+            .iter()
+            .map(|(ident, _, ty)| quote!(#ident: #ty));
+        let values = operation.params.iter().map(|(ident, _, _)| ident);
+        quote!(
+            #[inline]
+            pub fn #ident(&mut self, #(#args),*) -> ::link::Result<#reply> {
+                #trait_name::#ident(&mut self.0, #(#values),*)
             }
         )
     });
@@ -337,6 +433,31 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
             #name => ::link::to_wire(#trait_name::#ident(&mut self.0, #(#decode),*)?)
         )
     });
+    let typed_dispatch = operations.iter().map(|operation| {
+        let ident = operation.ident;
+        let name = &operation.name;
+        let order = operation.wire_order();
+        let (wire_decl, wire_ctor, wire_ty) = operation.wire_tuple(&order, &large_tuple);
+        // Pattern bindings are generated by position, not by caller names.
+        let bindings: Vec<_> = (0..order.len())
+            .map(|i| format_ident!("__link_arg_{i}", span = Span::mixed_site()))
+            .collect();
+        let wire = order.iter().map(|index| &bindings[index.index as usize]);
+        let pattern = quote!(#wire_ctor(#(#wire,)*));
+        let invoke = quote!(#trait_name::#ident(&mut self.0, #(#bindings),*));
+        quote! {
+            #name => {
+                #wire_decl
+                if request.is_batch() {
+                    let calls = request.decode::<::std::vec::Vec<#wire_ty>>()?;
+                    ::link::binary::finish_many(calls.into_iter().map(|#pattern| #invoke))
+                } else {
+                    let #pattern = request.decode::<#wire_ty>()?;
+                    ::link::binary::finish(#invoke)
+                }
+            }
+        }
+    });
     let needs_mut = operations
         .iter()
         .any(|operation| !operation.params.is_empty());
@@ -344,18 +465,19 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
     Ok(quote!(
         #item
 
-        pub struct #client(::link::Runtime);
+        pub struct #client(::link::Runtime, [u32; #method_count]);
 
         impl #client {
             pub fn contract() -> ::link::Contract {
                 ::link::Contract { name: #name.into(), version: #version, methods: vec![#(#table),*] }
             }
             pub fn resolve(runtime: ::link::Runtime) -> ::link::Result<Self> {
-                runtime.require(Self::contract())?;
-                Ok(Self(runtime))
+                let ids = runtime.bind(Self::contract(), [#(#method_names),*])?;
+                Ok(Self(runtime, ids))
             }
             pub fn runtime_mut(&mut self) -> &mut ::link::Runtime { &mut self.0 }
             #(#client_methods)*
+            #(#client_batches)*
         }
 
         impl ::link::Client for #client {
@@ -363,10 +485,28 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
             fn resolve(runtime: ::link::Runtime) -> ::link::Result<Self> { Self::resolve(runtime) }
         }
 
+        pub struct #direct<#provider: #trait_name>(pub #provider);
+
+        impl<#provider: #trait_name> #direct<#provider> {
+            #(#direct_methods)*
+            #(#direct_batches)*
+        }
+
         pub struct #service<#provider: #trait_name>(pub #provider);
 
         impl<#provider: #trait_name> ::link::Service for #service<#provider> {
             fn contract(&self) -> ::link::Contract { #client::contract() }
+            fn supports_binary(&self) -> bool { true }
+            fn dispatch_typed(
+                &mut self,
+                method: &str,
+                request: ::link::binary::BinaryRequest<'_>
+            ) -> ::link::Result<::std::vec::Vec<u8>> {
+                match method {
+                    #(#typed_dispatch,)*
+                    _ => Err(::std::io::ErrorKind::InvalidInput.into()),
+                }
+            }
             fn dispatch(&mut self, method: &str, args: ::link::Value) -> ::link::Result<::link::Value> {
                 let ::link::Value::Object(#mutability #argument_map) = args else {
                     return Err(::std::io::ErrorKind::InvalidInput.into());
@@ -380,7 +520,7 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
     ))
 }
 
-fn provider_generic(item: &ItemTrait) -> Ident {
+fn private_ident(item: &ItemTrait, prefix: &str) -> Ident {
     fn contains(tokens: Tokens, name: &str) -> bool {
         tokens.into_iter().any(|token| match token {
             TokenTree::Ident(ident) => ident.unraw() == name,
@@ -389,14 +529,14 @@ fn provider_generic(item: &ItemTrait) -> Ident {
         })
     }
     let tokens = item.to_token_stream();
-    let mut name = "__LinkProviderImpl".to_owned();
+    let mut name = prefix.to_owned();
     while contains(tokens.clone(), &name) {
         name.push('_');
     }
     Ident::new(&name, Span::mixed_site())
 }
 
-/// Generate a typed client and service dispatch from one public trait.
+/// Generate a typed client, a direct wrapper, and service dispatch from one public trait.
 #[proc_macro_attribute]
 pub fn library(attr: TokenStream, input: TokenStream) -> TokenStream {
     let mut name = None;

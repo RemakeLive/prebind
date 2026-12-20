@@ -1,0 +1,21 @@
+[package]
+name = "link-installed-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+link = { path = "../../crates/link" }
+
+[build-dependencies]
+link = { path = "../../crates/link" }
+
+[package.metadata.link.catalog]
+version = 2
+api = "Catalog"
+
+[package.metadata.link.catalog.targets.REPLACE_WITH_HOST_TRIPLE]
+path = 'REPLACE_WITH_ARTIFACT_PATH'
+sha256 = "REPLACE_WITH_SHA256"

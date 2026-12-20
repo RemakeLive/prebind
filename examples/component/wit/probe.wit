@@ -1,0 +1,7 @@
+package link:probe@1.0.0;
+
+world probe {
+    export noop: func();
+    export increment: func(n: u64) -> result<u64, string>;
+    export echo: func(bytes: list<u8>) -> list<u8>;
+}

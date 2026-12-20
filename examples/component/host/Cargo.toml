@@ -1,0 +1,19 @@
+[package]
+name = "link-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+link = { path = "../../../crates/link" }
+link-typed-example = { path = "../../typed" }
+sha2 = "=0.10.9"
+wasmtime = { version = "=50.0.1", default-features = false, features = ["cranelift", "runtime", "component-model", "std"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

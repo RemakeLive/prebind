@@ -1,10 +1,12 @@
 # Typed contracts and resolution
 
 On Linux and Windows, `link` can call a Rust implementation in-process or
-exchange owned JSON values with a separately built executable. The consumer
+exchange owned values with a separately built executable. The consumer
 does not need the provider source or a native Rust ABI. For strictly direct
-calls, invoke the provider trait instead of going through the dispatcher.
-There is no compatibility with the retired native ABI.
+calls, use the generated direct wrapper or invoke the provider trait instead
+of going through the dispatcher.
+The optional [native transport](native.md) uses protocol 2 typed bodies,
+not the retired native ABI, and does not support dynamic JSON calls.
 
 ## Declare the contract
 
@@ -27,7 +29,8 @@ pub trait Sample {
 }
 ```
 
-`#[link::library]` generates `SampleClient` and `SampleService<T>`. A provider
+`#[link::library]` generates `SampleClient`, `SampleDirect<T>`, and
+`SampleService<T>`. A provider
 implements `Sample` and calls `link::serve(SampleService(implementation))`.
 Keep provider diagnostics on stderr; stdout carries protocol frames.
 
@@ -35,15 +38,51 @@ A typed client connects with
 `SampleClient::resolve(link::Runtime::spawn(path, pin, timeout)?)`.
 For in-process dispatch and the same validation, pass
 `link::Runtime::local(SampleService(implementation))` to `resolve`.
-See [`examples/typed`](../examples/typed/) for both approaches.
+`SampleDirect(implementation)` instead calls the trait directly: no
+serialization, transport validation, or process isolation. See
+[`examples/typed`](../examples/typed/) for examples.
 
 Supported wire types are `()`, `bool`, `String`, signed and unsigned integers
 through 64 bits, finite `f32`/`f64`, `Vec<T>`, `Option<T>`,
-`BTreeMap<String, T>`, named records, and unit enums. `#[link::data]` generates
+`BTreeMap<String, T>`, `link::Bytes`, named records, and unit enums. `#[link::data]` generates
 Serde implementations with the structural schema; `#[derive(LinkType)]`
 supports a matching default Serde layout. Borrowed values, raw handles, custom
 Serde shapes, recursive schemas, and ambiguous options such as `Option<()>`
 or `Option<Option<T>>` are not supported.
+
+Protocol 2 sends typed calls as MessagePack, using named record fields and
+argument tuples sorted by wire name. A generated client checks structural
+signatures at resolution and caches numeric method IDs from the normalized
+contract. `link::Bytes(pub Vec<u8>)` is raw binary on the typed wire. The JSON
+handshake and dynamic calls are retained; dynamic `Bytes` are canonical
+padded standard Base64 strings. Whitespace, missing required padding, and
+nonzero unused bits are invalid. `Vec<u8>` remains a sequence, not a blob.
+
+Generated `*_many` methods take up to 8,192 argument tuples in declaration
+order and return results in call order. For example, `double_many(vec![(7,),
+(9,)])` returns `[14, 18]`. Typed IPC uses one request, subject to the same
+frame limit; the entire batch is validated before dispatch. The first
+ordinary provider error stops later calls but does not roll back earlier
+effects. Direct wrappers also expose `*_many`; conflicting user-declared
+names take precedence over generated batch helpers.
+
+## Use the common catalog directly or over IPC
+
+Catalog version 2 uses `link::Bytes` for binary inputs and outputs, including
+file reads. To use the same implementation in-process, depend on
+[`link-common`](../crates/link-common/) and call `link_common::direct()`:
+
+```rust
+let mut common = link_common::direct();
+let count = common.bytes_len(b"hello".to_vec().into())?;
+assert_eq!(count, 5);
+```
+
+For a separately built executable, use the lightweight `link-catalog`
+contract and register `"catalog"` at major version `2`, or import its schema
+offline. `sha256_batch` returns one digest per input; `sha256_packed` takes
+contiguous records of a nonzero width and returns contiguous 32-byte digests.
+Both allow empty batches and cap input at 8192 records and 512 KiB in total.
 
 ## Resolve by name or call dynamically
 
@@ -96,6 +135,9 @@ Invalid or duplicate names, reserved identifiers, and unsupported types are
 rejected. The standalone example depends only on `link`; generate its ignored
 `src/imported.rs` before building it.
 
+For an atomic local installation with `link::import!`, see the
+[distribution guide](distribution.md).
+
 ## Trust and failures
 
 The runtime requires an explicit path and SHA-256 pin checked before each
@@ -104,7 +146,8 @@ dependencies in private, immutable locations. A digest is not provenance
 or a sandbox. The child has a separate address space but inherits your OS
 permissions and can access resources available to your account.
 
-Protocol 1 uses bounded frames of at most 1 MiB, with one request in flight.
+Protocol 2 uses bounded frames of at most 1 MiB, including the prefix, with
+one request in flight. Typed and JSON frames share the same pipes.
 Ordinary provider errors return `io::Result` without closing the transport.
 Malformed replies and handshake or call deadlines close the transport and
 terminate the direct child. Dropping the runtime first allows a short graceful

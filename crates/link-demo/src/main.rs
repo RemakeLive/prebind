@@ -50,12 +50,12 @@ fn exercise(api: &mut CatalogClient) -> Result<()> {
         api.path_stem("dir/note.txt".into())?.as_deref(),
         Some("note")
     );
-    assert_eq!(api.fs_read(path.clone(), 5, 16)?, b"link");
+    assert_eq!(&*api.fs_read(path.clone(), 5, 16)?, b"link");
     assert!(api.fs_read(path.clone(), 20, 16)?.is_empty());
     assert!(api.fs_read(path.clone(), u64::MAX, 1).is_err());
     assert_eq!(api.fs_size(path.clone())?, 9);
     assert_eq!(
-        api.read_request(ReadRequest {
+        &*api.read_request(ReadRequest {
             path,
             offset: 0,
             limit: 4
@@ -65,22 +65,30 @@ fn exercise(api: &mut CatalogClient) -> Result<()> {
     assert_eq!(api.text_upper("Straße".into())?, "STRASSE");
     assert_eq!(api.text_lower("ÉCHO".into())?, "écho");
     assert_eq!(api.text_trim(" \r\nlinks\t ".into())?, "links");
-    assert_eq!(api.bytes_reverse(vec![0, 255, 8])?, [8, 255, 0]);
-    assert_eq!(api.bytes_len(b"bytes".to_vec())?, 5);
-    assert_eq!(api.hex_encode(vec![0xfa, 0xce])?, "face");
-    assert_eq!(api.hex_decode("face".into())?, [0xfa, 0xce]);
+    assert_eq!(&*api.bytes_reverse(vec![0, 255, 8].into())?, &[8, 255, 0]);
+    assert_eq!(api.bytes_len(b"bytes".to_vec().into())?, 5);
+    assert_eq!(api.hex_encode(vec![0xfa, 0xce].into())?, "face");
+    assert_eq!(&*api.hex_decode("face".into())?, &[0xfa, 0xce]);
     assert!(api.hex_decode("x".into()).is_err());
-    assert_eq!(api.base64_encode(b"link".to_vec())?, "bGluaw==");
-    assert_eq!(api.base64_decode("bGluaw==".into())?, b"link");
+    assert_eq!(api.base64_encode(b"link".to_vec().into())?, "bGluaw==");
+    assert_eq!(&*api.base64_decode("bGluaw==".into())?, b"link");
     assert!(api.base64_decode("???".into()).is_err());
-    let hash = api.sha256(b"abc".to_vec())?;
+    let hash = api.sha256(b"abc".to_vec().into())?;
     assert_eq!(
-        api.hex_encode(hash)?,
+        api.hex_encode(hash.clone())?,
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let compressed = api.gzip(vec![b'a'; 1024])?;
+    let batch = api.sha256_batch(vec![b"abc".to_vec().into(), b"xyz".to_vec().into()])?;
+    assert_eq!(batch[0], hash);
+    let packed = api.sha256_packed(b"abcxyz".to_vec().into(), 3)?;
+    assert_eq!(
+        packed.0,
+        batch.into_iter().flat_map(Vec::from).collect::<Vec<_>>()
+    );
+    assert!(api.sha256_packed(b"abc".to_vec().into(), 2).is_err());
+    let compressed = api.gzip(vec![b'a'; 1024].into())?;
     assert!(api.gunzip(compressed.clone(), 1023).is_err());
-    assert_eq!(api.gunzip(compressed, 1024)?, vec![b'a'; 1024]);
+    assert_eq!(&*api.gunzip(compressed, 1024)?, &[b'a'; 1024]);
     let rendered = api.json_basenames(r#"{"paths":["dir/note.txt","/"]}"#.into())?;
     assert_eq!(
         link::serde_json::from_str::<link::Value>(&rendered)?,
@@ -99,15 +107,32 @@ fn exercise(api: &mut CatalogClient) -> Result<()> {
         }
     );
     assert_eq!(info.architecture, std::env::consts::ARCH);
-    assert_eq!(api.url_encode(b"a b/?".to_vec())?, "a%20b%2F%3F");
-    assert_eq!(api.url_decode("a%20b%2F%3F".into())?, b"a b/?");
+    assert_eq!(api.url_encode(b"a b/?".to_vec().into())?, "a%20b%2F%3F");
+    assert_eq!(&*api.url_decode("a%20b%2F%3F".into())?, b"a b/?");
     assert!(api.url_decode("%f".into()).is_err());
     let runtime = api.runtime_mut();
     assert!(runtime.call("unknown", json!({})).is_err());
-    assert!(runtime.call("bytes_len", json!({"bytes":[256]})).is_err());
+    for invalid in [
+        json!([0, 255]),
+        json!("AP8"),
+        json!("AP9="),
+        json!("AP8=\n"),
+    ] {
+        assert_eq!(
+            runtime
+                .call("bytes_len", json!({"bytes":invalid}))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
     assert_eq!(
-        runtime.call("bytes_len", json!({"bytes":[0,255]}))?,
+        runtime.call("bytes_len", json!({"bytes":"AP8="}))?,
         json!(2)
+    );
+    assert_eq!(
+        runtime.call("bytes_reverse", json!({"bytes":"AP8="}))?,
+        json!("/wA=")
     );
     Ok(())
 }
@@ -124,16 +149,16 @@ fn main() -> Result<()> {
     let pin = pin.to_str().ok_or(ErrorKind::InvalidInput)?;
     let timeout = Duration::from_secs(5);
     let mut registry = Registry::default();
-    registry.register("catalog", 1, path, pin)?;
+    registry.register("catalog", 2, path, pin)?;
     let wrong = if pin.starts_with('0') { "1" } else { "0" };
     let bad = format!("{wrong}{}", &pin[1..]);
     let mut rejected = Registry::default();
-    rejected.register("catalog", 1, path, &bad)?;
+    rejected.register("catalog", 2, path, &bad)?;
     assert!(
-        matches!(rejected.dynamic("catalog", 1, timeout), Err(e) if e.kind() == ErrorKind::PermissionDenied)
+        matches!(rejected.dynamic("catalog", 2, timeout), Err(e) if e.kind() == ErrorKind::PermissionDenied)
     );
     let mut api = registry.resolve::<CatalogClient>(timeout)?;
     exercise(&mut api)?;
-    println!("catalog conformance passed: 27 typed methods, dynamic calls, and pin rejection");
+    println!("catalog conformance passed: 29 typed methods, dynamic calls, and pin rejection");
     Ok(())
 }

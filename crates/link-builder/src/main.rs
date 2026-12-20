@@ -2,6 +2,7 @@
 
 mod build;
 mod import;
+mod install;
 
 use std::env;
 use std::fs::File;
@@ -15,6 +16,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [cmd, args @ ..] if cmd == "build" => build::run(build::parse(args)?),
+        [cmd, args @ ..] if cmd == "install" => install::install(install::manifest(args, true)?),
+        [cmd, args @ ..] if cmd == "doctor" => install::doctor(install::manifest(args, false)?),
+        [cmd, args @ ..] if cmd == "dev" => bun_script(args, false),
+        [cmd, args @ ..] if cmd == "bench" => bun_script(args, true),
         [cmd, path, pin] if cmd == "verify" => {
             let pin = pin.to_str().filter(|s| valid_pin(s)).ok_or_else(usage)?;
             let path = build::regular_file(Path::new(path))?;
@@ -55,8 +60,46 @@ fn main() -> io::Result<()> {
     }
 }
 
+fn bun_script(args: &[std::ffi::OsString], bench: bool) -> io::Result<()> {
+    let option = match args {
+        [] => {
+            if bench {
+                "probe"
+            } else {
+                "webview"
+            }
+        }
+        [name] => name.to_str().ok_or_else(usage)?,
+        _ => return Err(usage()),
+    };
+    let argv: &[&str] = match (bench, option) {
+        (false, "webview") => &["tooling/webview.ts", "dev"],
+        (false, "live") => &["tooling/live.ts"],
+        (true, "probe") => &["tooling/bench/probe.ts"],
+        (true, "resources") => &["tooling/bench/resources.ts"],
+        (true, "common") => &["tooling/bench/common.ts", "results/common-binary"],
+        _ => return Err(usage()),
+    };
+    let status = build::tool("bun", "BUN")
+        .current_dir(build::workspace()?)
+        .args(argv)
+        .status()?;
+    if !status.success() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(unix)]
+        let code = status
+            .code()
+            .or_else(|| status.signal().map(|signal| 128 + signal));
+        #[cfg(not(unix))]
+        let code = status.code();
+        std::process::exit(code.unwrap_or(1));
+    }
+    Ok(())
+}
+
 fn valid_pin(pin: &str) -> bool {
-    pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit())
+    link::distribution::valid_pin(pin)
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -65,5 +108,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: link-builder build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName")
+        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | bench [probe|resources|common]")
 }

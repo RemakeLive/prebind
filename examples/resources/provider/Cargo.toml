@@ -1,0 +1,19 @@
+[package]
+name = "link-resources-provider"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+link = { path = "../../../crates/link" }
+link-resources = { path = "../../../crates/link-resources" }
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "extra_check", "limits"] }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+regex = "=1.12.3"
+hound = "=3.5.1"
+ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

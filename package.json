@@ -3,12 +3,16 @@
   "private": true,
   "scripts": {
     "dev": "bun tooling/webview.ts dev",
+    "live": "bun tooling/live.ts",
     "webview:dev": "bun tooling/webview.ts dev",
     "webview:prepare": "bun tooling/webview.ts prepare",
     "webview": "bun tooling/webview.ts run",
     "webview:smoke": "bun tooling/webview.ts smoke",
     "webview:bench": "bun tooling/bench/reload.ts",
     "check": "cargo test --workspace --locked -j2",
+    "bench:common": "bun tooling/bench/common.ts",
+    "bench:probe": "bun tooling/bench/probe.ts",
+    "bench:resources": "bun tooling/bench/resources.ts",
     "napi:build": "bun tooling/napi/build.ts",
     "napi:test": "bun test ./tooling/napi/index.test.ts"
   },

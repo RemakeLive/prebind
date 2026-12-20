@@ -1,0 +1,12 @@
+[package]
+name = "common-timing"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+link = { path = "../../../crates/link" }
+link-catalog = { path = "../../../crates/link-catalog" }
+link-common = { path = "../../../crates/link-common" }

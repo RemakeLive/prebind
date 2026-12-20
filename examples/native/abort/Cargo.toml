@@ -1,0 +1,15 @@
+[package]
+name = "link-native-abort-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+link = { path = "../../../crates/link" }
+link-native = { path = "../../../crates/link-native" }
+link-typed-example = { path = "../../typed" }

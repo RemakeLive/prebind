@@ -19,12 +19,21 @@ fn main() -> link::Result<()> {
     };
     let pin = pin.to_str().ok_or(ErrorKind::InvalidInput)?;
     let mut registry = Registry::default();
-    registry.register("catalog", 1, Path::new(path), pin)?;
+    registry.register("catalog", 2, Path::new(path), pin)?;
     let mut api = registry.resolve::<ImportedClient>(Duration::from_secs(5))?;
     let upper = api.text_upper("Straße".into())?;
     let architecture = api.system_info()?.architecture;
+    let bytes: link::Bytes = api.bytes_reverse(vec![0, 255].into())?;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let prefix = api.fs_read(
+        1,
+        0,
+        manifest.to_str().ok_or(ErrorKind::InvalidInput)?.into(),
+    )?;
     assert_eq!(upper, "STRASSE");
     assert_eq!(architecture, std::env::consts::ARCH);
+    assert_eq!(&*bytes, &[255, 0]);
+    assert_eq!(&*prefix, b"[");
     println!("generated client: {upper}, architecture={architecture}");
     Ok(())
 }

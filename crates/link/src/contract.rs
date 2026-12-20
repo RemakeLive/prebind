@@ -77,6 +77,7 @@ pub enum Type {
     Unit,
     Bool,
     String,
+    Bytes,
     I8,
     I16,
     I32,
@@ -176,6 +177,20 @@ impl<T: LinkType> LinkType for BTreeMap<String, T> {
 pub trait Service {
     fn contract(&self) -> Contract;
     fn dispatch(&mut self, name: &str, args: Value) -> Result<Value>;
+
+    #[doc(hidden)]
+    fn supports_binary(&self) -> bool {
+        false
+    }
+
+    #[doc(hidden)]
+    fn dispatch_typed(
+        &mut self,
+        _name: &str,
+        _request: crate::binary::BinaryRequest<'_>,
+    ) -> Result<Vec<u8>> {
+        Err(ErrorKind::Unsupported.into())
+    }
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
@@ -278,6 +293,9 @@ impl Type {
             Self::Unit => value.is_null(),
             Self::Bool => value.is_boolean(),
             Self::String => value.is_string(),
+            Self::Bytes => value
+                .as_str()
+                .is_some_and(|value| base64_simd::STANDARD.check(value.as_bytes()).is_ok()),
             Self::I8 => value.as_i64().is_some_and(|n| i8::try_from(n).is_ok()),
             Self::I16 => value.as_i64().is_some_and(|n| i16::try_from(n).is_ok()),
             Self::I32 => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),

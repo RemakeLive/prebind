@@ -1,0 +1,13 @@
+[package]
+name = "link-component-pack"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+wit-component = "=0.244.0"

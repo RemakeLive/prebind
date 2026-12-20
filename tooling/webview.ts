@@ -10,6 +10,7 @@ const provider = "examples/webview/provider/Cargo.toml";
 const app = "examples/webview/app/Cargo.toml";
 const pinPattern = /^[a-f0-9]{64}$/i;
 const targetPattern = /^[a-z0-9][a-z0-9_-]*$/i;
+const protocol = 2;
 
 type Authorization = { path: string; sha256: string };
 
@@ -63,8 +64,8 @@ function prepare(target: string | undefined) {
   const size = fields.get("size");
   if (!path || !isAbsolute(path) || !sha256 || !pinPattern.test(sha256) ||
       !triple || !targetPattern.test(triple) || triple !== (target ?? host) ||
-      fields.get("protocol") !== "1" || !size || !/^[1-9]\d*$/.test(size)) {
-    throw new Error("link-builder did not report a complete protocol 1 executable for the requested target");
+      fields.get("protocol") !== String(protocol) || !size || !/^[1-9]\d*$/.test(size)) {
+    throw new Error(`link-builder did not report a complete protocol ${protocol} executable for the requested target`);
   }
   const filename = triple.includes("-windows-") ? "webview-provider.exe" : "webview-provider";
   const expected = join(root, "dist", triple, sha256, filename);
@@ -80,7 +81,7 @@ function prepare(target: string | undefined) {
   mkdirSync(dirname(receipt), { recursive: true });
   const tmp = `${receipt}.${randomUUID()}`;
   try {
-    writeFileSync(tmp, `${JSON.stringify({ path, sha256 }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, `${JSON.stringify({ path, sha256, protocol }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     renameSync(tmp, receipt);
   } finally {
     rmSync(tmp, { force: true });
@@ -103,6 +104,9 @@ function authorization(): Authorization {
   if (!local || typeof local.path !== "string" || !isAbsolute(local.path) ||
       typeof local.sha256 !== "string" || !pinPattern.test(local.sha256)) {
     throw new Error(`invalid local authorization receipt: ${receipt}`);
+  }
+  if (local.protocol !== protocol) {
+    throw new Error(`local provider receipt requires protocol ${protocol}; run \`bun run webview:prepare\``);
   }
   return { path: local.path, sha256: local.sha256 };
 }

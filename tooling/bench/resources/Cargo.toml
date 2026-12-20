@@ -1,0 +1,10 @@
+[package]
+name = "link-resource-timing"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+link-resources = { path = "../../../crates/link-resources" }

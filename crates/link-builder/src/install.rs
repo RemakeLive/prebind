@@ -1,0 +1,348 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use link::distribution::{
+    self, hash, Index, Installed, Lock, LOCK_FORMAT, MAX_INSTALLS, MAX_LOCK, MAX_SOURCE,
+};
+use link::serde::Deserialize;
+use link::{serde_json, Runtime, Value, MAX_FRAME, PROTOCOL_VERSION};
+
+use crate::{build, import, invalid, usage};
+
+#[derive(Deserialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+struct Provider {
+    version: u32,
+    api: String,
+    targets: BTreeMap<String, Target>,
+}
+
+#[derive(Deserialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+struct Target {
+    path: PathBuf,
+    sha256: String,
+}
+
+struct Configured {
+    name: String,
+    version: u32,
+    api: String,
+    source: PathBuf,
+    pin: String,
+}
+
+pub fn manifest(args: &[OsString], required: bool) -> io::Result<&Path> {
+    match args {
+        [flag, path] if flag == "--manifest-path" && !path.is_empty() => Ok(Path::new(path)),
+        [] if !required => Ok(Path::new("Cargo.toml")),
+        _ => Err(usage()),
+    }
+}
+
+fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Vec<Configured>)> {
+    let manifest = build::regular_file(&std::env::current_dir()?.join(manifest))?;
+    let root = manifest.parent().expect("absolute manifest").to_path_buf();
+    let metadata = build::tool("cargo", "CARGO")
+        .current_dir(&root)
+        .args([
+            "metadata",
+            "--offline",
+            "--locked",
+            "--no-deps",
+            "--format-version=1",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .output()?;
+    if !metadata.status.success() {
+        return Err(invalid(format!(
+            "offline Cargo metadata failed: {}",
+            String::from_utf8_lossy(&metadata.stderr).trim()
+        )));
+    }
+    let metadata: Value = serde_json::from_slice(&metadata.stdout)?;
+    let workspace = metadata["workspace_root"]
+        .as_str()
+        .ok_or_else(|| invalid("missing Cargo workspace root"))?;
+    build::regular_file(&Path::new(workspace).join("Cargo.lock"))?;
+    let package = metadata["packages"]
+        .as_array()
+        .and_then(|packages| {
+            packages.iter().find(|package| {
+                package["manifest_path"].as_str().is_some_and(|path| {
+                    std::fs::canonicalize(path).is_ok_and(|actual| actual == manifest)
+                })
+            })
+        })
+        .ok_or_else(|| invalid("expected a Cargo package manifest, not a virtual workspace"))?;
+    let Some(value) = package["metadata"].get("link") else {
+        return Ok((root, Vec::new()));
+    };
+    let providers: BTreeMap<String, Provider> = serde_json::from_value(value.clone())?;
+    if providers.is_empty() || providers.len() > MAX_INSTALLS {
+        return Err(invalid("expected 1–32 Link providers"));
+    }
+    let mut configured = Vec::new();
+    for (name, provider) in providers {
+        if !distribution::module_name(&name) || provider.version == 0 {
+            return Err(invalid("provider name must be a lowercase Rust module identifier and version must be positive"));
+        }
+        import::ident(&name)?;
+        import::ident(&provider.api)?;
+        let target = provider
+            .targets
+            .get(host)
+            .ok_or_else(|| invalid(format!("no target {host} for {name}")))?;
+        if target.path.as_os_str().is_empty() || !distribution::valid_pin(&target.sha256) {
+            return Err(invalid(format!("invalid path or pin for {name}")));
+        }
+        let source = build::regular_file(&root.join(&target.path))?;
+        let pin = target.sha256.to_ascii_lowercase();
+        if link::digest(&source)? != pin {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                format!("configured pin mismatch for {name}"),
+            ));
+        }
+        configured.push(Configured {
+            name,
+            version: provider.version,
+            api: provider.api,
+            source,
+            pin,
+        });
+    }
+    Ok((root, configured))
+}
+
+pub fn install(manifest: &Path) -> io::Result<()> {
+    let host = current_host()?;
+    let (root, configured) = configuration(manifest, &host)?;
+    if configured.is_empty() {
+        return Err(invalid("no package.metadata.link providers configured"));
+    }
+    let managed = private_tree(&root, Path::new(".link"))?;
+    let lock_path = managed.join("link.lock");
+    let old = match fs::symlink_metadata(&lock_path) {
+        Ok(_) => {
+            let lock = Lock::read(&root, &host)?;
+            lock.verify(&root, true)?;
+            Some(lock)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+
+    let mut entries = Vec::new();
+    let mut files = Vec::new();
+    let mut modules = String::new();
+    for provider in configured {
+        let relative = distribution::relative_artifact(&host, &provider.name, &provider.pin);
+        let path = managed.join(&relative);
+        private_tree(
+            &managed,
+            Path::new(&relative).parent().expect("artifact parent"),
+        )?;
+        build::copy_pinned(&provider.source, &path, &provider.pin)?;
+        let runtime = Runtime::spawn(&path, &provider.pin, Duration::from_secs(5))?;
+        let contract = runtime.contract();
+        if contract.name != provider.name || contract.version != provider.version {
+            return Err(invalid(format!(
+                "provider {} advertised {} v{}, expected {} v{}",
+                path.display(),
+                contract.name,
+                contract.version,
+                provider.name,
+                provider.version
+            )));
+        }
+        let schema = serde_json::to_vec(contract)?;
+        let source = import::generate(contract.clone(), &provider.api)?.into_bytes();
+        if schema.len() > MAX_FRAME || source.len() > MAX_SOURCE {
+            return Err(invalid("generated installation assets exceed size limit"));
+        }
+        let name = provider.name;
+        modules.push_str(&format!("pub mod {name} {{ include!(\"{name}.rs\"); }}\n"));
+        entries.push(Installed {
+            version: provider.version,
+            api: provider.api,
+            path: relative,
+            sha256: provider.pin,
+            schema_sha256: hash(&schema),
+            source_sha256: hash(&source),
+            name: name.clone(),
+        });
+        files.push((format!("{name}.json"), schema));
+        files.push((format!("{name}.rs"), source));
+    }
+    let lock = Lock::new(Index {
+        format: LOCK_FORMAT,
+        protocol: PROTOCOL_VERSION,
+        target: host.clone(),
+        root_sha256: hash(modules.as_bytes()),
+        entries,
+    })?;
+    let dir = private_tree(&managed, &lock.bindings())?;
+    write_immutable(&dir.join("mod.rs"), modules.as_bytes())?;
+    for (name, body) in files {
+        write_immutable(&dir.join(name), &body)?;
+    }
+    lock.validate(&host)?;
+    lock.verify(&root, true)?;
+    let mut body = serde_json::to_vec_pretty(&lock)?;
+    body.push(b'\n');
+    if body.len() > MAX_LOCK {
+        return Err(invalid("Link lock exceeds size limit"));
+    }
+    if old
+        .as_ref()
+        .is_none_or(|old| old.generation != lock.generation)
+    {
+        let temp = write_temp(&lock_path, &body, false)?;
+        if old.is_some() {
+            temp.persist(&lock_path).map_err(|err| err.error)?;
+        } else {
+            temp.persist_noclobber(&lock_path)
+                .map_err(|err| err.error)?;
+        }
+    }
+    println!("installed={}", lock.index.entries.len());
+    println!("generation={}", lock.generation);
+    Ok(())
+}
+
+pub fn doctor(manifest: &Path) -> io::Result<()> {
+    let host = current_host()?;
+    let bun = build::tool("bun", "BUN").arg("--version").output();
+    let bun = bun
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|version| version.trim().to_owned())
+        .unwrap_or_else(|| "unavailable".into());
+    println!("host={host}\nprotocol={PROTOCOL_VERSION}\nbun={bun}");
+    let (root, configured) = configuration(manifest, &host)?;
+    if configured.is_empty() {
+        match fs::symlink_metadata(root.join(".link/link.lock")) {
+            Ok(_) => {
+                return Err(invalid(
+                    "installed lock exists but metadata has no Link providers",
+                ))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        println!("installation=not configured");
+        return Ok(());
+    }
+    let lock = Lock::read(&root, &host)?;
+    if lock.index.entries.len() != configured.len() {
+        return Err(invalid("installed names differ from package metadata"));
+    }
+    for (entry, provider) in lock.index.entries.iter().zip(&configured) {
+        if entry.name != provider.name
+            || entry.version != provider.version
+            || entry.api != provider.api
+            || entry.sha256 != provider.pin
+        {
+            return Err(invalid(format!("stale installation for {}", provider.name)));
+        }
+    }
+    for (contract, entry) in lock
+        .verify(&root, true)?
+        .into_iter()
+        .zip(&lock.index.entries)
+    {
+        if hash(import::generate(contract, &entry.api)?.as_bytes()) != entry.source_sha256 {
+            return Err(invalid(format!(
+                "generated bindings are stale for {}",
+                entry.name
+            )));
+        }
+    }
+    println!("installation=verified\ngeneration={}", lock.generation);
+    Ok(())
+}
+
+fn current_host() -> io::Result<String> {
+    let host = build::host()?;
+    if host != distribution::TARGET {
+        return Err(invalid("builder target differs from rustc host"));
+    }
+    Ok(host)
+}
+
+fn private_tree(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(invalid("invalid managed path"));
+        };
+        path.push(name);
+        let create = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let create = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut create = create;
+            create.mode(0o700);
+            create
+        };
+        match create.create(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let info = fs::symlink_metadata(&path)?;
+        if !info.is_dir() || build::symlink(&info) {
+            return Err(invalid("managed directory must not be a symlink"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if info.permissions().mode() & 0o077 != 0 {
+                return Err(invalid(
+                    "managed directory must be accessible only to its owner",
+                ));
+            }
+        }
+    }
+    Ok(path)
+}
+
+fn write_temp(path: &Path, body: &[u8], immutable: bool) -> io::Result<tempfile::NamedTempFile> {
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().expect("managed file parent"))?;
+    temp.write_all(body)?;
+    temp.flush()?;
+    #[cfg(unix)]
+    if immutable {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o400))?;
+    }
+    #[cfg(not(unix))]
+    let _ = immutable;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+fn write_immutable(path: &Path, body: &[u8]) -> io::Result<()> {
+    match write_temp(path, body, true)?.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+            let existing = build::regular_file(path)?;
+            if fs::metadata(&existing)?.len() == body.len() as u64 && fs::read(existing)? == body {
+                Ok(())
+            } else {
+                Err(invalid(
+                    "immutable generation file does not match expected contents",
+                ))
+            }
+        }
+        Err(e) => Err(e.error),
+    }
+}

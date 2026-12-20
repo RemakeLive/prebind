@@ -1,0 +1,10 @@
+[package]
+name = "link-live"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+link = { path = "../link" }
+link-live-macros = { path = "../link-live-macros" }
+futures = "=0.3.32"

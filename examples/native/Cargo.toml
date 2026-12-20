@@ -1,0 +1,13 @@
+[package]
+name = "link-native-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+link = { path = "../../crates/link" }
+link-native = { path = "../../crates/link-native" }
+link-typed-example = { path = "../typed" }

@@ -1,0 +1,12 @@
+[package]
+name = "link-live-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+link = { path = "../../crates/link" }
+link-live = { path = "../../crates/link-live" }
+
+[dev-dependencies]
+futures = "=0.3.32"

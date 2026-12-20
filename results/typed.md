@@ -1,4 +1,8 @@
-# Link process measurements
+# Archive: Link process measurements (protocol 1)
+
+See [protocol 2](protocol.md) for the binary engine. These historical
+artifacts are not loadable with the new protocol. The commands below
+can read stored data or measure freshly built, matching executables.
 
 ## Persistent desktop development
 

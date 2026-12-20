@@ -1,0 +1,15 @@
+[package]
+name = "link-client-profile-lite"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "link-client-profile-lite"
+path = "../client/src/main.rs"
+
+[dependencies]
+link = { package = "link-lite", path = "../../../crates/link-lite" }
+stats_alloc = "=0.1.10"

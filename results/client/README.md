@@ -27,3 +27,24 @@ for i in 1 2 3; do
   "$CARGO_TARGET_DIR/release/link-client-profile" "$EXE" "$PIN" > "target/before-$i.csv"
 done
 ```
+
+## Reuse and AOT
+
+`standard-*` and `lite-*` used the same pinned server and original input,
+alternating the first client across three pairs after `d7a5b72`. Each mode
+has 903 steady calls per case. `into64k` uses a borrowed string and reserved
+output. It and both scalar controls recorded **zero client allocations
+and reallocations** with either SDK. Owned `text64k` retains two allocations
+(input clone and output), without reallocations. This is not zero-copy IPC.
+
+The standard and Lite release builds took 17.34 and 8.62 s respectively
+on one fresh target each. This one pair is diagnostic, not a general ratio.
+The initial Lite decoder reallocated twice for 16 results and six times for
+256. `reserved-*` is a follow-up using exact reservation after validating
+array length and allocation budget. None of its 1,806 batches reallocated.
+Each still allocates the input and output vectors.
+
+Use the commands above for standard, or substitute `generate target/math.json
+--lite`, `tooling/bench/client-lite/Cargo.toml`, a fresh target directory,
+and `link-client-profile-lite` for the optimized client. Use the benchmark
+from `e511733` for the original baseline (no `*_into`).

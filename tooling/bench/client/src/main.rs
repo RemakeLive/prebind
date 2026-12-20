@@ -59,6 +59,13 @@ fn main() -> io::Result<()> {
     let text = "x".repeat(65536);
     assert_eq!(api.echo_string(text.clone())?, text);
     sample("text64k", || api.echo_string(black_box(&text).clone()))?;
+    let mut dest = String::with_capacity(text.len());
+    api.echo_string_into(&text, &mut dest)?;
+    assert_eq!(dest, text);
+    sample("into64k", || {
+        api.echo_string_into(black_box(&text), &mut dest)
+    })?;
+    assert_eq!(dest, text);
     for size in [16, 256] {
         let args: Vec<_> = (0..size).map(|n| (n, 1)).collect();
         assert!(api.add_many(args.clone())?.into_iter().eq(1..=size));

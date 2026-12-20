@@ -188,7 +188,12 @@ impl<'a> Reader<'a> {
 
     fn sequence<T: Wire>(&mut self, count: usize) -> Result<Vec<T>> {
         self.spend(count.saturating_mul(size_of::<T>()))?;
-        (0..count).map(|_| T::decode(self)).collect()
+        let mut values = Vec::new();
+        values.try_reserve_exact(count).map_err(|_| bad())?;
+        for _ in 0..count {
+            values.push(T::decode(self)?);
+        }
+        Ok(values)
     }
 }
 

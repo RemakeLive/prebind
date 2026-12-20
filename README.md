@@ -67,7 +67,9 @@ separate, import-free probe, not a general provider loader.
   generated clients, [typed pull-based IPC streams](docs/streams.md), and
   [named modular reload](docs/modules.md) over pinned providers. Run
   `cargo link dev modules examples/live/modules.toml --once` for a Rust-only
-  run, or `cargo link dev live` for the earlier counter demo.
+  run. Without `--once` it watches edits and builds in the background;
+  `--persistent` opts into a private, verified cache across sessions.
+  `cargo link dev live` still runs the earlier counter demo.
 - **Persistent resources:** build with
   `cargo link build --manifest-path examples/resources/provider/Cargo.toml`,
   then run the lightweight [demo](docs/resources.md) with its path and pin.

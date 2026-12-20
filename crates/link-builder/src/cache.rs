@@ -247,7 +247,7 @@ pub(crate) fn private_temp(parent: &Path, prefix: &str) -> io::Result<tempfile::
     builder.tempdir_in(parent)
 }
 
-fn cache_root() -> io::Result<PathBuf> {
+pub(crate) fn cache_root() -> io::Result<PathBuf> {
     if let Some(root) = env::var_os("LINK_CACHE_DIR") {
         return Ok(root.into());
     }
@@ -262,7 +262,7 @@ fn cache_root() -> io::Result<PathBuf> {
         .ok_or_else(|| invalid("no per-user cache directory configured"))
 }
 
-fn absolute_tree(path: &Path, create: bool) -> io::Result<PathBuf> {
+pub(crate) fn absolute_tree(path: &Path, create: bool) -> io::Result<PathBuf> {
     if !path.is_absolute() || path.parent().is_none() {
         return Err(invalid("cache directory must be an absolute non-root path"));
     }
@@ -289,7 +289,7 @@ fn absolute_tree(path: &Path, create: bool) -> io::Result<PathBuf> {
     current.canonicalize()
 }
 
-fn check_private(path: &Path) -> io::Result<()> {
+pub(crate) fn check_private(path: &Path) -> io::Result<()> {
     absolute_tree(path, false)?;
     #[cfg(unix)]
     {

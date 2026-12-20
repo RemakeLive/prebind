@@ -3,55 +3,63 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use link::distribution::{hash, TARGET};
 use link_live::modules::{Modules, MAX_MODULES};
+use notify::{Event, RecursiveMode, Watcher};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use toml_edit::{DocumentMut, Item, Table};
 
-use crate::{build, invalid, usage};
+use crate::{build, cache, invalid, usage};
+
+#[path = "modules_cache.rs"]
+mod persistent;
+use persistent::Persistent;
 
 const MAX_SPEC: usize = 64 * 1024;
 const MAX_FILE: usize = 4 * 1024 * 1024;
 const MAX_FILES: usize = 256;
-const MAX_EXE: u64 = 128 * 1024 * 1024;
 const CACHE_SIZE: usize = 3;
-const EVERY: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(500);
+const RECONCILE: Duration = Duration::from_secs(30);
+const DEBOUNCE: Duration = Duration::from_millis(80);
+const TICK: Duration = Duration::from_millis(20);
 const WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
-    let (path, once) = match args {
-        [path] => (path, false),
-        [path, once] if once == "--once" => (path, true),
-        _ => return Err(usage()),
+    let [path, flags @ ..] = args else {
+        return Err(usage());
     };
+    let mut once = false;
+    let mut persistent = false;
+    for flag in flags {
+        match flag.to_str() {
+            Some("--once") if !once => once = true,
+            Some("--persistent") if !persistent => persistent = true,
+            _ => return Err(usage()),
+        }
+    }
     let root = std::env::current_dir()?.canonicalize()?;
-    let spec = Spec::read(&root, Path::new(path))?;
-    let storage = tempfile::Builder::new()
-        .prefix("session-")
-        .tempdir_in(build::ensure_tree(&root, &["target", "link-modules"])?)?;
+    let spec = Arc::new(Spec::read(&root, Path::new(path))?);
+    let persistent = persistent.then(|| Persistent::open(&spec)).transpose()?;
+    let storage = Arc::new(cache::private_temp(
+        &build::ensure_tree(&root, &["target", "link-modules"])?,
+        "session-",
+    )?);
     let cargo_dir = build::ensure_tree(storage.path(), &["cargo"])?;
-    let mut watch = Watch {
+    let events = Events::new(&spec.files);
+    let worker = Worker::start(spec.clone(), cargo_dir, storage, persistent)?;
+    let watch = Watch {
         spec,
-        cargo_dir,
         modules: Modules::new(()),
         active: BTreeMap::new(),
         failed: BTreeMap::new(),
-        cache: Cache::default(),
-        storage,
     };
-    let ready = watch.scan()?;
-    if once {
-        return if ready {
-            Ok(())
-        } else {
-            Err(invalid("one or more modules did not activate"))
-        };
-    }
-    interactive(&mut watch)
+    drive(watch, events, worker, once)
 }
 
 struct Spec {
@@ -166,7 +174,10 @@ impl Spec {
         })
     }
 
-    fn fingerprints(&self) -> io::Result<BTreeMap<String, String>> {
+    fn tool_fingerprint(&self) -> io::Result<String> {
+        if workspace_manifest(&self.root, &self.manifest)? != self.workspace {
+            return Err(invalid("Cargo workspace changed; restart the watcher"));
+        }
         let manifest_dir = self.manifest.parent().expect("manifest directory");
         let rustc = tool_version("rustc", "RUSTC", "-vV", manifest_dir)?;
         let cargo = tool_version("cargo", "CARGO", "-V", manifest_dir)?;
@@ -175,27 +186,68 @@ impl Spec {
                 "module watcher requires the builder's native host target",
             ));
         }
-        let files = self
-            .files
-            .iter()
-            .map(|path| Ok((path, hash(&read(path, MAX_FILE)?))))
-            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        Ok(hash(&link::serde_json::to_vec(&(
+            "link-modules-watch-v1",
+            TARGET,
+            &self.workspace,
+            &self.manifest,
+            &self.root,
+            build_environment()?,
+            rustc,
+            cargo,
+        ))?))
+    }
+
+    fn fingerprints(&self, tools: &str, files: &BTreeMap<&PathBuf, String>) -> io::Result<Keys> {
         if files[&self.path] != self.spec_pin {
             return Err(invalid(
                 "module spec changed; restart the watcher to use it",
             ));
         }
         let common = hash(&link::serde_json::to_vec(&(
-            TARGET,
-            rustc,
-            cargo,
+            tools,
             &self.spec_pin,
             &files[&self.manifest],
             &files[&self.workspace],
             &files[&self.workspace.with_file_name("Cargo.lock")],
         ))?);
-        fingerprints(&self.order, &self.modules, &common, &files)
+        fingerprints(&self.order, &self.modules, &common, files)
     }
+}
+
+fn build_environment() -> io::Result<String> {
+    let vars: BTreeMap<_, _> = std::env::vars_os()
+        .filter(|(key, _)| {
+            let key = key.to_string_lossy();
+            matches!(
+                key.as_ref(),
+                "PATH"
+                    | "CARGO"
+                    | "RUSTC"
+                    | "RUSTFLAGS"
+                    | "CARGO_ENCODED_RUSTFLAGS"
+                    | "CARGO_HOME"
+                    | "CARGO_INCREMENTAL"
+                    | "RUSTUP_TOOLCHAIN"
+                    | "RUSTUP_HOME"
+            ) || key.starts_with("RUSTC_")
+                || key.starts_with("CARGO_BUILD_")
+                || key.starts_with("CARGO_PROFILE_")
+                || (key.starts_with("CARGO_TARGET_") && key != "CARGO_TARGET_DIR")
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    for (key, value) in vars {
+        for part in [key, value] {
+            let raw = part.as_encoded_bytes();
+            if bytes.len().saturating_add(raw.len() + 8) > MAX_SPEC {
+                return Err(invalid("module build environment exceeds limit"));
+            }
+            bytes.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(raw);
+        }
+    }
+    Ok(hash(&bytes))
 }
 
 fn workspace_manifest(root: &Path, manifest: &Path) -> io::Result<PathBuf> {
@@ -324,7 +376,7 @@ fn fingerprints(
     modules: &BTreeMap<String, Module>,
     common: &str,
     files: &BTreeMap<&PathBuf, String>,
-) -> io::Result<BTreeMap<String, String>> {
+) -> io::Result<Keys> {
     let mut result = BTreeMap::new();
     for name in order {
         let module = &modules[name];
@@ -344,6 +396,219 @@ fn fingerprints(
     Ok(result)
 }
 
+type Keys = BTreeMap<String, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl Stamp {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() || build::symlink(&metadata) || metadata.len() > MAX_FILE as u64 {
+            return Err(invalid(format!("invalid watched file: {}", path.display())));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            identity: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Dirty {
+    paths: BTreeSet<PathBuf>,
+    all: bool,
+    last: Option<Instant>,
+}
+
+impl Dirty {
+    fn changed(&mut self, path: &Path, now: Instant) {
+        self.paths.insert(path.to_path_buf());
+        self.last = Some(now);
+    }
+
+    fn rescan(&mut self, now: Instant) {
+        self.all = true;
+        self.last = Some(now);
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.paths.extend(other.paths);
+        self.all |= other.all;
+        self.last = self.last.max(other.last);
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.last
+            .is_some_and(|last| now.saturating_duration_since(last) >= DEBOUNCE)
+    }
+}
+
+#[derive(Default)]
+struct Notices {
+    dirty: Dirty,
+    fallback: bool,
+}
+
+impl Notices {
+    fn event(&mut self, event: notify::Result<Event>, files: &BTreeSet<PathBuf>, now: Instant) {
+        let Ok(event) = event else {
+            self.fallback = true;
+            self.dirty.rescan(now);
+            return;
+        };
+        if event.kind.is_access() {
+            return;
+        }
+        if event.need_rescan() || event.paths.is_empty() {
+            self.dirty.rescan(now);
+            return;
+        }
+        for path in &event.paths {
+            if files.contains(path) {
+                self.dirty.changed(path, now);
+            } else if (event.kind.is_remove()
+                || matches!(
+                    event.kind,
+                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                ))
+                && files.iter().any(|file| file.starts_with(path))
+            {
+                self.fallback = true;
+                self.dirty.rescan(now);
+            }
+        }
+    }
+}
+
+struct Events {
+    notices: Arc<Mutex<Notices>>,
+    watcher: Option<notify::RecommendedWatcher>,
+    stamps: BTreeMap<PathBuf, Option<Stamp>>,
+    next_poll: Instant,
+}
+
+impl Events {
+    fn new(files: &BTreeSet<PathBuf>) -> Self {
+        let notices = Arc::new(Mutex::new(Notices::default()));
+        let writer = notices.clone();
+        let paths = files.clone();
+        let parents: BTreeSet<_> = files.iter().filter_map(|file| file.parent()).collect();
+        let watcher = (|| {
+            let mut watcher = notify::recommended_watcher(move |event| {
+                writer.lock().expect("module notification lock").event(
+                    event,
+                    &paths,
+                    Instant::now(),
+                );
+            })?;
+            for parent in parents {
+                watcher.watch(parent, RecursiveMode::NonRecursive)?;
+            }
+            Ok::<_, notify::Error>(watcher)
+        })();
+        let watcher = match watcher {
+            Ok(watcher) => Some(watcher),
+            Err(error) => {
+                eprintln!("module notifications unavailable; using metadata polling: {error}");
+                None
+            }
+        };
+        let stamps = files
+            .iter()
+            .map(|path| (path.clone(), Stamp::read(path).ok()))
+            .collect();
+        Self {
+            notices,
+            watcher,
+            stamps,
+            next_poll: Instant::now() + POLL,
+        }
+    }
+
+    fn drain(&mut self, now: Instant) -> Dirty {
+        let notices = std::mem::take(&mut *self.notices.lock().expect("module notification lock"));
+        if notices.fallback && self.watcher.take().is_some() {
+            eprintln!("module notifications interrupted; using metadata polling");
+        }
+        let mut dirty = notices.dirty;
+        if self.watcher.is_none() && now >= self.next_poll {
+            for (path, previous) in &mut self.stamps {
+                let current = Stamp::read(path).ok();
+                if *previous != current {
+                    *previous = current;
+                    dirty.changed(path, now);
+                }
+            }
+            self.next_poll = now + POLL;
+        }
+        dirty
+    }
+}
+
+#[derive(Default)]
+struct Tracker {
+    tools: Option<String>,
+    files: BTreeMap<PathBuf, (Stamp, String)>,
+}
+
+impl Tracker {
+    fn scan(&mut self, spec: &Spec, dirty: &Dirty, reconcile: bool) -> io::Result<Keys> {
+        if self.tools.is_none() || reconcile {
+            self.tools = Some(spec.tool_fingerprint()?);
+        }
+        let mut files = BTreeMap::new();
+        for path in &spec.files {
+            let stamp = Stamp::read(path)?;
+            let saved = self.files.get(path);
+            let pin = if let Some((old, pin)) =
+                saved.filter(|_| !dirty.all && !dirty.paths.contains(path))
+            {
+                if *old == stamp {
+                    Some(pin.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let pin = match pin {
+                Some(pin) => pin,
+                None => {
+                    let limit = if *path == spec.path {
+                        MAX_SPEC
+                    } else {
+                        MAX_FILE
+                    };
+                    let data = read(path, limit)?;
+                    if Stamp::read(path)? != stamp {
+                        return Err(invalid("declared file changed while reading"));
+                    }
+                    let pin = hash(&data);
+                    self.files.insert(path.clone(), (stamp, pin.clone()));
+                    pin
+                }
+            };
+            files.insert(path, pin);
+        }
+        spec.fingerprints(self.tools.as_deref().expect("queried toolchain"), &files)
+    }
+}
+
 #[derive(Clone)]
 struct Candidate {
     path: PathBuf,
@@ -353,12 +618,13 @@ struct Candidate {
 
 impl Candidate {
     fn stage(root: &Path, source: &Path) -> io::Result<Self> {
-        if fs::metadata(source)?.len() > MAX_EXE {
-            return Err(invalid("module executable exceeds 128 MiB"));
-        }
-        let pin = link::digest(source)?;
-        let storage = tempfile::tempdir_in(root)?;
-        let path = build::ensure_tree(storage.path(), &[&pin])?
+        let pin = candidate_pin(source)?;
+        Self::copy(root, source, pin)
+    }
+
+    fn copy(root: &Path, source: &Path, pin: String) -> io::Result<Self> {
+        let storage = cache::private_temp(root, "stage-")?;
+        let path = crate::install::private_tree(storage.path(), Path::new(&pin))?
             .join(source.file_name().expect("executable filename"));
         build::copy_pinned(source, &path, &pin)?;
         Ok(Self {
@@ -369,12 +635,23 @@ impl Candidate {
     }
 
     fn verify(&self) -> io::Result<()> {
-        let path = build::regular_file(&self.path)?;
-        if fs::metadata(&path)?.len() > MAX_EXE || link::digest(&path)? != self.pin {
+        if candidate_pin(&self.path)? != self.pin {
             return Err(invalid("staged module pin mismatch"));
         }
         Ok(())
     }
+}
+
+fn candidate_pin(path: &Path) -> io::Result<String> {
+    let file = File::open(build::regular_file(path)?)?;
+    if file.metadata()?.len() > cache::MAX_EXE {
+        return Err(invalid("module executable exceeds 128 MiB"));
+    }
+    let mut digest = Sha256::new();
+    if io::copy(&mut file.take(cache::MAX_EXE + 1), &mut digest)? > cache::MAX_EXE {
+        return Err(invalid("module executable exceeds 128 MiB"));
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 #[derive(Default)]
@@ -397,49 +674,34 @@ impl Cache {
 
     fn insert(&mut self, name: &str, fingerprint: &str, candidate: Candidate) {
         let entries = self.0.entry(name.into()).or_default();
+        entries.retain(|(key, _)| key != fingerprint);
         entries.push_front((fingerprint.into(), candidate));
         entries.truncate(CACHE_SIZE);
     }
 }
 
 struct Watch {
-    spec: Spec,
-    cargo_dir: PathBuf,
+    spec: Arc<Spec>,
     modules: Modules<()>,
     active: BTreeMap<String, (String, Candidate)>,
     failed: BTreeMap<String, String>,
-    cache: Cache,
-    storage: TempDir,
 }
 
 impl Watch {
-    fn scan(&mut self) -> io::Result<bool> {
-        let desired = self.spec.fingerprints()?;
-        for name in self.spec.order.clone() {
-            let wanted = &desired[&name];
-            if self
-                .failed
-                .get(&name)
-                .is_some_and(|failed| failed != wanted)
-            {
-                self.failed.remove(&name);
-            }
-            if self.current(&name, wanted) || self.failed.get(&name) == Some(wanted) {
-                continue;
-            }
-            if !self.spec.modules[&name]
-                .depends
-                .iter()
-                .all(|dep| self.current(dep, &desired[dep]))
-            {
-                continue;
-            }
-            if let Err(err) = self.activate(&name, &desired) {
-                eprintln!("module={name} kept previous activation: {err}");
-                self.failed.insert(name, wanted.clone());
-            }
-        }
-        Ok(desired.iter().all(|(name, key)| self.current(name, key)))
+    fn next(&self, desired: &Keys) -> Option<String> {
+        self.spec
+            .order
+            .iter()
+            .find(|name| {
+                let wanted = &desired[*name];
+                !self.current(name, wanted)
+                    && self.failed.get(*name) != Some(wanted)
+                    && self.spec.modules[*name]
+                        .depends
+                        .iter()
+                        .all(|dep| self.current(dep, &desired[dep]))
+            })
+            .cloned()
     }
 
     fn current(&self, name: &str, fingerprint: &str) -> bool {
@@ -448,32 +710,8 @@ impl Watch {
             .is_some_and(|(key, _)| key == fingerprint)
     }
 
-    fn activate(&mut self, name: &str, desired: &BTreeMap<String, String>) -> io::Result<()> {
-        let wanted = &desired[name];
-        let cached = self.cache.get(name, wanted)?;
-        let hit = cached.is_some();
-        let candidate = match cached {
-            Some(candidate) => candidate,
-            None => {
-                if workspace_manifest(&self.spec.root, &self.spec.manifest)? != self.spec.workspace
-                {
-                    return Err(invalid("Cargo workspace changed; restart the watcher"));
-                }
-                let module = &self.spec.modules[name];
-                let source = build::compile(
-                    &self.spec.manifest,
-                    &self.cargo_dir,
-                    TARGET,
-                    &module.bin,
-                    build::Profile::Watch(&module.sources),
-                )?;
-                Candidate::stage(self.storage.path(), &source)?
-            }
-        };
-        unchanged(&self.spec.fingerprints()?, desired)?;
-        if !hit {
-            self.cache.insert(name, wanted, candidate.clone());
-        }
+    fn activate(&mut self, name: &str, wanted: &str, prepared: &Prepared) -> io::Result<()> {
+        let candidate = &prepared.candidate;
         let state = if self.active.contains_key(name) {
             self.modules.reload(name, &candidate.path, &candidate.pin)?;
             "reloaded"
@@ -482,9 +720,10 @@ impl Watch {
                 .start(name, &candidate.path, &candidate.pin, WAIT)?;
             "started"
         };
-        self.active.insert(name.into(), (wanted.clone(), candidate));
+        self.active
+            .insert(name.into(), (wanted.into(), candidate.clone()));
         self.failed.remove(name);
-        let cache = if hit { "hit" } else { "build" };
+        let cache = prepared.origin.label();
         let session = self.modules.session(name)?;
         println!(
             "module={name} state={state} generation={} session={:016x}:{} cache={cache}",
@@ -494,10 +733,7 @@ impl Watch {
     }
 }
 
-fn unchanged(
-    actual: &BTreeMap<String, String>,
-    expected: &BTreeMap<String, String>,
-) -> io::Result<()> {
+fn unchanged(actual: &Keys, expected: &Keys) -> io::Result<()> {
     if actual != expected {
         return Err(invalid(
             "declared sources or toolchain changed during build; candidate rejected",
@@ -506,7 +742,158 @@ fn unchanged(
     Ok(())
 }
 
-fn interactive(watch: &mut Watch) -> io::Result<()> {
+#[derive(Clone, Copy)]
+enum Origin {
+    Build,
+    Session,
+    Persistent,
+}
+
+impl Origin {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Session => "hit",
+            Self::Persistent => "persistent",
+        }
+    }
+}
+
+struct Prepared {
+    candidate: Candidate,
+    origin: Origin,
+}
+
+enum Job {
+    Scan(Dirty, bool),
+    Prepare(String, Keys),
+    Remember(String, String, Prepared),
+}
+
+enum Completed {
+    Scan(io::Result<Keys>),
+    Ready {
+        name: String,
+        expected: Keys,
+        actual: io::Result<Keys>,
+        prepared: io::Result<Prepared>,
+    },
+    Saved(io::Result<()>),
+}
+
+struct Worker {
+    send: mpsc::SyncSender<Job>,
+    replies: mpsc::Receiver<Completed>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl Worker {
+    fn start(
+        spec: Arc<Spec>,
+        cargo_dir: PathBuf,
+        storage: Arc<TempDir>,
+        persistent: Option<Persistent>,
+    ) -> io::Result<Self> {
+        let (send, jobs) = mpsc::sync_channel(1);
+        let (results, replies) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("link-modules-build".into())
+            .spawn(move || {
+                let mut tracker = Tracker::default();
+                let mut cache = Cache::default();
+                for job in jobs {
+                    let result = match job {
+                        Job::Scan(dirty, reconcile) => {
+                            Completed::Scan(tracker.scan(&spec, &dirty, reconcile))
+                        }
+                        Job::Prepare(name, expected) => {
+                            let module = &spec.modules[&name];
+                            let key = &expected[&name];
+                            let prepared = (|| {
+                                if let Some(candidate) = cache.get(&name, key)? {
+                                    return Ok(Prepared {
+                                        candidate,
+                                        origin: Origin::Session,
+                                    });
+                                }
+                                if let Some(persistent) = &persistent {
+                                    if let Some(candidate) =
+                                        persistent.get(storage.path(), key, &module.bin)?
+                                    {
+                                        return Ok(Prepared {
+                                            candidate,
+                                            origin: Origin::Persistent,
+                                        });
+                                    }
+                                }
+                                if workspace_manifest(&spec.root, &spec.manifest)? != spec.workspace
+                                {
+                                    return Err(invalid(
+                                        "Cargo workspace changed; restart the watcher",
+                                    ));
+                                }
+                                let source = build::compile(
+                                    &spec.manifest,
+                                    &cargo_dir,
+                                    TARGET,
+                                    &module.bin,
+                                    build::Profile::Watch(&module.sources),
+                                )?;
+                                let candidate = Candidate::stage(storage.path(), &source)?;
+                                Ok(Prepared {
+                                    candidate,
+                                    origin: Origin::Build,
+                                })
+                            })();
+                            let full = Dirty {
+                                all: true,
+                                ..Dirty::default()
+                            };
+                            let actual = tracker.scan(&spec, &full, true);
+                            Completed::Ready {
+                                name,
+                                expected,
+                                actual,
+                                prepared,
+                            }
+                        }
+                        Job::Remember(name, key, prepared) => {
+                            let result = match (&persistent, prepared.origin) {
+                                (Some(persistent), Origin::Build) => persistent.put(
+                                    &key,
+                                    &spec.modules[&name].bin,
+                                    &prepared.candidate,
+                                ),
+                                _ => Ok(()),
+                            };
+                            cache.insert(&name, &key, prepared.candidate);
+                            Completed::Saved(result)
+                        }
+                    };
+                    if results.send(result).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            send,
+            replies,
+            thread,
+        })
+    }
+
+    fn stop(self) -> io::Result<()> {
+        drop(self.send);
+        drop(self.replies);
+        self.thread
+            .join()
+            .map_err(|_| invalid("module build worker panicked"))
+    }
+}
+
+type Commands = mpsc::Receiver<io::Result<String>>;
+
+fn console() -> io::Result<(thread::JoinHandle<()>, Commands)> {
     let (sender, commands) = mpsc::sync_channel(16);
     let input = thread::Builder::new()
         .name("link-modules-stdin".into())
@@ -531,21 +918,58 @@ fn interactive(watch: &mut Watch) -> io::Result<()> {
                 }
             }
         })?;
-    let mut next = Instant::now() + EVERY;
-    let mut last_error = None;
-    let result = loop {
-        if Instant::now() >= next {
-            let error = watch.scan().err().map(|err| err.to_string());
-            if let Some(error) = error.as_ref().filter(|_| error != last_error) {
-                eprintln!("module scan skipped: {error}");
-            }
-            last_error = error;
-            next = Instant::now() + EVERY;
+    Ok((input, commands))
+}
+
+fn drive(mut watch: Watch, mut events: Events, worker: Worker, once: bool) -> io::Result<()> {
+    let console = match (!once).then(console).transpose() {
+        Ok(console) => console,
+        Err(error) => {
+            worker.stop()?;
+            return Err(error);
         }
-        match commands.recv_timeout(next.saturating_duration_since(Instant::now())) {
+    };
+    let mut scheduler = Scheduler::default();
+    let result = loop {
+        scheduler.dirty.merge(events.drain(Instant::now()));
+        match worker.replies.try_recv() {
+            Ok(result) => {
+                scheduler.dirty.merge(events.drain(Instant::now()));
+                scheduler.complete(&mut watch, result);
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) if once => {
+                break Err(invalid("module build worker stopped"))
+            }
+            Err(mpsc::TryRecvError::Disconnected) => scheduler.disconnected = true,
+        }
+        let now = Instant::now();
+        if let Some(job) = scheduler.job(&watch, now) {
+            if worker.send.send(job).is_err() {
+                scheduler.disconnected = true;
+                if once {
+                    break Err(invalid("module build worker stopped"));
+                }
+            }
+        } else if once && scheduler.idle() {
+            break if scheduler
+                .desired
+                .as_ref()
+                .is_some_and(|keys| keys.iter().all(|(name, key)| watch.current(name, key)))
+            {
+                Ok(())
+            } else {
+                Err(invalid("one or more modules did not activate"))
+            };
+        }
+        let Some((_, commands)) = &console else {
+            thread::sleep(TICK);
+            continue;
+        };
+        match commands.recv_timeout(TICK) {
             Ok(Ok(line)) if line.trim() == "quit" => break Ok(()),
             Ok(Ok(line)) => {
-                if let Err(err) = command(watch, line.trim()) {
+                if let Err(err) = command(&mut watch, &mut scheduler, line.trim()) {
                     eprintln!("module command failed: {err}");
                 }
             }
@@ -554,13 +978,135 @@ fn interactive(watch: &mut Watch) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
-    input
-        .join()
-        .map_err(|_| invalid("module stdin reader panicked"))?;
+    drop(watch);
+    drop(events);
+    let stopped = worker.stop();
+    if let Some((input, commands)) = console {
+        drop(commands);
+        input
+            .join()
+            .map_err(|_| invalid("module stdin reader panicked"))?;
+    }
+    stopped?;
     result
 }
 
-fn command(watch: &mut Watch, line: &str) -> io::Result<()> {
+struct Scheduler {
+    desired: Option<Keys>,
+    dirty: Dirty,
+    next_reconcile: Instant,
+    busy: bool,
+    disconnected: bool,
+    save: Option<Job>,
+    last_error: Option<String>,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self {
+            desired: None,
+            dirty: Dirty::default(),
+            next_reconcile: Instant::now(),
+            busy: false,
+            disconnected: false,
+            save: None,
+            last_error: None,
+        }
+    }
+}
+
+impl Scheduler {
+    fn idle(&self) -> bool {
+        !self.busy && self.dirty.last.is_none() && self.save.is_none()
+    }
+
+    fn job(&mut self, watch: &Watch, now: Instant) -> Option<Job> {
+        if self.busy || self.disconnected {
+            return None;
+        }
+        let job = if let Some(save) = self.save.take() {
+            save
+        } else if self.dirty.last.is_some() && !self.dirty.ready(now) {
+            return None;
+        } else if now >= self.next_reconcile || self.dirty.ready(now) {
+            let dirty = std::mem::take(&mut self.dirty);
+            let reconcile = now >= self.next_reconcile || dirty.all;
+            if reconcile {
+                self.next_reconcile = now + RECONCILE;
+            }
+            Job::Scan(dirty, reconcile)
+        } else if let Some(desired) = &self.desired {
+            Job::Prepare(watch.next(desired)?, desired.clone())
+        } else {
+            return None;
+        };
+        self.busy = true;
+        Some(job)
+    }
+
+    fn record(&mut self, watch: &mut Watch, actual: io::Result<Keys>) {
+        match actual {
+            Ok(keys) => {
+                watch.failed.retain(|name, failed| keys[name] == *failed);
+                self.desired = Some(keys);
+                self.last_error = None;
+            }
+            Err(error) => {
+                let error = error.to_string();
+                if self.last_error.as_ref() != Some(&error) {
+                    eprintln!("module scan skipped: {error}");
+                }
+                self.last_error = Some(error);
+                self.desired = None;
+            }
+        }
+    }
+
+    fn complete(&mut self, watch: &mut Watch, result: Completed) {
+        self.busy = false;
+        match result {
+            Completed::Scan(actual) => self.record(watch, actual),
+            Completed::Saved(result) => {
+                if let Err(error) = result {
+                    eprintln!("module cache publication failed: {error}");
+                }
+            }
+            Completed::Ready {
+                name,
+                expected,
+                actual,
+                prepared,
+            } => {
+                self.next_reconcile = Instant::now() + RECONCILE;
+                self.record(watch, actual);
+                if self.dirty.last.is_some()
+                    || !self
+                        .desired
+                        .as_ref()
+                        .is_some_and(|actual| unchanged(actual, &expected).is_ok())
+                {
+                    eprintln!(
+                        "module={name} discarded candidate: declared sources or toolchain changed"
+                    );
+                    return;
+                }
+                let wanted = &expected[&name];
+                match prepared.and_then(|prepared| {
+                    watch.activate(&name, wanted, &prepared)?;
+                    Ok(prepared)
+                }) {
+                    Ok(prepared) => self.save = Some(Job::Remember(name, wanted.clone(), prepared)),
+                    Err(error) => {
+                        eprintln!("module={name} kept previous activation: {error}");
+                        watch.failed.insert(name, wanted.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn command(watch: &mut Watch, scheduler: &mut Scheduler, line: &str) -> io::Result<()> {
     let words = line.splitn(3, ' ').collect::<Vec<_>>();
     match words.as_slice() {
         [""] => {}
@@ -578,7 +1124,7 @@ fn command(watch: &mut Watch, line: &str) -> io::Result<()> {
         }
         ["retry"] => {
             watch.failed.clear();
-            watch.scan()?;
+            scheduler.dirty.rescan(Instant::now());
         }
         ["view", name] => println!("module={name} view={}", watch.modules.view(name)?),
         ["command", name, command] => watch.modules.command(name, (*command).into())?,
@@ -693,6 +1239,76 @@ mod tests {
             std::os::unix::fs::symlink(&file, dir.path().join("alias.rs"))?;
             assert!(local(dir.path(), "alias.rs").is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn notifications_filter_outputs_and_debounce_renames() {
+        use notify::event::{AccessKind, ModifyKind, RenameMode};
+        use notify::EventKind;
+        let source = PathBuf::from("/project/src/code.rs");
+        let output = PathBuf::from("/project/target/binary");
+        let files = BTreeSet::from([source.clone()]);
+        let now = Instant::now();
+        let mut changes = Notices::default();
+        changes.event(
+            Ok(Event::new(EventKind::Access(AccessKind::Read)).add_path(source.clone())),
+            &files,
+            now,
+        );
+        changes.event(
+            Ok(Event::new(EventKind::Modify(ModifyKind::Any)).add_path(output)),
+            &files,
+            now,
+        );
+        assert!(changes.dirty.last.is_none());
+        for i in 0..10 {
+            changes.event(
+                Ok(
+                    Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                        .add_path(PathBuf::from("/project/src/temporary"))
+                        .add_path(source.clone()),
+                ),
+                &files,
+                now + Duration::from_millis(i),
+            );
+        }
+        assert_eq!(changes.dirty.paths, files);
+        assert!(!changes.dirty.ready(now + DEBOUNCE));
+        assert!(changes
+            .dirty
+            .ready(now + DEBOUNCE + Duration::from_millis(9)));
+        changes.event(
+            Ok(
+                Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From)))
+                    .add_path(source.parent().unwrap().into()),
+            ),
+            &files,
+            now,
+        );
+        assert!(changes.fallback && changes.dirty.all);
+    }
+
+    #[test]
+    fn fallback_poll_observes_deletion_and_recreation() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("input.rs");
+        fs::write(&path, b"a")?;
+        let now = Instant::now();
+        let mut events = Events {
+            notices: Arc::default(),
+            watcher: None,
+            stamps: BTreeMap::from([(path.clone(), Some(Stamp::read(&path)?))]),
+            next_poll: now,
+        };
+        assert!(events.drain(now).paths.is_empty());
+        fs::remove_file(&path)?;
+        assert_eq!(
+            events.drain(now + POLL).paths,
+            BTreeSet::from([path.clone()])
+        );
+        fs::write(&path, b"b")?;
+        assert_eq!(events.drain(now + POLL * 2).paths, BTreeSet::from([path]));
         Ok(())
     }
 }

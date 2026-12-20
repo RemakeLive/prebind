@@ -1,5 +1,11 @@
 # Measurement index
 
+[Rust optimization results](../results/optimization/README.md) cover
+Standard versus Lite builds, allocation counts, batch latency, image
+pipelines, Studio and module replacement. `cargo link bench --help` lists
+the Rust capture and regression commands. These **run** local workloads,
+unlike the older no-argument report command.
+
 [Link Studio](../results/studio.md) compares matched consumer builds,
 compiler logs, edits and release-mode previews for the Rust workbench.
 

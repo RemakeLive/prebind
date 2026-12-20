@@ -77,6 +77,12 @@ separate, import-free probe, not a general provider loader.
 - **WebView:** `bun run webview:prepare`, then `bun run webview` or
   `cargo link dev webview`. HTML and renderer edits reuse the provider.
 
+Use the [offline provider cache](docs/distribution.md#reuse-a-pinned-provider-offline)
+to reuse explicitly pinned artifacts across projects. The optional
+[composed Workbench](docs/recipes.md) runs image and compression operations
+in one child. See `cargo link bench --help` for the Rust measurement commands
+and [local results](results/optimization/README.md) for the trade-offs.
+
 Run `cargo link doctor [--manifest-path PATH]` to check local prerequisites and
 installed assets without launching providers. `cargo link bench probe`,
 `cargo link bench resources`, and `cargo link bench common` invoke the fixed

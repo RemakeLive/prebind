@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod bench;
 mod build;
 mod cache;
 mod edit;
@@ -29,6 +30,7 @@ fn main() -> io::Result<()> {
         [cmd, args @ ..] if cmd == "doctor" => install::doctor(install::manifest(args)?),
         [cmd, mode, args @ ..] if cmd == "dev" && mode == "modules" => modules_dev::run(args),
         [cmd, args @ ..] if cmd == "dev" => bun_script(args, false),
+        [cmd, args @ ..] if cmd == "bench" && bench::handles(args) => bench::run(args),
         [cmd, args @ ..] if cmd == "bench" => bun_script(args, true),
         [cmd, args @ ..]
             if matches!(

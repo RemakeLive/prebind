@@ -73,5 +73,17 @@ fn main() -> io::Result<()> {
             api.add_many(black_box(&args).clone())
         })?;
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        if let Some(kib) = status.lines().find_map(|line| {
+            line.strip_prefix("VmHWM:")?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        }) {
+            println!("client_peak_bytes,,,,{}", kib * 1024);
+        }
+    }
     Ok(())
 }

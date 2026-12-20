@@ -180,6 +180,7 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
         types,
         methods,
         resources: Vec::new(),
+        image_pipeline: false,
     };
     artifact.contract()?;
     Ok(artifact)

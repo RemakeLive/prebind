@@ -30,7 +30,7 @@ pub(super) fn validate(
     names: &mut BTreeSet<String>,
     defs: &BTreeMap<&str, &Definition>,
 ) -> io::Result<()> {
-    if !artifact.resources.is_empty()
+    if (!artifact.resources.is_empty() || artifact.image_pipeline)
         && (!names.insert("__Client".into()) || !names.insert("__Provider".into()))
     {
         return Err(invalid(
@@ -97,7 +97,7 @@ pub(super) fn validate(
 }
 
 pub(super) fn generate(artifact: &Artifact, out: &mut String, lite: bool) {
-    if artifact.resources.is_empty() && !lite {
+    if artifact.resources.is_empty() && !artifact.image_pipeline && !lite {
         return;
     }
     let api = &artifact.api;

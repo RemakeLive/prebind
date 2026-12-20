@@ -118,5 +118,31 @@ fn check_studio(mut api: studio::StudioClient) -> link::Result<()> {
     assert_eq!(output.0.capacity(), capacity);
     api.image_close(id.clone())?;
     assert!(api.image_encode(id).is_err());
+    #[cfg(feature = "composed")]
+    {
+        let output = studio::ImagePipeline::load(png.to_vec().into())
+            .resize(16, 12)
+            .blur(0.75)
+            .execute(&mut api)?;
+        assert_eq!(&output.png[16..24], &[0, 0, 0, 16, 0, 0, 0, 12]);
+        assert_eq!(
+            api.gunzip(output.gzip, output.png.len().try_into().unwrap())?,
+            output.png
+        );
+        let hash = api.sha256_ref(b"abc")?;
+        assert_eq!(
+            api.hex_encode_ref(&hash)?,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(studio::ImagePipeline::load(png.to_vec().into())
+            .resize(0, 12)
+            .execute(&mut api)
+            .is_err());
+        assert_eq!(
+            api.base64_encode_ref(png)?,
+            api.base64_encode(png.to_vec().into())?
+        );
+        println!("Lite IPC: composed image pipeline passed");
+    }
     Ok(())
 }

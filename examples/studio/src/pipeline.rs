@@ -5,11 +5,15 @@ use std::path::Path;
 use link::serde::{Deserialize, Serialize};
 use link::{Bytes, Result};
 
+#[cfg(feature = "composed")]
+use crate::backend::bindings::{ImagePipeline, PreviewOutput};
 use crate::backend::{
     self,
-    bindings::{Cell, DatabaseId, Image},
-    Catalog, Studio,
+    bindings::{Cell, DatabaseId},
+    Studio,
 };
+#[cfg(not(feature = "composed"))]
+use crate::backend::{bindings::Image, Catalog};
 use crate::fixture;
 
 const MAX_PNG: usize = 512 * 1024;
@@ -118,17 +122,21 @@ pub struct Preview {
 
 pub struct Workspace {
     studio: Studio,
+    #[cfg(not(feature = "composed"))]
     catalog: Catalog,
     db: DatabaseId,
 }
 
 impl Workspace {
     pub fn open(path: String) -> Result<Self> {
-        let (mut studio, catalog) = backend::connect()?;
+        let mut studio = backend::connect_studio()?;
+        #[cfg(not(feature = "composed"))]
+        let catalog = backend::connect_catalog()?;
         let db = studio.db_open(path)?;
         studio.db_execute(db.clone(), "CREATE TABLE IF NOT EXISTS studio_history (id INTEGER PRIMARY KEY, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])?;
         Ok(Self {
             studio,
+            #[cfg(not(feature = "composed"))]
             catalog,
             db,
         })
@@ -145,7 +153,10 @@ impl Workspace {
             return Err(data("unexpected loopback metadata"));
         }
         let request = link::serde_json::to_string(&link::json!({"paths": [&metadata.source]}))?;
+        #[cfg(not(feature = "composed"))]
         let names = self.catalog.json_basenames(request)?;
+        #[cfg(feature = "composed")]
+        let names = self.studio.json_basenames(request)?;
         #[derive(Deserialize)]
         #[serde(crate = "link::serde", deny_unknown_fields)]
         struct Names {
@@ -159,23 +170,7 @@ impl Workspace {
             return Err(data("invalid catalog filename"));
         }
         let (width, height) = fit(image.width, image.height, profile);
-        let mut handle = Image::load(&mut self.studio, image.data.clone())?;
-        handle.resize(width, height)?;
-        let png = handle.encode()?;
-        handle.close()?;
-        if dimensions(png.as_ref())? != (width, height) {
-            return Err(data("engine returned incorrect preview dimensions"));
-        }
-        let gzip = self.catalog.gzip(png.clone())?;
-        let decompressed = self.catalog.gunzip(
-            gzip.clone(),
-            png.len()
-                .try_into()
-                .map_err(|_| data("PNG exceeds catalog limit"))?,
-        )?;
-        if decompressed != png {
-            return Err(data("gzip round trip did not preserve the PNG"));
-        }
+        let (png, gzip) = self.preview(image.data.clone(), width, height)?;
         self.studio.db_execute(
             self.db.clone(),
             "INSERT INTO studio_history (name,width,height,png,gzip) VALUES (?1,?2,?3,?4,?5)"
@@ -232,6 +227,35 @@ impl Workspace {
             _ => Err(data("missing SQLite count")),
         }
     }
+
+    #[cfg(feature = "composed")]
+    fn preview(&mut self, input: Bytes, width: u32, height: u32) -> Result<(Bytes, Bytes)> {
+        let PreviewOutput { png, gzip } = ImagePipeline::load(input)
+            .resize(width, height)
+            .execute(&mut self.studio)?;
+        check_dimensions(&png, width, height)?;
+        Ok((png, gzip))
+    }
+
+    #[cfg(not(feature = "composed"))]
+    fn preview(&mut self, input: Bytes, width: u32, height: u32) -> Result<(Bytes, Bytes)> {
+        let mut handle = Image::load(&mut self.studio, input)?;
+        handle.resize(width, height)?;
+        let png = handle.encode()?;
+        handle.close()?;
+        check_dimensions(&png, width, height)?;
+        let gzip = self.catalog.gzip(png.clone())?;
+        let decompressed = self.catalog.gunzip(
+            gzip.clone(),
+            png.len()
+                .try_into()
+                .map_err(|_| data("PNG exceeds catalog limit"))?,
+        )?;
+        if decompressed != png {
+            return Err(data("gzip round trip did not preserve the PNG"));
+        }
+        Ok((png, gzip))
+    }
 }
 
 impl Drop for Workspace {
@@ -261,6 +285,13 @@ fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
             .ok_or_else(|| input("invalid PNG dimensions"))
     };
     Ok((word(16)?, word(20)?))
+}
+
+fn check_dimensions(png: &Bytes, width: u32, height: u32) -> Result<()> {
+    if dimensions(png)? != (width, height) {
+        return Err(data("engine returned incorrect preview dimensions"));
+    }
+    Ok(())
 }
 
 fn history_row(row: Vec<Cell>) -> Result<History> {

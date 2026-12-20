@@ -59,6 +59,67 @@ breaking. Each wrapper exclusively borrows the API, has consuming
 owns resources; closed, reused, foreign, and pre-restart IDs are rejected.
 Handles are not persisted or transferred between providers.
 
+## Compose a media or workbench provider
+
+[`recipes/media.toml`](../recipes/media.toml) combines PNG and compression.
+[`recipes/workbench.toml`](../recipes/workbench.toml) adds compression
+(`gzip`, `gunzip`), encodings (base64, hex, URL), SHA-256, and JSON basename
+processing to the five Studio adapters. These operations reuse `link-common`.
+Both recipes also select `image-pipeline@1`, which requires explicit
+`png@1` and `compression@1` entries. No adapters are added implicitly.
+
+The pipeline submits the PNG and an ordered list of typed resize and blur
+steps in one request. Both generated SDKs and installed Workbench contracts
+provide the same builder:
+
+```rust
+let output = studio::ImagePipeline::load(input)
+    .resize(192, 144)
+    .blur(0.75)
+    .execute(&mut client)?;
+// output.png and output.gzip
+```
+
+The provider checks all steps before loading the image: at most eight,
+dimensions at most 1,024 per axis and 262,144 total pixels, finite blur sigma
+from 0 to 8, and a conservative aggregate work budget. It releases the
+temporary image on success and error, enforces the 128 KiB compression input
+limit and combined reply frame limit, and verifies the gzip round trip inside
+the provider. The result contains bytes, not handles.
+
+Generate and build the Workbench example from the repository root:
+
+```sh
+mkdir -p target
+cargo link recipe recipes/workbench.toml contract > target/workbench.json
+cargo link recipe recipes/workbench.toml client > target/workbench.rs
+CARGO_TARGET_DIR="$PWD/target/workbench-provider" \
+  cargo build --locked --offline --release -j2 \
+  --manifest-path examples/recipes/provider/Cargo.toml --features composed
+```
+
+Select the executable at `target/workbench-provider/release/link-studio-provider`
+(`.exe` on Windows), authorize its pin independently, and keep the chosen
+binary in a private, immutable location. Then run:
+
+```sh
+cargo link test target/workbench.json EXE PIN
+LINK_STUDIO_BINDINGS="$PWD/target/workbench.rs" \
+LINK_STUDIO_PROVIDER=EXE LINK_STUDIO_PIN=PIN \
+  cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml \
+  --features composed -- --smoke
+cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml \
+  --features direct,composed -- --smoke
+```
+
+The composed IPC app needs no Catalog pin or executable. Composition shares
+one trust decision and one child failure boundary for all selected adapters;
+it does not combine independently pinned executables or fall back to legacy
+providers. The unchanged `studio.toml` remains the default provider build.
+Older code generators cannot read artifacts with the pipeline builder
+metadata, but existing `studio` v1 clients can still use their required
+subset against an explicitly pinned Workbench process.
+
 ## Limits and trust
 
 - SQLite binds typed `Null`, `Integer(i64)`, finite `Real(f64)`, UTF-8

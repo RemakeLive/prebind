@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use link::Result;
+#[cfg(feature = "composed")]
+use link_catalog as _;
 
 pub const WAIT: Duration = Duration::from_secs(10);
 
@@ -20,9 +22,9 @@ pub use link_studio_provider as bindings;
 pub type Studio = bindings::StudioDirect<bindings::Adapter>;
 #[cfg(not(feature = "direct"))]
 pub type Studio = bindings::StudioClient;
-#[cfg(feature = "direct")]
+#[cfg(all(feature = "direct", not(feature = "composed")))]
 pub type Catalog = link_catalog::CatalogDirect<link_common::Common>;
-#[cfg(not(feature = "direct"))]
+#[cfg(not(any(feature = "direct", feature = "composed")))]
 pub type Catalog = link_catalog::CatalogClient;
 
 pub struct Pinned {
@@ -64,14 +66,21 @@ impl Pinned {
 }
 
 #[cfg(feature = "direct")]
-pub fn connect() -> Result<(Studio, Catalog)> {
-    Ok((bindings::direct(), link_common::direct()))
+pub fn connect_studio() -> Result<Studio> {
+    Ok(bindings::direct())
 }
 
 #[cfg(not(feature = "direct"))]
-pub fn connect() -> Result<(Studio, Catalog)> {
-    Ok((
-        Studio::resolve(Pinned::env("STUDIO")?.spawn()?)?,
-        Catalog::resolve(Pinned::env("CATALOG")?.spawn()?)?,
-    ))
+pub fn connect_studio() -> Result<Studio> {
+    Studio::resolve(Pinned::env("STUDIO")?.spawn()?)
+}
+
+#[cfg(all(feature = "direct", not(feature = "composed")))]
+pub fn connect_catalog() -> Result<Catalog> {
+    Ok(link_common::direct())
+}
+
+#[cfg(not(any(feature = "direct", feature = "composed")))]
+pub fn connect_catalog() -> Result<Catalog> {
+    Catalog::resolve(Pinned::env("CATALOG")?.spawn()?)
 }

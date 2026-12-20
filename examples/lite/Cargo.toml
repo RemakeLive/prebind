@@ -7,6 +7,9 @@ default-run = "link-lite-example"
 
 [workspace]
 
+[features]
+composed = []
+
 [dependencies]
 link = { package = "link-lite", path = "../../crates/link-lite" }
 

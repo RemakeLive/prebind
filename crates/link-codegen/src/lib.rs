@@ -2,6 +2,7 @@
 
 mod compare;
 mod lite;
+mod pipeline;
 mod recipe;
 mod resource;
 mod rust;
@@ -37,6 +38,8 @@ pub struct Artifact {
     pub methods: Vec<Function>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<Resource>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_pipeline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +298,7 @@ impl Artifact {
             }
         }
         resource::validate(self, &mut names, &definitions)?;
+        pipeline::validate(self, &names, &definitions)?;
         Ok(definitions)
     }
 }

@@ -150,6 +150,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "fast-float2"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -210,6 +216,12 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+
+[[package]]
+name = "hex"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hound"
@@ -351,6 +363,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jzon-rs"
+version = "0.4.0"
+source = "git+https://github.com/nglmercer/jzon-rs?rev=af8269a0537406f690146b6c19ee08ad61ca60c2#af8269a0537406f690146b6c19ee08ad61ca60c2"
+dependencies = [
+ "fast-float2",
+ "itoa",
+ "jzon-rs-derive",
+ "ryu",
+ "serde",
+ "serde_json 1.0.151",
+]
+
+[[package]]
+name = "jzon-rs-derive"
+version = "0.4.0"
+source = "git+https://github.com/nglmercer/jzon-rs?rev=af8269a0537406f690146b6c19ee08ad61ca60c2#af8269a0537406f690146b6c19ee08ad61ca60c2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -375,8 +410,15 @@ dependencies = [
  "link-macros",
  "rmp-serde",
  "serde",
- "serde_json",
+ "serde_json 1.0.157",
  "sha2",
+]
+
+[[package]]
+name = "link-catalog"
+version = "0.1.0"
+dependencies = [
+ "link",
 ]
 
 [[package]]
@@ -388,6 +430,20 @@ dependencies = [
  "semver",
  "syn 2.0.119",
  "toml_edit",
+]
+
+[[package]]
+name = "link-common"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "flate2",
+ "hex",
+ "link",
+ "link-catalog",
+ "linux-link",
+ "percent-encoding",
+ "sha2",
 ]
 
 [[package]]
@@ -423,10 +479,19 @@ dependencies = [
 name = "link-studio-provider"
 version = "0.1.0"
 dependencies = [
+ "image",
  "link",
  "link-codegen",
+ "link-common",
  "link-resources",
  "link-resources-provider",
+]
+
+[[package]]
+name = "linux-link"
+version = "0.1.0"
+dependencies = [
+ "jzon-rs",
 ]
 
 [[package]]
@@ -667,6 +732,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -700,6 +771,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.151"
+source = "git+https://github.com/nglmercer/jzon-rs?rev=af8269a0537406f690146b6c19ee08ad61ca60c2#af8269a0537406f690146b6c19ee08ad61ca60c2"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]

@@ -628,6 +628,7 @@ version = "0.1.0"
 dependencies = [
  "link",
  "link-codegen",
+ "link-common",
  "link-resources",
  "link-resources-provider",
 ]

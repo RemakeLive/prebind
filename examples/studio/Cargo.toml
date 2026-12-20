@@ -9,6 +9,7 @@ resolver = "2"
 
 [features]
 direct = ["dep:link-common", "dep:link-studio-provider"]
+composed = ["link-studio-provider?/composed"]
 
 [dependencies]
 base64-simd = "=0.8.0"

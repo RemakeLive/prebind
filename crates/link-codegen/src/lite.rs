@@ -142,6 +142,7 @@ impl {client} {{
     }
     writeln!(out, "}}").unwrap();
     resource::generate(artifact, &mut out, true);
+    super::pipeline::generate(artifact, &mut out);
     rust::checked_source(out)
 }
 

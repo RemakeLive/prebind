@@ -51,6 +51,20 @@ to a temporary loopback fixture, validates its JSON, uses the catalog to parse
 the filename request, resizes a provider-side PNG handle, verifies gzip
 against the re-encoded PNG, and reads and writes typed SQLite rows.
 
+### Single Workbench provider
+
+The optional `composed` feature uses one explicitly selected Workbench
+provider for the resource, JSON, and compression stages. It runs the resize,
+PNG encode, and verified gzip round trip as a single typed preview call.
+The smoke report is unchanged.
+
+Follow the [Workbench build and pin instructions](../../docs/recipes.md#compose-a-media-or-workbench-provider).
+Set `LINK_STUDIO_BINDINGS` to the generated Workbench client and
+`LINK_STUDIO_PROVIDER`/`LINK_STUDIO_PIN` to the Workbench executable and pin.
+Run with `--features composed` for IPC or `--features direct,composed` for
+in-process engines. Neither needs the Catalog environment variables. The
+default features and `--features direct` still select the legacy path.
+
 ## Window and live reload
 
 Build the WebView and live providers the same way:

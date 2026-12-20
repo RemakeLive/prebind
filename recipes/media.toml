@@ -1,0 +1,2 @@
+format = 1
+adapters = ["png@1", "compression@1", "image-pipeline@1"]

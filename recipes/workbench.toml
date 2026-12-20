@@ -1,0 +1,5 @@
+format = 1
+adapters = [
+  "sqlite@1", "png@1", "regex@1", "wav@1", "http@1",
+  "compression@1", "encoding@1", "crypto@1", "json@1", "image-pipeline@1",
+]

@@ -7,14 +7,14 @@ use std::process::{Command, Output};
 fn app() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_link-studio"));
     if cfg!(feature = "direct") {
-        for key in [
-            "STUDIO_PROVIDER",
-            "STUDIO_PIN",
-            "CATALOG_PROVIDER",
-            "CATALOG_PIN",
-        ] {
-            command.env_remove(format!("LINK_{key}"));
-        }
+        command
+            .env_remove("LINK_STUDIO_PROVIDER")
+            .env_remove("LINK_STUDIO_PIN");
+    }
+    if cfg!(any(feature = "direct", feature = "composed")) {
+        command
+            .env_remove("LINK_CATALOG_PROVIDER")
+            .env_remove("LINK_CATALOG_PIN");
     }
     command
         .env_remove("LINK_WEBVIEW_PROVIDER")
@@ -35,8 +35,12 @@ fn report(output: Output) -> link::Value {
 
 #[test]
 #[cfg_attr(
-    not(feature = "direct"),
+    not(any(feature = "direct", feature = "composed")),
     ignore = "requires explicitly pinned Studio and catalog providers"
+)]
+#[cfg_attr(
+    all(not(feature = "direct"), feature = "composed"),
+    ignore = "requires an explicitly pinned Workbench provider"
 )]
 fn smoke_runs_headless_and_persists_history_without_overwriting_exports() -> io::Result<()> {
     let dir = tempfile::tempdir()?;

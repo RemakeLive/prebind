@@ -8,6 +8,7 @@ pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
     definitions(artifact, &mut out, false);
     interface(artifact, &mut out, false);
     super::resource::generate(artifact, &mut out, false);
+    super::pipeline::generate(artifact, &mut out);
     checked_source(out)
 }
 

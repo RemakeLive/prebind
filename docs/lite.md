@@ -40,6 +40,11 @@ and the generated sources. It exercises the Math domain-error and batch
 paths, named Users DTOs and semantic scalars, and the Studio recipe's typed
 SQLite rows, PNG resizing, and resource closing.
 
+To exercise the image pipeline with Lite, generate `LINK_LITE_STUDIO` with
+`cargo link recipe recipes/workbench.toml client --lite`, pass the pinned
+[composed provider](recipes.md#compose-a-media-or-workbench-provider) instead
+of the default Studio executable, and add `--features composed` to `cargo run`.
+
 ## Client API and limits
 
 - Resolve an AOT client with `ApiClient::resolve(link::Runtime::spawn(path,

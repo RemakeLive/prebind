@@ -6,10 +6,17 @@ publish = false
 
 [workspace]
 
+[features]
+composed = ["dep:link-common"]
+
 [dependencies]
 link = { path = "../../../crates/link", default-features = false, features = ["macros"] }
+link-common = { path = "../../../crates/link-common", optional = true }
 link-resources = { path = "../../../crates/link-resources" }
 link-resources-provider = { path = "../../resources/provider" }
 
 [build-dependencies]
 link-codegen = { path = "../../../crates/link-codegen" }
+
+[dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }

@@ -3,6 +3,8 @@
 use link_codegen::{diff, recipe, Artifact};
 
 const STUDIO: &str = include_str!("../../../recipes/studio.toml");
+const MEDIA: &str = include_str!("../../../recipes/media.toml");
+const WORKBENCH: &str = include_str!("../../../recipes/workbench.toml");
 
 #[test]
 fn recipes_are_deterministic_and_only_allow_fixed_catalog_ids() {
@@ -71,4 +73,61 @@ fn lifecycle_references_and_generated_names_are_validated_and_diffed() {
     assert!(changes
         .iter()
         .any(|change| change.breaking && change.description == "resource removed: Database"));
+}
+
+#[test]
+fn composition_is_explicit_and_pipeline_metadata_is_validated() {
+    let studio = recipe(STUDIO).unwrap().artifact;
+    assert!(!studio.generate().unwrap().contains("ImagePipeline"));
+    let workbench = recipe(WORKBENCH).unwrap();
+    let media = recipe(MEDIA).unwrap();
+    assert!(!media.provider.contains("db_open"));
+    assert!(media.provider.contains("validate_preview_steps"));
+    for input in [
+        "format = 1\nadapters = [\"image-pipeline@1\"]",
+        "format = 1\nadapters = [\"png@1\", \"image-pipeline@1\"]",
+        "format = 1\nadapters = [\"compression@1\", \"image-pipeline@1\"]",
+        "format = 1\nadapters = [\"image-pipeline@2\", \"compression@1\", \"png@1\"]",
+    ] {
+        assert!(recipe(input).is_err(), "{input}");
+    }
+    let common =
+        recipe("format = 1\nadapters = [\"compression@1\", \"crypto@1\", \"json@1\"]").unwrap();
+    assert!(!common.provider.contains("link_resources"));
+    assert!(!common.provider.contains("image_pipeline"));
+    assert!(diff(&studio, &workbench.artifact)
+        .unwrap()
+        .iter()
+        .all(|change| !change.breaking));
+    let parsed = Artifact::parse(&link::serde_json::to_vec(&workbench.artifact).unwrap()).unwrap();
+    for source in [parsed.generate().unwrap(), parsed.generate_lite().unwrap()] {
+        assert!(source.contains("pub struct ImagePipeline"));
+        assert!(source.contains("client.image_pipeline(self.png, self.steps)"));
+    }
+    let mut malformed = parsed.clone();
+    let method = malformed
+        .methods
+        .iter_mut()
+        .find(|method| method.name == "image_pipeline")
+        .unwrap();
+    method.params.swap(0, 1);
+    assert!(malformed.contract().is_err());
+    assert!(malformed.generate_lite().is_err());
+    let mut collision = parsed.clone();
+    collision.api = "ImagePipeline".into();
+    assert!(collision.generate().is_err());
+    let mut collision = parsed.clone();
+    collision.resources.clear();
+    collision.api = "__Provider".into();
+    assert!(collision.generate().is_err());
+    let mut without_builder = parsed.clone();
+    without_builder.image_pipeline = false;
+    assert_eq!(
+        parsed.contract().unwrap(),
+        without_builder.contract().unwrap()
+    );
+    assert!(diff(&parsed, &without_builder)
+        .unwrap()
+        .iter()
+        .any(|change| change.breaking && change.description == "image pipeline builder removed"));
 }

@@ -4,7 +4,7 @@ use std::io;
 
 use toml_edit::DocumentMut;
 
-use super::{bounded, export, invalid, resource, Artifact, Resource, ResourceMethod};
+use super::{bounded, export, invalid, pipeline, resource, Artifact, Resource, ResourceMethod};
 
 pub struct Recipe {
     pub artifact: Artifact,
@@ -26,7 +26,7 @@ pub fn recipe(source: &str) -> io::Result<Recipe> {
         .and_then(toml_edit::Item::as_array)
         .ok_or_else(|| invalid("expected an array of versioned adapters"))?;
     if adapters.is_empty() || adapters.len() > CATALOG.len() {
-        return Err(invalid("expected one to five adapters"));
+        return Err(invalid(format!("expected 1–{} adapters", CATALOG.len())));
     }
     let mut selected = BTreeSet::new();
     for adapter in adapters {
@@ -37,10 +37,20 @@ pub fn recipe(source: &str) -> io::Result<Recipe> {
             return Err(invalid(format!("unknown or repeated adapter: {id:?}")));
         }
     }
+    let image_pipeline = selected.contains("image-pipeline@1");
+    if image_pipeline && !(selected.contains("png@1") && selected.contains("compression@1")) {
+        return Err(invalid("image-pipeline@1 requires png@1 and compression@1"));
+    }
+    let adapters: Vec<_> = CATALOG
+        .iter()
+        .filter(|entry| selected.contains(entry.id))
+        .collect();
+    let use_engines = adapters.iter().any(|entry| !entry.common);
+    let use_common = adapters.iter().any(|entry| entry.common);
     let mut declarations = String::new();
     let mut signatures = String::new();
     let mut resources = Vec::new();
-    for adapter in CATALOG.iter().filter(|entry| selected.contains(entry.id)) {
+    for adapter in &adapters {
         declarations.push_str(adapter.dto);
         if let Some((name, id, ctor, ctor_method, close)) = adapter.resource {
             writeln!(declarations, "#[link::data] pub struct {id} {{ pub session: u64, pub slot: u32, pub generation: u64 }}").unwrap();
@@ -72,10 +82,12 @@ pub fn recipe(source: &str) -> io::Result<Recipe> {
     .unwrap();
     let mut artifact = export(&declarations, "Studio", "1.0.0")?;
     artifact.resources = resources;
+    artifact.image_pipeline = image_pipeline;
     artifact.contract()?;
 
-    let mut provider = String::from(
-        "
+    let mut provider = if !use_common {
+        String::from(
+            "
 use ::link_resources::Resources as _;
 
 #[derive(Default)]
@@ -83,7 +95,42 @@ pub struct Adapter(::link_resources_provider::Engines);
 
 pub fn direct() -> StudioDirect<Adapter> { StudioDirect(Adapter::default()) }
 ",
-    );
+        )
+    } else if use_engines {
+        String::from(
+            "
+use ::link_resources::Resources as _;
+
+pub struct Adapter(::link_resources_provider::Engines, ::link_common::Direct);
+
+impl Default for Adapter {
+    fn default() -> Self { Self(::link_resources_provider::Engines::default(), ::link_common::direct()) }
+}
+
+impl Adapter {
+    fn common(&mut self) -> &mut ::link_common::Direct { &mut self.1 }
+}
+
+pub fn direct() -> StudioDirect<Adapter> { StudioDirect(Adapter::default()) }
+",
+        )
+    } else {
+        String::from(
+            "
+pub struct Adapter(::link_common::Direct);
+
+impl Default for Adapter {
+    fn default() -> Self { Self(::link_common::direct()) }
+}
+
+impl Adapter {
+    fn common(&mut self) -> &mut ::link_common::Direct { &mut self.0 }
+}
+
+pub fn direct() -> StudioDirect<Adapter> { StudioDirect(Adapter::default()) }
+",
+        )
+    };
     for res in &artifact.resources {
         let id = res
             .id
@@ -100,11 +147,11 @@ impl From<::link_resources::{id}> for {id} {{
     if selected.contains("sqlite@1") {
         provider.push_str(CELL_ADAPTER);
     }
+    if image_pipeline {
+        provider.push_str(include_str!("recipe_preview.rs"));
+    }
     writeln!(provider, "\nimpl Studio for Adapter {{").unwrap();
-    let calls = CATALOG
-        .iter()
-        .filter(|entry| selected.contains(entry.id))
-        .flat_map(|entry| entry.calls);
+    let calls = adapters.iter().flat_map(|entry| entry.calls);
     for (call, method) in calls.zip(&artifact.methods) {
         let params = resource::declarations(method, 0);
         let ty = method.output.rust();
@@ -165,6 +212,7 @@ struct Adapter {
     dto: &'static str,
     resource: Option<ResourceTemplate>,
     calls: &'static [Call],
+    common: bool,
 }
 
 type ResourceTemplate = (
@@ -193,7 +241,7 @@ macro_rules! call {
 
 const CATALOG: &[Adapter] = &[
     Adapter {
-        id: "sqlite@1", dto: CELL, resource: Some(("Database", "DatabaseId", "open", "db_open", "db_close")),
+        id: "sqlite@1", common: false, dto: CELL, resource: Some(("Database", "DatabaseId", "open", "db_open", "db_close")),
         calls: &[
             call!(db_open, ", path: String", "DatabaseId", "self.0.db_open(path).map(Into::into)"),
             call!(db_execute ["execute"], ", id: DatabaseId, sql: String, params: Vec<Cell>", "u64", "self.0.execute_typed(id.into(), sql, convert_params(params)?)"),
@@ -202,7 +250,7 @@ const CATALOG: &[Adapter] = &[
         ],
     },
     Adapter {
-        id: "png@1", dto: "", resource: Some(("Image", "ImageId", "load", "image_load", "image_close")),
+        id: "png@1", common: false, dto: "", resource: Some(("Image", "ImageId", "load", "image_load", "image_close")),
         calls: &[
             call!(image_load, ", png: link::Bytes", "ImageId", "self.0.image_load(png).map(Into::into)"),
             call!(image_resize ["resize"], ", id: ImageId, width: u32, height: u32", "()", "self.0.image_resize(id.into(), width, height)"),
@@ -212,7 +260,7 @@ const CATALOG: &[Adapter] = &[
         ],
     },
     Adapter {
-        id: "regex@1", dto: "", resource: Some(("Regex", "RegexId", "compile", "regex_compile", "regex_close")),
+        id: "regex@1", common: false, dto: "", resource: Some(("Regex", "RegexId", "compile", "regex_compile", "regex_close")),
         calls: &[
             call!(regex_compile, ", pattern: String", "RegexId", "self.0.regex_compile(pattern).map(Into::into)"),
             call!(regex_test ["test"], ", id: RegexId, text: String", "bool", "self.0.regex_test(id.into(), text)"),
@@ -221,7 +269,7 @@ const CATALOG: &[Adapter] = &[
         ],
     },
     Adapter {
-        id: "wav@1", dto: "", resource: Some(("Audio", "AudioId", "load", "audio_load", "audio_close")),
+        id: "wav@1", common: false, dto: "", resource: Some(("Audio", "AudioId", "load", "audio_load", "audio_close")),
         calls: &[
             call!(audio_load, ", wav: link::Bytes", "AudioId", "self.0.audio_load(wav).map(Into::into)"),
             call!(audio_gain ["gain"], ", id: AudioId, gain: f32", "()", "self.0.audio_gain(id.into(), gain)"),
@@ -230,7 +278,41 @@ const CATALOG: &[Adapter] = &[
         ],
     },
     Adapter {
-        id: "http@1", dto: "", resource: None,
+        id: "http@1", common: false, dto: "", resource: None,
         calls: &[call!(http_get, ", url: String", "link::Bytes", "self.0.http_get(url)")],
+    },
+    Adapter {
+        id: "compression@1", common: true, dto: "", resource: None,
+        calls: &[
+            call!(gzip, ", bytes: link::Bytes", "link::Bytes", "self.common().gzip(bytes)"),
+            call!(gunzip, ", bytes: link::Bytes, limit: u32", "link::Bytes", "self.common().gunzip(bytes, limit)"),
+        ],
+    },
+    Adapter {
+        id: "encoding@1", common: true, dto: "", resource: None,
+        calls: &[
+            call!(base64_encode, ", bytes: link::Bytes", "String", "self.common().base64_encode(bytes)"),
+            call!(base64_decode, ", text: String", "link::Bytes", "self.common().base64_decode(text)"),
+            call!(hex_encode, ", bytes: link::Bytes", "String", "self.common().hex_encode(bytes)"),
+            call!(hex_decode, ", text: String", "link::Bytes", "self.common().hex_decode(text)"),
+            call!(url_encode, ", bytes: link::Bytes", "String", "self.common().url_encode(bytes)"),
+            call!(url_decode, ", text: String", "link::Bytes", "self.common().url_decode(text)"),
+        ],
+    },
+    Adapter {
+        id: "crypto@1", common: true, dto: "", resource: None,
+        calls: &[
+            call!(sha256, ", bytes: link::Bytes", "link::Bytes", "self.common().sha256(bytes)"),
+            call!(sha256_batch, ", records: Vec<link::Bytes>", "Vec<link::Bytes>", "self.common().sha256_batch(records)"),
+            call!(sha256_packed, ", records: link::Bytes, width: u32", "link::Bytes", "self.common().sha256_packed(records, width)"),
+        ],
+    },
+    Adapter {
+        id: "json@1", common: true, dto: "", resource: None,
+        calls: &[call!(json_basenames, ", text: String", "String", "self.common().json_basenames(text)")],
+    },
+    Adapter {
+        id: "image-pipeline@1", common: false, dto: pipeline::DTO, resource: None,
+        calls: &[call!(image_pipeline, ", png: link::Bytes, steps: Vec<ImageStep>", "PreviewOutput", "self.preview(png, steps)")],
     },
 ];

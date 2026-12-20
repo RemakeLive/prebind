@@ -29,9 +29,11 @@ pub struct Common {
 }
 
 /// Call the catalog using ordinary Rust values with no transport or serialization.
-pub fn direct() -> CatalogDirect<Common> {
+pub fn direct() -> Direct {
     CatalogDirect(Common::default())
 }
+
+pub type Direct = CatalogDirect<Common>;
 
 fn component(path: &str, select: fn(&Path) -> Option<&OsStr>) -> Option<String> {
     select(Path::new(path)).map(|piece| piece.to_string_lossy().into_owned())

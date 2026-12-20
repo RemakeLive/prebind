@@ -132,6 +132,13 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
             push(false, format!("resource added: {}", resource.name));
         }
     }
+    if old.image_pipeline != new.image_pipeline {
+        if new.image_pipeline {
+            push(false, "image pipeline builder added".into());
+        } else {
+            push(true, "image pipeline builder removed".into());
+        }
+    }
     changes.sort_unstable_by(|a, b| a.description.cmp(&b.description));
     Ok(changes)
 }

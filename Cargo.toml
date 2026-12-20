@@ -16,11 +16,13 @@ members = [
     "crates/link-live",
     "crates/link-live-macros",
     "crates/link-builder",
+    "crates/link-codegen",
     "crates/link-provider",
     "crates/link-demo",
     "examples/typed",
     "examples/native",
     "examples/live",
+    "examples/portable",
 ]
 default-members = [".", "crates/link"]
 exclude = [

@@ -5,9 +5,9 @@
 Link is Rust-first: describe the API with a Rust trait and owned DTOs, then
 use generated Rust bindings. On Linux and Windows, a separate Rust app can
 call an explicitly trusted, SHA-256-pinned provider over bounded stdio frames
-without compiling its implementation. A portable contract artifact and
-bindings for other languages are [roadmap goals](docs/roadmap.md), not
-features available today.
+without compiling its implementation. The [portable contract artifact](docs/portable.md)
+preserves named types and declaration order for offline Rust generation.
+Bindings for other languages remain [roadmap goals](docs/roadmap.md).
 
 ```sh
 cargo link build
@@ -29,6 +29,9 @@ only stages an executable; inspect and demo run the trusted provider.
 - **Offline source generation:** `cargo link inspect PATH SHA256 > target/catalog.json`
   exports a normalized contract; `cargo link import target/catalog.json Imported`
   generates Rust source without running the provider.
+- **Portable source export:** `cargo link export SOURCE.rs TraitName PACKAGE_VERSION`
+  reads interface declarations without building or launching a provider.
+  `cargo link generate FILE.json` emits Rust bindings from the named artifact.
 
 Typed protocol 2 calls use MessagePack with raw `link::Bytes`, cached method
 IDs, and generated `*_many` batches. The handshake and dynamic calls still use

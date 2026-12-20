@@ -3,6 +3,7 @@
 mod build;
 mod import;
 mod install;
+mod portable;
 
 use std::env;
 use std::fs::File;
@@ -20,6 +21,11 @@ fn main() -> io::Result<()> {
         [cmd, args @ ..] if cmd == "doctor" => install::doctor(install::manifest(args, false)?),
         [cmd, args @ ..] if cmd == "dev" => bun_script(args, false),
         [cmd, args @ ..] if cmd == "bench" => bun_script(args, true),
+        [cmd, args @ ..]
+            if matches!(cmd.to_str(), Some("export" | "generate" | "diff" | "test")) =>
+        {
+            portable::run(cmd, args)
+        }
         [cmd, path, pin] if cmd == "verify" => {
             let pin = pin.to_str().filter(|s| valid_pin(s)).ok_or_else(usage)?;
             let path = build::regular_file(Path::new(path))?;
@@ -108,5 +114,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | bench [probe|resources|common]")
+        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs TraitName PACKAGE_VERSION | generate FILE.json | diff OLD NEW | test FILE.json [EXE PIN] | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | bench [probe|resources|common]")
 }

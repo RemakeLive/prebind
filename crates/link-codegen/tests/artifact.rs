@@ -1,0 +1,185 @@
+#![forbid(unsafe_code)]
+
+use link::serde_json;
+use link_codegen::{
+    diff, export, Artifact, Case, Definition, DefinitionKind, Payload, Primitive, Shape,
+};
+
+const SOURCE: &str = include_str!("../../../examples/portable/src/lib.rs");
+const GOLDEN: &[u8] = include_bytes!("../../../examples/portable/users.golden.json");
+
+fn fixture() -> Artifact {
+    Artifact::parse(GOLDEN).unwrap()
+}
+
+#[test]
+fn export_and_generate_preserve_nominal_types_and_source_order() {
+    let artifact = export(SOURCE, "Users", "1.0.0").unwrap();
+    assert_eq!(artifact, fixture());
+    let generated = artifact.generate().unwrap();
+    assert_eq!(generated, fixture().generate().unwrap());
+    assert!(generated.contains("pub type UserId"));
+    assert!(generated.contains("pub struct User"));
+    assert!(generated.contains("pub struct Product"));
+    assert!(generated.contains("One((UserId,))"));
+    assert!(generated.contains("Range(UserId, UserId)"));
+    assert!(generated.contains("requested: UserId, fallback: UserId"));
+    assert_eq!(export(&generated, "Users", "1.0.0").unwrap(), artifact);
+    let contract = artifact.contract().unwrap();
+    assert_eq!(contract.methods[0].params[0].name, "fallback");
+
+    let source = include_str!("../../link-catalog/src/lib.rs");
+    let catalog = export(source, "Catalog", "2.0.0").unwrap();
+    let generated = catalog.generate().unwrap();
+    assert!(generated.contains(
+        "fn read_request(&mut self, request: ReadRequest) -> ::link::Result<::link::Bytes>;"
+    ));
+    assert!(!generated.contains("self.fs_read"));
+}
+
+#[test]
+fn rejects_malformed_artifacts_and_source_syntax() {
+    for text in [
+        SOURCE.replace("pub struct User", "pub struct UsersClient"),
+        SOURCE.replace("pub struct User", "#[cfg(unix)] pub struct User"),
+        SOURCE.replace(
+            "pub struct User",
+            "#[serde(rename = \"U\")] pub struct User",
+        ),
+        SOURCE.replace("pub id: UserId", "pub id: &UserId"),
+        SOURCE.replace("pub id: UserId", "pub id: Vec<'static>"),
+        SOURCE.replace("pub id: UserId", "pub id: other::UserId"),
+        SOURCE.replace("pub id: UserId", "pub id: Unknown"),
+        SOURCE.replace("pub type UserId = u64;", "pub type UserId = User;"),
+        SOURCE.replace("fn product", "fn resolve"),
+        SOURCE.replace(
+            "id: UserId) -> link::Result<Product>",
+            "id: UserId, id: UserId) -> link::Result<Product>",
+        ),
+        SOURCE.replace("fn product", "async fn product"),
+        SOURCE.replace(
+            "pub id: UserId",
+            &format!("pub id: {}u8{}", "Vec<".repeat(80), ">".repeat(80)),
+        ),
+    ] {
+        assert!(export(&text, "Users", "1.0.0").is_err(), "{text}");
+    }
+    for text in [
+        String::from_utf8_lossy(GOLDEN).replace("\"format\": 1", "\"format\": 2"),
+        String::from_utf8_lossy(GOLDEN).replace("\"format\": 1", "\"format\": 1, \"format\": 1"),
+        String::from_utf8_lossy(GOLDEN).replace("\"format\": 1", "\"format\": 1, \"extra\": 0"),
+        String::from_utf8_lossy(GOLDEN).replace("\"name\":\"User\"", "\"name\":\"User\\n{}\""),
+        String::from_utf8_lossy(GOLDEN).replace("users::UserId", "other::UserId"),
+        String::from_utf8_lossy(GOLDEN).replace("\"kind\":\"primitive\",\"shape\":\"u64\"", "\"kind\":\"array\",\"shape\":{\"element\":{\"kind\":\"primitive\",\"shape\":\"u8\"},\"len\":0,\"injected\":true}"),
+    ] {
+        assert!(Artifact::parse(text.as_bytes()).is_err(), "{text}");
+    }
+    assert!(export(SOURCE, "Users", "invalid").is_err());
+    assert!(Artifact::parse(&vec![b' '; link_codegen::MAX_INPUT + 1]).is_err());
+}
+
+#[test]
+fn docs_are_escaped_and_expansion_is_bounded() {
+    let mut artifact = fixture();
+    artifact
+        .docs
+        .push("Zoë \"]\ncompile_error!(\"not code\");\u{1}".into());
+    let generated = artifact.generate().unwrap();
+    assert!(generated.contains(r#"#[doc = "Zoë \"]\ncompile_error!(\"not code\");\u{1}"]"#));
+    assert_eq!(export(&generated, "Users", "1.0.0").unwrap(), artifact);
+
+    let mut previous = "users::UserId".to_owned();
+    for n in 0..15 {
+        let name = format!("Dag{n}");
+        let id = format!("users::{name}");
+        artifact.types.push(Definition {
+            id: id.clone(),
+            name,
+            docs: vec![],
+            kind: DefinitionKind::Alias(Shape::Tuple(vec![
+                Shape::Ref(previous.clone()),
+                Shape::Ref(previous),
+            ])),
+        });
+        previous = id;
+    }
+    let bytes = serde_json::to_vec(&artifact).unwrap();
+    assert!(bytes.len() < link_codegen::MAX_INPUT);
+    assert!(Artifact::parse(&bytes)
+        .unwrap_err()
+        .to_string()
+        .contains("expansion budget"));
+}
+
+#[test]
+fn compatibility_checks_api_changes_even_when_wire_signatures_match() {
+    let old = fixture();
+    let mut new = old.clone();
+    new.methods[0].params.swap(0, 1);
+    let Shape::Outcome { ok, .. } = &mut new.methods[0].output else {
+        panic!("outcome")
+    };
+    **ok = Shape::Ref("users::Product".into());
+    assert_eq!(old.contract().unwrap(), new.contract().unwrap());
+    assert!(diff(&old, &new)
+        .unwrap()
+        .iter()
+        .any(|change| change.breaking));
+
+    let mut new = old.clone();
+    new.package_version = "1.0.1".into();
+    new.docs.push("Docs only.".into());
+    new.methods[0].params[0]
+        .docs
+        .push("Parameter documentation.".into());
+    let mut method = new.methods[1].clone();
+    method.name = "alternate".into();
+    new.methods.push(method);
+    let changes = diff(&old, &new).unwrap();
+    assert!(changes.len() >= 3);
+    assert!(changes.iter().all(|change| !change.breaking));
+    assert!(changes
+        .windows(2)
+        .all(|pair| pair[0].description < pair[1].description));
+
+    let mut batch = new.methods[1].clone();
+    batch.name = "lookup_many".into();
+    new.methods.push(batch);
+    assert!(diff(&old, &new)
+        .unwrap()
+        .iter()
+        .any(|change| change.breaking && change.description.contains("batch helper")));
+    let DefinitionKind::Enum(cases) = &mut new.types[4].kind else {
+        panic!("enum")
+    };
+    cases.push(Case {
+        name: "New".into(),
+        docs: vec![],
+        payload: Payload::Unit,
+    });
+    let DefinitionKind::Alias(alias) = &mut new.types[0].kind else {
+        panic!("alias")
+    };
+    *alias = Shape::Primitive(Primitive::U32);
+    let DefinitionKind::Struct(fields) = &mut new.types[1].kind else {
+        panic!("struct")
+    };
+    fields[0].shape = Shape::Optional(Box::new(fields[0].shape.clone()));
+    new.version = 2;
+    new.methods.remove(1);
+    let changes = diff(&old, &new).unwrap();
+    for label in [
+        "type changed: users::UserId",
+        "type changed: users::User",
+        "type changed: users::Selection",
+        "method removed: product",
+        "library major changed: 1 -> 2",
+    ] {
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.breaking && change.description == label),
+            "{label}"
+        );
+    }
+}

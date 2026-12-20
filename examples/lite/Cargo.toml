@@ -1,0 +1,16 @@
+[package]
+name = "link-lite-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "link-lite-example"
+
+[workspace]
+
+[dependencies]
+link = { package = "link-lite", path = "../../crates/link-lite" }
+
+[[bin]]
+name = "lite-fixture"
+path = "tests/fixtures/provider.rs"
+test = false

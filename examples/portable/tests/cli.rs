@@ -167,6 +167,15 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
     );
     assert!(String::from_utf8_lossy(&output).contains("portable generated consumer: Zoë / Table"));
     exported_module_round_trip(&command, &cargo, &host, scratch.path(), example)?;
+    lite_round_trip(
+        &command,
+        &cargo,
+        &host,
+        scratch.path(),
+        &workspace,
+        provider,
+        &pin,
+    )?;
     install_round_trip(
         &command,
         &cargo,
@@ -176,6 +185,109 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
         provider,
         &pin,
     )
+}
+
+fn lite_round_trip(
+    command: &impl Fn(&str) -> Command,
+    cargo: &OsStr,
+    host: &Path,
+    project: &Path,
+    workspace: &Path,
+    users_provider: &Path,
+    users_pin: &str,
+) -> io::Result<()> {
+    let math = project.join("math-lite.rs");
+    let users = project.join("users-lite.rs");
+    let studio = project.join("studio-lite.rs");
+    for (artifact, output) in [("math.json", &math), ("users.json", &users)] {
+        fs::write(
+            output,
+            success(
+                command("generate")
+                    .arg(project.join(artifact))
+                    .arg("--lite")
+                    .output()?,
+            ),
+        )?;
+    }
+    fs::write(
+        &studio,
+        success(
+            command("recipe")
+                .args(["recipes/studio.toml", "client", "--lite"])
+                .output()?,
+        ),
+    )?;
+    let cargo_cmd = |action: &str, manifest: &str| {
+        let mut cmd = Command::new(cargo);
+        cmd.current_dir(workspace)
+            .env("CARGO_TARGET_DIR", host)
+            .env("LINK_LITE_MATH", &math)
+            .env("LINK_LITE_USERS", &users)
+            .env("LINK_LITE_STUDIO", &studio)
+            .arg(action)
+            .arg("--manifest-path")
+            .arg(manifest);
+        cmd
+    };
+    success(
+        cargo_cmd("build", "examples/recipes/provider/Cargo.toml")
+            .args([
+                "--locked",
+                "--offline",
+                "-j2",
+                "--bin",
+                "link-studio-provider",
+            ])
+            .output()?,
+    );
+    let studio_provider = host.join("debug").join(format!(
+        "link-studio-provider{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let math_provider = Path::new(env!("CARGO_BIN_EXE_link-exported-math"));
+    let manifest = "examples/lite/Cargo.toml";
+    let output = success(
+        cargo_cmd("run", manifest)
+            .args(["--locked", "--offline", "-j2", "--"])
+            .arg(math_provider)
+            .arg(link::digest(math_provider)?)
+            .arg(users_provider)
+            .arg(users_pin)
+            .arg(&studio_provider)
+            .arg(link::digest(&studio_provider)?)
+            .output()?,
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output).trim(),
+        "Lite IPC: Math, Users, SQLite and PNG passed"
+    );
+    success(
+        cargo_cmd("test", manifest)
+            .args(["--locked", "--offline", "-j2", "--test", "runtime"])
+            .output()?,
+    );
+    let tree = success(
+        cargo_cmd("tree", manifest)
+            .args(["--locked", "--offline", "-e", "normal,build"])
+            .output()?,
+    );
+    let tree = String::from_utf8_lossy(&tree);
+    for unwanted in [
+        "link v",
+        "link-codegen",
+        "link-macros",
+        "serde_derive",
+        "proc-macro2",
+        "syn v",
+        "quote v",
+        "futures",
+        "sqlite",
+        "png",
+    ] {
+        assert!(!tree.contains(unwanted), "{unwanted} in {tree}");
+    }
+    Ok(())
 }
 
 fn exported_module_round_trip(

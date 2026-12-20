@@ -1,19 +1,11 @@
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, Read, Write};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub(crate) use crate::process::{write, Packet, MAX_BODY};
 use crate::{contract::invalid, Contract, Result, Value};
 
-/// Maximum frame size in bytes, including its four-byte length prefix.
-pub const MAX_FRAME: usize = 1024 * 1024;
 pub(crate) const PROTOCOL: u32 = 2;
-pub(crate) const MAX_BODY: usize = MAX_FRAME - 4;
-const BINARY: u32 = 1 << 31;
-
-pub(crate) enum Packet {
-    Json(Vec<u8>),
-    Binary(Vec<u8>),
-}
 
 impl Packet {
     pub fn json<T: DeserializeOwned>(self) -> Result<T> {
@@ -40,25 +32,7 @@ pub(crate) enum Reply {
 }
 
 pub(crate) fn read(reader: &mut impl Read) -> Result<Option<Packet>> {
-    let mut prefix = [0_u8; 4];
-    match reader.read_exact(&mut prefix[..1]) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    reader.read_exact(&mut prefix[1..])?;
-    let tag = u32::from_le_bytes(prefix);
-    let size = (tag & !BINARY) as usize;
-    if size == 0 || size > MAX_BODY {
-        return Err(invalid("invalid frame length"));
-    }
-    let mut body = vec![0; size];
-    reader.read_exact(&mut body)?;
-    Ok(Some(if tag & BINARY == 0 {
-        Packet::Json(body)
-    } else {
-        Packet::Binary(body)
-    }))
+    crate::process::read(reader, Vec::new())
 }
 
 pub(crate) struct Frame(pub Vec<u8>);
@@ -81,17 +55,4 @@ pub(crate) fn encode(value: &impl Serialize) -> Result<Packet> {
     let mut frame = Frame(Vec::new());
     serde_json::to_writer(&mut frame, value).map_err(|e| invalid(e.to_string()))?;
     Ok(Packet::Json(frame.0))
-}
-
-pub(crate) fn write(writer: &mut impl Write, packet: &Packet) -> Result<()> {
-    let (body, flag) = match packet {
-        Packet::Json(body) => (body, 0),
-        Packet::Binary(body) => (body, BINARY),
-    };
-    if body.is_empty() || body.len() > MAX_BODY {
-        return Err(invalid("invalid frame length"));
-    }
-    writer.write_all(&((body.len() as u32) | flag).to_le_bytes())?;
-    writer.write_all(body)?;
-    writer.flush()
 }

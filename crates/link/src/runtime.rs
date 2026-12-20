@@ -1,16 +1,12 @@
-use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::binary::{self, BinaryTransport};
 use crate::contract::{accepts_fields, invalid, Method};
+use crate::process::Remote;
 use crate::transport::{self, Packet, Reply, Request, PROTOCOL};
 use crate::{Contract, Result, Service, Value};
 
@@ -46,23 +42,7 @@ impl Runtime {
     /// private locations between hashing and launch. This is not a sandbox.
     /// The timeout applies separately to the handshake and each call's pipe I/O.
     pub fn spawn(path: &Path, pin: &str, timeout: Duration) -> Result<Self> {
-        if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "invalid timeout"));
-        }
-        if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "expected a SHA-256 hex pin",
-            ));
-        }
-        let path = path.canonicalize()?;
-        if !fs::metadata(&path)?.is_file() || !digest(&path)?.eq_ignore_ascii_case(pin) {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                "executable pin mismatch or non-file",
-            ));
-        }
-        let mut remote = Remote::spawn(&path, timeout)?;
+        let mut remote = Remote::spawn(path, pin, timeout)?;
         let result = (|| {
             let Reply::Hello {
                 protocol: PROTOCOL,
@@ -245,13 +225,6 @@ impl Runtime {
     }
 }
 
-/// Digest a file for explicit pinning; computing this does not establish trust.
-pub fn digest(path: &Path) -> Result<String> {
-    let mut hasher = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
 fn check_input<'a>(contract: &'a Contract, name: &str, args: &Value) -> Result<&'a Method> {
     let method = contract.method(name).ok_or_else(|| {
         io::Error::new(ErrorKind::InvalidInput, format!("unknown method: {name}"))
@@ -316,98 +289,9 @@ pub fn serve_io(
     Ok(())
 }
 
-struct Remote {
-    child: Option<Child>,
-    requests: Option<SyncSender<Packet>>,
-    replies: Receiver<Result<Packet>>,
-    timeout: Duration,
-}
-
 impl Remote {
-    fn spawn(path: &Path, timeout: Duration) -> Result<Self> {
-        let mut child = Command::new(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut input = child.stdin.take().expect("piped stdin");
-        let mut output = child.stdout.take().expect("piped stdout");
-        let (request_tx, request_rx) = mpsc::sync_channel::<Packet>(1);
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let worker = thread::Builder::new()
-            .name("link-io".into())
-            .spawn(move || {
-                let read_reply = |reader: &mut _| {
-                    transport::read(reader)?.ok_or_else(|| {
-                        io::Error::new(ErrorKind::UnexpectedEof, "provider closed stdout")
-                    })
-                };
-                let mut reply = read_reply(&mut output);
-                loop {
-                    let failed = reply.is_err();
-                    if reply_tx.send(reply).is_err() || failed {
-                        break;
-                    }
-                    let Ok(frame) = request_rx.recv() else { break };
-                    reply =
-                        transport::write(&mut input, &frame).and_then(|()| read_reply(&mut output));
-                }
-            });
-        if let Err(e) = worker {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(e);
-        }
-        Ok(Self {
-            child: Some(child),
-            requests: Some(request_tx),
-            replies: reply_rx,
-            timeout,
-        })
-    }
-
-    fn receive(&self) -> Result<Packet> {
-        self.replies
-            .recv_timeout(self.timeout)
-            .map_err(|e| match e {
-                RecvTimeoutError::Timeout => {
-                    io::Error::new(ErrorKind::TimedOut, "provider deadline exceeded")
-                }
-                RecvTimeoutError::Disconnected => {
-                    io::Error::new(ErrorKind::BrokenPipe, "provider transport closed")
-                }
-            })?
-    }
-
     fn exchange(&self, frame: Packet) -> Result<Packet> {
-        self.requests
-            .as_ref()
-            .ok_or(ErrorKind::BrokenPipe)?
-            .try_send(frame)
-            .map_err(|_| ErrorKind::BrokenPipe)?;
-        self.receive()
-    }
-
-    fn stop(&mut self, graceful: bool) {
-        drop(self.requests.take());
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        if graceful {
-            let end = Instant::now() + self.timeout.min(Duration::from_millis(100));
-            while Instant::now() < end {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-impl Drop for Remote {
-    fn drop(&mut self) {
-        self.stop(true);
+        self.exchange_reusing(frame, Vec::new())
+            .map(|(reply, _)| reply)
     }
 }

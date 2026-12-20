@@ -5,20 +5,30 @@ use super::{Artifact, DefinitionKind, Member, Payload, Primitive, Shape};
 
 pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
     let mut out = String::new();
+    definitions(artifact, &mut out, false);
+    interface(artifact, &mut out, false);
+    super::resource::generate(artifact, &mut out, false);
+    checked_source(out)
+}
+
+pub(super) fn definitions(artifact: &Artifact, out: &mut String, lite: bool) {
     for def in &artifact.types {
-        docs(&mut out, &def.docs, "");
+        docs(out, &def.docs, "");
         match &def.kind {
             DefinitionKind::Alias(ty) => {
                 writeln!(out, "pub type {} = {};", def.name, ty.rust()).unwrap()
             }
             DefinitionKind::Struct(fields) => {
+                if !lite {
+                    writeln!(out, "#[::link::data]").unwrap();
+                }
                 writeln!(
                     out,
-                    "#[::link::data]\n#[derive(Clone, Debug, PartialEq)]\npub struct {} {{",
+                    "#[derive(Clone, Debug, PartialEq)]\npub struct {} {{",
                     def.name
                 )
                 .unwrap();
-                members(&mut out, fields, "    ", "pub ");
+                members(out, fields, "    ", "pub ");
                 writeln!(out, "}}").unwrap();
             }
             DefinitionKind::Enum(cases) | DefinitionKind::Error(cases) => {
@@ -27,14 +37,17 @@ pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
                 } else {
                     "data"
                 };
+                if !lite {
+                    writeln!(out, "#[::link::{attr}]").unwrap();
+                }
                 writeln!(
                     out,
-                    "#[::link::{attr}]\n#[derive(Clone, Debug, PartialEq)]\npub enum {} {{",
+                    "#[derive(Clone, Debug, PartialEq)]\npub enum {} {{",
                     def.name
                 )
                 .unwrap();
                 for case in cases {
-                    docs(&mut out, &case.docs, "    ");
+                    docs(out, &case.docs, "    ");
                     write!(out, "    {}", case.name).unwrap();
                     match &case.payload {
                         Payload::Unit => {}
@@ -42,7 +55,7 @@ pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
                         Payload::Tuple(items) => write!(out, "({})", tuple(items)).unwrap(),
                         Payload::Named(fields) => {
                             writeln!(out, " {{").unwrap();
-                            members(&mut out, fields, "        ", "");
+                            members(out, fields, "        ", "");
                             write!(out, "    }}").unwrap();
                         }
                     }
@@ -53,19 +66,25 @@ pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
         }
         out.push('\n');
     }
-    docs(&mut out, &artifact.docs, "");
-    writeln!(
-        out,
-        "#[::link::library(name = {:?}, version = {})]\npub trait {} {{",
-        artifact.name, artifact.version, artifact.api
-    )
-    .unwrap();
+}
+
+pub(super) fn interface(artifact: &Artifact, out: &mut String, lite: bool) {
+    docs(out, &artifact.docs, "");
+    if !lite {
+        writeln!(
+            out,
+            "#[::link::library(name = {:?}, version = {})]",
+            artifact.name, artifact.version
+        )
+        .unwrap();
+    }
+    writeln!(out, "pub trait {} {{", artifact.api).unwrap();
     for method in &artifact.methods {
-        docs(&mut out, &method.docs, "    ");
+        docs(out, &method.docs, "    ");
         for param in &method.params {
             for doc in &param.docs {
                 let line = format!("Parameter `{}`: {}", param.name, doc.trim_start());
-                docs(&mut out, &[line], "    ");
+                docs(out, &[line], "    ");
             }
         }
         write!(out, "    fn {}(&mut self", method.name).unwrap();
@@ -75,13 +94,15 @@ pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
         writeln!(out, ") -> ::link::Result<{}>;", method.output.rust()).unwrap();
     }
     writeln!(out, "}}").unwrap();
-    super::resource::generate(artifact, &mut out);
+}
+
+pub(super) fn checked_source(out: String) -> io::Result<String> {
     syn::parse_file(&out)
         .map_err(|error| super::invalid(format!("invalid generated source: {error}")))?;
     Ok(out)
 }
 
-fn docs(out: &mut String, docs: &[String], indent: &str) {
+pub(super) fn docs(out: &mut String, docs: &[String], indent: &str) {
     for doc in docs {
         writeln!(out, "{indent}#[doc = {doc:?}]").unwrap();
     }
@@ -94,7 +115,7 @@ fn members(out: &mut String, fields: &[Member], indent: &str, vis: &str) {
     }
 }
 
-fn tuple(items: &[Shape]) -> String {
+pub(super) fn tuple(items: &[Shape]) -> String {
     let mut out = items.iter().map(Shape::rust).collect::<Vec<_>>().join(", ");
     if items.len() == 1 {
         out.push(',');

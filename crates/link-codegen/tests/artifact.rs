@@ -14,6 +14,27 @@ fn fixture() -> Artifact {
 }
 
 #[test]
+fn lite_generation_is_deterministic_and_rejects_helper_collisions() {
+    let artifact = export(EXPORTS, "Math", "1.0.0").unwrap();
+    let generated = artifact.generate_lite().unwrap();
+    assert_eq!(generated, artifact.generate_lite().unwrap());
+    assert!(!generated.contains("#[::link::"));
+    assert!(!generated.contains("serde"));
+    assert!(generated.contains("pub fn echo_string_ref(&mut self, value: &str)"));
+    assert!(generated.contains("pub fn echo_string_into(&mut self, value: &str"));
+    let mut colliding = artifact;
+    let mut method = colliding.methods[0].clone();
+    method.name = "echo_string_ref".into();
+    colliding.methods.push(method);
+    assert!(colliding.generate().is_ok());
+    assert!(colliding
+        .generate_lite()
+        .unwrap_err()
+        .to_string()
+        .contains("helper name collision"));
+}
+
+#[test]
 fn exported_functions_lower_to_the_same_portable_ir_as_a_trait() {
     let artifact = export(EXPORTS, "Math", "1.0.0").unwrap();
     let generated = artifact.generate().unwrap();

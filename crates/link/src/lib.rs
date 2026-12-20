@@ -46,6 +46,7 @@ mod contract;
 #[doc(hidden)]
 #[cfg(feature = "distribution")]
 pub mod distribution;
+mod process;
 mod registry;
 mod runtime;
 mod scalars;
@@ -53,17 +54,18 @@ mod transport;
 
 pub use binary::{dispatch_binary, BinaryDispatcher, BinaryTransport, MAX_BATCH};
 pub use bytes::Bytes;
+use contract::invalid;
 pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
 #[cfg(feature = "distribution")]
 pub use distribution::installed_bindings;
 #[cfg(feature = "macros")]
 pub use link_macros::{data, error, exports, library, LinkType};
+pub use process::{digest, MAX_FRAME};
 pub use registry::{Client, Registry};
-pub use runtime::{digest, serve, serve_io, Runtime};
+pub use runtime::{serve, serve_io, Runtime};
 pub use scalars::{Date, Duration, Timestamp, Uuid};
 pub use serde;
 pub use serde_json::{self, json, Value};
-pub use transport::MAX_FRAME;
 
 /// Version of the subprocess framing and handshake protocol.
 pub const PROTOCOL_VERSION: u32 = transport::PROTOCOL;

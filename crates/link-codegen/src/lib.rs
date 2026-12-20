@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod compare;
+mod lite;
 mod recipe;
 mod resource;
 mod rust;
@@ -176,6 +177,11 @@ impl Artifact {
     pub fn generate(&self) -> io::Result<String> {
         self.contract()?;
         rust::generate(self)
+    }
+
+    /// Generate final Rust source targeting the derive-free Link Lite SDK.
+    pub fn generate_lite(&self) -> io::Result<String> {
+        lite::generate(self, &self.contract()?)
     }
 
     pub fn contract(&self) -> io::Result<Contract> {

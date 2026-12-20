@@ -36,6 +36,9 @@ only stages an executable; inspect and demo run the trusted provider.
 - **Portable source export:** `cargo link export SOURCE.rs ApiName PACKAGE_VERSION`
   reads either frontend without building or launching a provider.
   `cargo link generate FILE.json` emits Rust bindings from the named artifact.
+- **Ahead-of-time clients:** `cargo link generate FILE.json --lite` emits final
+  Rust source for the [Link Lite SDK](docs/lite.md), without compiling proc
+  macros or provider engines in the consumer.
 
 Typed protocol 2 calls use MessagePack with raw `link::Bytes`, cached method
 IDs, and generated `*_many` batches. The handshake and dynamic calls still use

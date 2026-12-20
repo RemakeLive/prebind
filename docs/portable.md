@@ -2,8 +2,9 @@
 
 Use a self-contained Rust interface file to produce a named artifact without
 building or running a provider. `link-codegen` is a host-side library and a
-dependency of `link-builder`; the generated app depends only on `link` and
-the Rust standard library. This phase implements Rust generation only.
+dependency of `link-builder`; generated apps depend only on their Rust SDK
+and the standard library. Use `--lite` for
+[ahead-of-time clients without proc macros](lite.md).
 
 ## Run the users example
 

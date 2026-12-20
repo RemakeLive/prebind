@@ -96,8 +96,8 @@ pub(super) fn validate(
     Ok(())
 }
 
-pub(super) fn generate(artifact: &Artifact, out: &mut String) {
-    if artifact.resources.is_empty() {
+pub(super) fn generate(artifact: &Artifact, out: &mut String, lite: bool) {
+    if artifact.resources.is_empty() && !lite {
         return;
     }
     let api = &artifact.api;
@@ -106,13 +106,14 @@ pub(super) fn generate(artifact: &Artifact, out: &mut String) {
         .iter()
         .map(|method| (method.name.as_str(), method))
         .collect();
-    for (target, generic) in [
-        (format!("{api}Client"), String::new()),
-        (
+    let mut targets = vec![(format!("{api}Client"), String::new())];
+    if !lite {
+        targets.push((
             format!("{api}Direct<__Provider>"),
             format!("<__Provider: {api}>"),
-        ),
-    ] {
+        ));
+    }
+    for (target, generic) in targets {
         writeln!(out, "\nimpl{generic} {api} for {target} {{").unwrap();
         for method in &artifact.methods {
             let name = &method.name;

@@ -346,6 +346,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "link-lite"
+version = "0.1.0"
+dependencies = [
+ "rmp",
+ "serde",
+ "serde_json 1.0.157",
+ "sha2",
+]
+
+[[package]]
 name = "link-live"
 version = "0.1.0"
 dependencies = [

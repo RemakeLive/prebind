@@ -1,0 +1,67 @@
+# Ahead-of-time Rust bindings and the Lite SDK
+
+`link-lite` runs **typed, pinned process clients** for existing Link protocol 2
+providers. A separate, offline generation step emits final Rust structs,
+enums, codecs, clients and resource wrappers. The application compiles that
+source with no Link macros, Serde derives, code generator or provider engines.
+Use `link = { package = "link-lite", path = "path/to/crates/link-lite" }` so the
+generated `::link` references resolve.
+
+## Run the example
+
+From the repository root:
+
+```sh
+mkdir -p target
+cargo link export examples/portable/src/math.rs Math 1.0.0 > target/lite-math.json
+cargo link generate target/lite-math.json --lite > target/lite-math.rs
+cargo link generate examples/portable/users.golden.json --lite > target/lite-users.rs
+cargo link recipe recipes/studio.toml client --lite > target/lite-studio.rs
+
+cargo link build --manifest-path examples/portable/Cargo.toml --bin link-exported-math
+cargo link build --manifest-path examples/portable/Cargo.toml --bin link-portable-example
+cargo link build --manifest-path examples/recipes/provider/Cargo.toml --bin link-studio-provider
+
+export LINK_LITE_MATH="$PWD/target/lite-math.rs"
+export LINK_LITE_USERS="$PWD/target/lite-users.rs"
+export LINK_LITE_STUDIO="$PWD/target/lite-studio.rs"
+cargo tree --locked --offline --manifest-path examples/lite/Cargo.toml -e normal,build
+cargo run --locked --offline -j2 --manifest-path examples/lite/Cargo.toml -- \
+  "$MATH_EXE" "$MATH_PIN" "$USERS_EXE" "$USERS_PIN" "$STUDIO_EXE" "$STUDIO_PIN"
+```
+
+For each executable and pin, review the build report and independently
+authorize the matching executable. A SHA-256 match is an identity check, not
+proof of provenance or a sandbox. Keep the provider and its dependencies in
+private, unchanging locations between verification and launch.
+
+The [standalone example](../examples/lite/src/main.rs) uses only the Lite SDK
+and the generated sources. It exercises the Math domain-error and batch
+paths, named Users DTOs and semantic scalars, and the Studio recipe's typed
+SQLite rows, PNG resizing, and resource closing.
+
+## Client API and limits
+
+- Resolve an AOT client with `ApiClient::resolve(link::Runtime::spawn(path,
+  pin, timeout)?)?`. The runtime verifies the whole hello and matches all
+  required structural signatures, allowing additional provider methods.
+  Method IDs are cached for that process session.
+- Normal methods accept owned values. Where an argument is a top-level
+  `String` or `Bytes` (including aliases), `method_ref` accepts `&str` or
+  `&[u8]` instead. A top-level `String` or `Bytes` result makes
+  `method_into(..., &mut output)` available. It accepts borrowed string/byte
+  inputs and updates the caller's buffer only after a complete valid reply.
+  Nested values still decode to owned values. Resource wrappers retain
+  their owned API; client methods provide the borrowed and reusable variants.
+- One request at a time; the runtime reuses request and reply body storage.
+  The maximum frame is 1 MiB including its prefix, batches allow up to 8,192
+  calls, and owned decoding uses a 16 MiB allocation budget estimate.
+  Codes and container sizes are checked before decoding into Rust values.
+  A malformed reply or I/O timeout closes the session and reaps the child;
+  a normal call error or typed domain error does not.
+- Lite has no dynamic JSON calls, local service, installation macro,
+  provider generation, native fallback, or async API. JSON is confined to
+  handshake schema validation; typed messages use bounded MessagePack
+  directly. Existing providers and standard Rust clients need no change.
+
+Also see [portable contracts](portable.md) and [protocol details](contracts.md).

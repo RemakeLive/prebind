@@ -25,6 +25,10 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
             let source = artifact(path)?.generate()?;
             io::stdout().lock().write_all(source.as_bytes())?;
         }
+        (Some("generate"), [path, mode]) if mode == "--lite" => {
+            let source = artifact(path)?.generate_lite()?;
+            io::stdout().lock().write_all(source.as_bytes())?;
+        }
         (Some("diff"), [old, new]) => {
             let changes = link_codegen::diff(&artifact(old)?, &artifact(new)?)?;
             for change in &changes {
@@ -56,7 +60,10 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
         (Some("recipe"), [path, output @ ..]) => {
             let output = match output {
                 [] => "contract",
-                [value] => value.to_str().ok_or_else(usage)?,
+                [value] if value == "contract" || value == "client" || value == "provider" => {
+                    value.to_str().ok_or_else(usage)?
+                }
+                [value, mode] if value == "client" && mode == "--lite" => "lite",
                 _ => return Err(usage()),
             };
             let input = read(path)?;
@@ -71,6 +78,7 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
                     link::serde_json::to_string_pretty(&recipe.artifact)?
                 )?,
                 "client" => stdout.write_all(recipe.artifact.generate()?.as_bytes())?,
+                "lite" => stdout.write_all(recipe.artifact.generate_lite()?.as_bytes())?,
                 "provider" => {
                     stdout.write_all(recipe.artifact.generate()?.as_bytes())?;
                     stdout.write_all(recipe.provider.as_bytes())?;

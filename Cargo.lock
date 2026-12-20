@@ -299,6 +299,7 @@ version = "0.1.0"
 dependencies = [
  "link",
  "link-codegen",
+ "link-live",
  "syn 2.0.119",
  "tempfile",
  "toml_edit",

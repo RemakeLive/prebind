@@ -39,6 +39,12 @@ pub enum Event {
 pub type CounterStream = RemoteStream<u64, Event, Control>;
 pub type CounterServer = ChannelServer<Run, u64, Event, Control>;
 
+#[link::library(name = "ledger", version = 1)]
+pub trait Ledger {
+    fn deposit(&mut self, amount: u64) -> link::Result<u64>;
+    fn balance(&mut self) -> link::Result<u64>;
+}
+
 pub fn counter_server() -> link::Result<CounterServer> {
     let attempted = AtomicU64::new(0);
     let cancelled = AtomicU64::new(0);

@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 link = { path = "../link", default-features = false, features = ["distribution"] }
 link-codegen = { path = "../link-codegen" }
+link-live = { path = "../link-live" }
 syn = { version = "=2.0.119", features = ["full"] }
 tempfile = "=3.27.0"
 toml_edit = "=0.25.21"

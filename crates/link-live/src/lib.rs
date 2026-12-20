@@ -12,6 +12,7 @@ extern crate self as link_live;
 
 pub mod channel;
 mod live;
+pub mod modules;
 mod worker;
 
 pub use link_live_macros::{hot, state, view};

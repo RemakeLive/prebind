@@ -1,5 +1,8 @@
 # Async clients and live Rust providers
 
+For independent named modules, retained application-owned resources, and the
+Rust-only watcher, see [modular reload](modules.md).
+
 `link-live` works with the existing generated clients. `Worker::start` creates
 and owns the client on a dedicated thread; the client need not implement `Send`.
 The initialization call itself is synchronous.

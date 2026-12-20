@@ -43,7 +43,7 @@ pub(crate) fn parse(args: &[OsString]) -> io::Result<Options<'_>> {
     Ok(options)
 }
 
-fn label(value: &str) -> bool {
+pub(crate) fn label(value: &str) -> bool {
     value.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         && value
             .bytes()
@@ -75,6 +75,10 @@ fn rustc(args: &[&str]) -> io::Result<String> {
 
 pub(crate) fn host() -> io::Result<String> {
     let output = rustc(&["-vV"])?;
+    host_from(&output)
+}
+
+pub(crate) fn host_from(output: &str) -> io::Result<String> {
     output
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
@@ -131,49 +135,7 @@ pub(crate) fn run(options: Options<'_>) -> io::Result<()> {
     let bin = select_bin(&metadata, &manifest, options.bin.or(default_bin))?;
     let target_dir = ensure_tree(&root, &["target", "providers", &bin.replace('-', "_")])?;
     let filename = format!("{bin}{suffix}");
-    let expected = ensure_tree(&target_dir, &[target, "release"])?.join(&filename);
-    match fs::symlink_metadata(&expected) {
-        Ok(metadata) if symlink(&metadata) || !metadata.is_file() => {
-            return Err(invalid("Cargo executable path must be a regular file"));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let mut child = tool("cargo", "CARGO")
-        .current_dir(directory)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .args([
-            "build",
-            "--locked",
-            "--release",
-            "-j2",
-            "--target",
-            target,
-            "--bin",
-            bin,
-            "--message-format=json-render-diagnostics",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let reported = artifact(
-        BufReader::new(child.stdout.take().expect("piped Cargo stdout")),
-        &manifest,
-        bin,
-        &expected,
-    );
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "provider build for {target} failed: {status}"
-        )));
-    }
-    let source = regular_file(&reported?)?;
-    if source != expected {
-        return Err(invalid("unexpected Cargo executable location"));
-    }
+    let source = compile(&manifest, &target_dir, target, bin, Profile::Release)?;
     let (staged, digest) = stage(&source, &root, target, &filename)?;
     let display = staged
         .to_str()
@@ -185,6 +147,76 @@ pub(crate) fn run(options: Options<'_>) -> io::Result<()> {
     println!("target={target}");
     println!("size={}", fs::metadata(staged)?.len());
     Ok(())
+}
+
+pub(crate) enum Profile<'a> {
+    Release,
+    Watch(&'a [PathBuf]),
+}
+
+pub(crate) fn compile(
+    manifest: &Path,
+    target_dir: &Path,
+    target: &str,
+    bin: &str,
+    profile: Profile<'_>,
+) -> io::Result<PathBuf> {
+    let directory = manifest.parent().expect("absolute manifest path");
+    let (option, folder, sources) = match profile {
+        Profile::Release => ("--release", "release", None),
+        Profile::Watch(sources) => ("--offline", "debug", Some(sources)),
+    };
+    let suffix = if target.contains("-windows-") {
+        ".exe"
+    } else {
+        ""
+    };
+    let filename = format!("{bin}{suffix}");
+    let expected = ensure_tree(target_dir, &[target, folder])?.join(filename);
+    match fs::symlink_metadata(&expected) {
+        Ok(metadata) if symlink(&metadata) || !metadata.is_file() => {
+            return Err(invalid("Cargo executable path must be a regular file"));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut child = tool("cargo", "CARGO")
+        .current_dir(directory)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .args([
+            "build",
+            "--locked",
+            option,
+            "-j2",
+            "--target",
+            target,
+            "--bin",
+            bin,
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
+        .arg(manifest)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let reported = artifact(
+        BufReader::new(child.stdout.take().expect("piped Cargo stdout")),
+        manifest,
+        bin,
+        &expected,
+        sources,
+    );
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "provider build for {target} failed: {status}"
+        )));
+    }
+    let source = regular_file(&reported?)?;
+    if source != expected {
+        return Err(invalid("unexpected Cargo executable location"));
+    }
+    Ok(source)
 }
 
 pub(crate) fn workspace() -> io::Result<PathBuf> {
@@ -234,6 +266,7 @@ fn artifact(
     manifest: &Path,
     bin: &str,
     expected: &Path,
+    sources: Option<&[PathBuf]>,
 ) -> io::Result<PathBuf> {
     let mut reported = None;
     let mut duplicate = false;
@@ -254,6 +287,11 @@ fn artifact(
                     && binary(&event["target"])
                     && event["target"]["name"] == bin
                     && event["profile"]["test"] == false
+                    && sources.is_none_or(|paths| {
+                        paths
+                            .iter()
+                            .any(|path| same_path(&event["target"]["src_path"], path))
+                    })
                     && same_path(&event["executable"], expected) =>
             {
                 duplicate |= reported
@@ -302,7 +340,7 @@ pub(crate) fn regular_file(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
 }
 
-fn ensure_tree(root: &Path, components: &[&str]) -> io::Result<PathBuf> {
+pub(crate) fn ensure_tree(root: &Path, components: &[&str]) -> io::Result<PathBuf> {
     let mut path = root.to_owned();
     for component in components {
         path.push(component);
@@ -439,6 +477,7 @@ mod tests {
                 &manifest,
                 "expected",
                 &expected,
+                None,
             )
         };
         assert_eq!(select(event.clone()).unwrap(), expected);
@@ -453,7 +492,7 @@ mod tests {
             assert!(select(wrong).is_err());
         }
         let duplicate = format!("{event}\n{event}");
-        assert!(artifact(duplicate.as_bytes(), &manifest, "expected", &expected).is_err());
+        assert!(artifact(duplicate.as_bytes(), &manifest, "expected", &expected, None).is_err());
     }
 
     #[test]

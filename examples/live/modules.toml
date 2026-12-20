@@ -1,0 +1,18 @@
+format = 1
+manifest = "examples/live/Cargo.toml"
+
+[[module]]
+name = "counter"
+bin = "live-v1"
+sources = ["examples/live/src/bin/live-v1.rs", "examples/live/src/lib.rs"]
+
+[[module]]
+name = "preview"
+bin = "live-v2"
+sources = ["examples/live/src/bin/live-v2.rs", "examples/live/src/lib.rs"]
+depends = ["counter"]
+
+[[module]]
+name = "independent"
+bin = "live-fixture"
+sources = ["examples/live/src/bin/live-fixture.rs", "examples/live/src/lib.rs"]

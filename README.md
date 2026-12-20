@@ -23,9 +23,10 @@ only stages an executable; inspect and demo run the trusted provider.
 - **Shared interface:** declare a trait with `#[link::library]` and generate a
   client, service dispatcher, and direct wrapper. Use a pinned `Runtime` or
   resolve a registered provider by exact name and major version.
-- **Local installation:** put the exact target, path, and pin in
-  `package.metadata.link`, run `cargo link install --manifest-path PATH`, and
-  use `link::import!(catalog)` in the app. [Distribution guide](docs/distribution.md).
+- **Local installation:** use `cargo link add` to record a portable contract
+  and independently pinned executable, then `cargo link install` and
+  `link::import!` to consume it. Hand-authored legacy metadata still works.
+  See the [distribution guide](docs/distribution.md).
 - **Offline source generation:** `cargo link inspect PATH SHA256 > target/catalog.json`
   exports a normalized contract; `cargo link import target/catalog.json Imported`
   generates Rust source without running the provider.

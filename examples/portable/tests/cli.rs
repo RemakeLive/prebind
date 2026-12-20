@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -12,6 +13,12 @@ fn success(output: Output) -> Vec<u8> {
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
+}
+
+fn failure(output: Output, reason: &str) {
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(reason), "expected {reason:?} in {stderr}");
 }
 
 #[test]
@@ -134,9 +141,190 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
             .env("LINK_PORTABLE_BINDINGS", &bindings)
             .args(["run", "--locked", "--offline", "-j2", "--"])
             .arg(provider)
-            .arg(pin)
+            .arg(&pin)
             .output()?,
     );
     assert!(String::from_utf8_lossy(&output).contains("portable generated consumer: Zoë / Table"));
+    install_round_trip(
+        &command,
+        &cargo,
+        &host,
+        scratch.path(),
+        &artifact,
+        provider,
+        &pin,
+    )
+}
+
+fn install_round_trip(
+    command: &impl Fn(&str) -> Command,
+    cargo: &OsStr,
+    host: &Path,
+    project: &Path,
+    artifact: &Path,
+    provider: &Path,
+    pin: &str,
+) -> io::Result<()> {
+    let original = include_str!("../consumer/Cargo.toml")
+        .replace("../../../crates/link", "../../crates/link")
+        .replace(", default-features = false, features = [\"macros\"]", "")
+        + "\n# The build script only needs the SDK's distribution reader.\n[build-dependencies]\nlink = { path = \"../../crates/link\", default-features = false, features = [\"distribution\"] }\n\n[package.metadata.other] # keep this comment\nvalue = 42 # keep this value\n";
+    let manifest = project.join("Cargo.toml");
+    fs::write(&manifest, &original)?;
+    let add = |path: &Path, pin: &str| {
+        command("add")
+            .arg("users")
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .arg("--contract")
+            .arg(artifact)
+            .arg("--provider")
+            .arg(path)
+            .arg("--sha256")
+            .arg(pin)
+            .output()
+    };
+    let cli = |action: &str| {
+        command(action)
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .output()
+    };
+    let remove = || {
+        command("remove")
+            .arg("users")
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .output()
+    };
+    let fake = project.join("not-an-executable");
+    fs::write(
+        &fake,
+        b"local file for verifying that add does not execute the provider",
+    )?;
+    success(add(&fake, &link::digest(&fake)?)?);
+    assert!(!project.join(".link").exists());
+    success(remove()?);
+    let empty_manifest = fs::read(&manifest)?;
+    failure(add(provider, &"0".repeat(64))?, "configured pin mismatch");
+    assert_eq!(fs::read(&manifest)?, empty_manifest);
+
+    // The named artifact only requires a subset of the actual provider methods.
+    let mut subset: link::Value = link::serde_json::from_slice(&fs::read(artifact)?)?;
+    subset["methods"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|method| method["name"] != "selection");
+    let artifact_bytes = link::serde_json::to_vec_pretty(&subset)?;
+    fs::write(artifact, &artifact_bytes)?;
+    success(add(provider, pin)?);
+    let manifest_text = fs::read_to_string(&manifest)?;
+    assert!(manifest_text
+        .contains("[package.metadata.other] # keep this comment\nvalue = 42 # keep this value"));
+    assert!(
+        manifest_text.starts_with(&original[..original.find("[package.metadata.other]").unwrap()])
+    );
+    let first = fs::read(&manifest)?;
+    failure(add(provider, pin)?, "already configured");
+    assert_eq!(fs::read(&manifest)?, first);
+    success(cli("install")?);
+    success(cli("doctor")?);
+
+    let lock_file = project.join(".link/link.lock");
+    let lock: link::Value = link::serde_json::from_slice(&fs::read(&lock_file)?)?;
+    let generation = lock["generation"].as_str().unwrap();
+    let bindings = project.join(".link/bindings").join(generation);
+    let installed_contract = bindings.join("users.portable.json");
+    let source = bindings.join("users.rs");
+    let provider_copy = project
+        .join(".link")
+        .join(lock["index"]["entries"][0]["path"].as_str().unwrap());
+    assert_eq!(fs::read(&installed_contract)?, artifact_bytes);
+    let generated = fs::read_to_string(&source)?;
+    assert!(generated.contains("pub type UserId") && generated.contains("pub struct Product"));
+    assert!(generated.contains("requested: UserId, fallback: UserId"));
+    assert!(!generated.contains("fn selection"));
+
+    fs::write(
+        project.join("build.rs"),
+        include_str!("../../installed/build.rs"),
+    )?;
+    let main = r#"
+#![forbid(unsafe_code)]
+link::import!(users);
+
+fn main() -> link::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut api = users::installed(root)?.resolve::<users::UsersClient>(std::time::Duration::from_secs(5))?;
+    assert_eq!(api.lookup(42, 99)?.unwrap().id, 42);
+    assert_eq!(api.lookup(0, 0)?, Err(users::LookupError::Missing));
+    let product: users::Product = api.product(7)?;
+    println!("installed portable: {}", product.name);
+    Ok(())
+}
+"#;
+    fs::write(project.join("src/main.rs"), main)?;
+    let run = || {
+        Command::new(cargo)
+            .current_dir(project)
+            .env("CARGO_TARGET_DIR", host)
+            .args(["run", "--locked", "--offline", "-j2"])
+            .output()
+    };
+    assert!(String::from_utf8_lossy(&success(run()?)).contains("installed portable: Table"));
+    let program = host.join("debug").join(format!(
+        "link-portable-consumer{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+
+    fs::write(artifact, b"changed portable source")?;
+    failure(cli("doctor")?, "portable contract pin mismatch");
+    failure(cli("install")?, "portable contract pin mismatch");
+    fs::write(artifact, &artifact_bytes)?;
+    for path in [&installed_contract, &source] {
+        let original = fs::read(path)?;
+        let permissions = fs::metadata(path)?.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::write(path, b"tampered installed asset")?;
+        failure(cli("doctor")?, "installed file digest mismatch");
+        failure(
+            Command::new(&program).output()?,
+            "installed file digest mismatch",
+        );
+        fs::write(path, original)?;
+        fs::set_permissions(path, permissions)?;
+    }
+    fs::write(&manifest, manifest_text.replace(pin, &"0".repeat(64)))?;
+    failure(cli("doctor")?, "configured pin mismatch");
+    fs::write(&manifest, &manifest_text)?;
+    success(cli("doctor")?);
+
+    success(remove()?);
+    assert!(fs::read_to_string(&manifest)?.contains("[package.metadata.link]"));
+    failure(cli("doctor")?, "installed names differ");
+    success(cli("install")?);
+    success(cli("doctor")?);
+    assert!(provider_copy.exists());
+    failure(
+        Command::new(&program).output()?,
+        "installed generation changed",
+    );
+    fs::write(
+        project.join("src/main.rs"),
+        r#"
+fn main() -> link::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let registry = link::Registry::installed(root)?;
+    let result = registry.dynamic("users", 1, std::time::Duration::from_secs(1));
+    assert!(matches!(result, Err(err) if err.kind() == std::io::ErrorKind::NotFound));
+    Ok(())
+}
+"#,
+    )?;
+    success(run()?);
     Ok(())
 }

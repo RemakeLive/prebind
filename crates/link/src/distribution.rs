@@ -42,6 +42,8 @@ pub struct Installed {
     pub sha256: String,
     pub schema_sha256: String,
     pub source_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_sha256: Option<String>,
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -83,7 +85,6 @@ impl Lock {
             || !target
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            || index.entries.is_empty()
             || index.entries.len() > MAX_INSTALLS
             || !valid_pin(&index.root_sha256)
             || self.generation != hash(&crate::serde_json::to_vec(index)?)
@@ -100,6 +101,10 @@ impl Lock {
                 || !valid_pin(&entry.sha256)
                 || !valid_pin(&entry.schema_sha256)
                 || !valid_pin(&entry.source_sha256)
+                || entry
+                    .contract_sha256
+                    .as_deref()
+                    .is_some_and(|pin| !valid_pin(pin))
                 || entry.path != relative_artifact(target, &entry.name, &entry.sha256)
             {
                 return Err(invalid("invalid or duplicate Link lock entry"));
@@ -142,6 +147,14 @@ impl Lock {
                 MAX_SOURCE,
                 &entry.source_sha256,
             )?;
+            if let Some(pin) = &entry.contract_sha256 {
+                check_asset(
+                    root,
+                    &dir.join(format!("{}.portable.json", entry.name)),
+                    MAX_FRAME,
+                    pin,
+                )?;
+            }
             let mut contract: Contract = crate::serde_json::from_slice(&schema)?;
             contract.normalize()?;
             if contract.name != entry.name || contract.version != entry.version {
@@ -258,6 +271,12 @@ pub fn installed_bindings(root: &Path) -> Result<()> {
             "rerun-if-changed",
             &dir.join(format!("{}.json", entry.name)),
         )?;
+        if entry.contract_sha256.is_some() {
+            cargo_path(
+                "rerun-if-changed",
+                &dir.join(format!("{}.portable.json", entry.name)),
+            )?;
+        }
         // The validated module name is also the compile-time selector.
         let text = directive_path(&path)?;
         println!("cargo:rustc-env=LINK_BINDING_{}={text}", entry.name);

@@ -7,4 +7,4 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
+link = { path = "../../../crates/link", default-features = false, features = ["macros"] }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use link::distribution::{
 };
 use link::serde::Deserialize;
 use link::{serde_json, Runtime, Value, MAX_FRAME, PROTOCOL_VERSION};
+use link_codegen::Artifact;
 
 use crate::{build, import, invalid, usage};
 
@@ -18,6 +19,8 @@ use crate::{build, import, invalid, usage};
 struct Provider {
     version: u32,
     api: String,
+    contract: Option<PathBuf>,
+    contract_sha256: Option<String>,
     targets: BTreeMap<String, Target>,
 }
 
@@ -34,6 +37,66 @@ struct Configured {
     api: String,
     source: PathBuf,
     pin: String,
+    named: Option<Named>,
+}
+
+pub(crate) struct Named {
+    pub artifact: Artifact,
+    pub sha256: String,
+    pub path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl Named {
+    pub(crate) fn read(path: &Path, pin: Option<&str>) -> io::Result<Self> {
+        let path = build::regular_file(path)?;
+        let mut bytes = Vec::new();
+        fs::File::open(&path)?
+            .take((link_codegen::MAX_INPUT + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > link_codegen::MAX_INPUT {
+            return Err(invalid("portable contract exceeds 1 MiB"));
+        }
+        let sha256 = hash(&bytes);
+        if pin.is_some_and(|pin| !sha256.eq_ignore_ascii_case(pin)) {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "portable contract pin mismatch",
+            ));
+        }
+        let artifact = Artifact::parse(&bytes)?;
+        Ok(Self {
+            artifact,
+            sha256,
+            path,
+            bytes,
+        })
+    }
+}
+
+pub(crate) fn module_name(name: &str) -> io::Result<()> {
+    if !distribution::module_name(name) {
+        return Err(invalid(
+            "provider name must be a lowercase Rust module identifier",
+        ));
+    }
+    import::ident(name)?;
+    Ok(())
+}
+
+pub(crate) fn verify_provider(path: &Path, pin: &str, name: &str) -> io::Result<(PathBuf, String)> {
+    if path.as_os_str().is_empty() || !distribution::valid_pin(pin) {
+        return Err(invalid(format!("invalid path or pin for {name}")));
+    }
+    let path = build::regular_file(path)?;
+    let pin = pin.to_ascii_lowercase();
+    if link::digest(&path)? != pin {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            format!("configured pin mismatch for {name}"),
+        ));
+    }
+    Ok((path, pin))
 }
 
 pub fn manifest(args: &[OsString], required: bool) -> io::Result<&Path> {
@@ -44,7 +107,7 @@ pub fn manifest(args: &[OsString], required: bool) -> io::Result<&Path> {
     }
 }
 
-fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Vec<Configured>)> {
+fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Option<Vec<Configured>>)> {
     let manifest = build::regular_file(&std::env::current_dir()?.join(manifest))?;
     let root = manifest.parent().expect("absolute manifest").to_path_buf();
     let metadata = build::tool("cargo", "CARGO")
@@ -81,51 +144,64 @@ fn configuration(manifest: &Path, host: &str) -> io::Result<(PathBuf, Vec<Config
         })
         .ok_or_else(|| invalid("expected a Cargo package manifest, not a virtual workspace"))?;
     let Some(value) = package["metadata"].get("link") else {
-        return Ok((root, Vec::new()));
+        return Ok((root, None));
     };
     let providers: BTreeMap<String, Provider> = serde_json::from_value(value.clone())?;
-    if providers.is_empty() || providers.len() > MAX_INSTALLS {
-        return Err(invalid("expected 1–32 Link providers"));
+    if providers.len() > MAX_INSTALLS {
+        return Err(invalid("expected at most 32 Link providers"));
     }
     let mut configured = Vec::new();
     for (name, provider) in providers {
-        if !distribution::module_name(&name) || provider.version == 0 {
-            return Err(invalid("provider name must be a lowercase Rust module identifier and version must be positive"));
+        module_name(&name)?;
+        if provider.version == 0 {
+            return Err(invalid("provider version must be positive"));
         }
-        import::ident(&name)?;
         import::ident(&provider.api)?;
+        let named = match (&provider.contract, provider.contract_sha256.as_deref()) {
+            (None, None) => None,
+            (Some(path), Some(pin))
+                if !path.as_os_str().is_empty() && distribution::valid_pin(pin) =>
+            {
+                let named = Named::read(&root.join(path), Some(pin))?;
+                let artifact = &named.artifact;
+                if artifact.name != name
+                    || artifact.version != provider.version
+                    || artifact.api != provider.api
+                {
+                    return Err(invalid(format!(
+                        "portable contract identity does not match metadata for {name}"
+                    )));
+                }
+                Some(named)
+            }
+            _ => {
+                return Err(invalid(
+                    "expected both a portable contract path and its SHA-256 pin",
+                ))
+            }
+        };
         let target = provider
             .targets
             .get(host)
             .ok_or_else(|| invalid(format!("no target {host} for {name}")))?;
-        if target.path.as_os_str().is_empty() || !distribution::valid_pin(&target.sha256) {
-            return Err(invalid(format!("invalid path or pin for {name}")));
-        }
-        let source = build::regular_file(&root.join(&target.path))?;
-        let pin = target.sha256.to_ascii_lowercase();
-        if link::digest(&source)? != pin {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                format!("configured pin mismatch for {name}"),
-            ));
-        }
+        let (source, pin) = verify_provider(&root.join(&target.path), &target.sha256, &name)?;
         configured.push(Configured {
             name,
             version: provider.version,
             api: provider.api,
             source,
             pin,
+            named,
         });
     }
-    Ok((root, configured))
+    Ok((root, Some(configured)))
 }
 
 pub fn install(manifest: &Path) -> io::Result<()> {
     let host = current_host()?;
     let (root, configured) = configuration(manifest, &host)?;
-    if configured.is_empty() {
-        return Err(invalid("no package.metadata.link providers configured"));
-    }
+    let configured =
+        configured.ok_or_else(|| invalid("no package.metadata.link table configured"))?;
     let managed = private_tree(&root, Path::new(".link"))?;
     let lock_path = managed.join("link.lock");
     let old = match fs::symlink_metadata(&lock_path) {
@@ -161,8 +237,19 @@ pub fn install(manifest: &Path) -> io::Result<()> {
                 provider.version
             )));
         }
-        let schema = serde_json::to_vec(contract)?;
-        let source = import::generate(contract.clone(), &provider.api)?.into_bytes();
+        let (schema, source) = if let Some(named) = &provider.named {
+            let expected = named.artifact.contract()?;
+            runtime.require(expected.clone())?;
+            (
+                serde_json::to_vec(&expected)?,
+                named.artifact.generate()?.into_bytes(),
+            )
+        } else {
+            (
+                serde_json::to_vec(contract)?,
+                import::generate(contract.clone(), &provider.api)?.into_bytes(),
+            )
+        };
         if schema.len() > MAX_FRAME || source.len() > MAX_SOURCE {
             return Err(invalid("generated installation assets exceed size limit"));
         }
@@ -175,10 +262,14 @@ pub fn install(manifest: &Path) -> io::Result<()> {
             sha256: provider.pin,
             schema_sha256: hash(&schema),
             source_sha256: hash(&source),
+            contract_sha256: provider.named.as_ref().map(|named| named.sha256.clone()),
             name: name.clone(),
         });
         files.push((format!("{name}.json"), schema));
         files.push((format!("{name}.rs"), source));
+        if let Some(named) = provider.named {
+            files.push((format!("{name}.portable.json"), named.bytes));
+        }
     }
     let lock = Lock::new(Index {
         format: LOCK_FORMAT,
@@ -227,7 +318,7 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
         .unwrap_or_else(|| "unavailable".into());
     println!("host={host}\nprotocol={PROTOCOL_VERSION}\nbun={bun}");
     let (root, configured) = configuration(manifest, &host)?;
-    if configured.is_empty() {
+    let Some(configured) = configured else {
         match fs::symlink_metadata(root.join(".link/link.lock")) {
             Ok(_) => {
                 return Err(invalid(
@@ -239,7 +330,7 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
         }
         println!("installation=not configured");
         return Ok(());
-    }
+    };
     let lock = Lock::read(&root, &host)?;
     if lock.index.entries.len() != configured.len() {
         return Err(invalid("installed names differ from package metadata"));
@@ -249,16 +340,30 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
             || entry.version != provider.version
             || entry.api != provider.api
             || entry.sha256 != provider.pin
+            || entry.contract_sha256.as_deref()
+                != provider.named.as_ref().map(|named| named.sha256.as_str())
         {
             return Err(invalid(format!("stale installation for {}", provider.name)));
         }
     }
-    for (contract, entry) in lock
+    for ((contract, entry), provider) in lock
         .verify(&root, true)?
         .into_iter()
         .zip(&lock.index.entries)
+        .zip(configured)
     {
-        if hash(import::generate(contract, &entry.api)?.as_bytes()) != entry.source_sha256 {
+        let source = if let Some(named) = provider.named {
+            if named.artifact.contract()? != contract {
+                return Err(invalid(format!(
+                    "installed wire schema differs from portable contract for {}",
+                    entry.name
+                )));
+            }
+            named.artifact.generate()?
+        } else {
+            import::generate(contract, &entry.api)?
+        };
+        if hash(source.as_bytes()) != entry.source_sha256 {
             return Err(invalid(format!(
                 "generated bindings are stale for {}",
                 entry.name
@@ -269,7 +374,7 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn current_host() -> io::Result<String> {
+pub(crate) fn current_host() -> io::Result<String> {
     let host = build::host()?;
     if host != distribution::TARGET {
         return Err(invalid("builder target differs from rustc host"));

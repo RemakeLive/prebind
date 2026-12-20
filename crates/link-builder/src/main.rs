@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod edit;
 mod import;
 mod install;
 mod portable;
@@ -18,6 +19,10 @@ fn main() -> io::Result<()> {
     match args.as_slice() {
         [cmd, args @ ..] if cmd == "build" => build::run(build::parse(args)?),
         [cmd, args @ ..] if cmd == "install" => install::install(install::manifest(args, true)?),
+        [cmd, args @ ..] if cmd == "add" => edit::add(args),
+        [cmd, name, args @ ..] if cmd == "remove" => {
+            edit::remove(name, install::manifest(args, true)?)
+        }
         [cmd, args @ ..] if cmd == "doctor" => install::doctor(install::manifest(args, false)?),
         [cmd, args @ ..] if cmd == "dev" => bun_script(args, false),
         [cmd, args @ ..] if cmd == "bench" => bun_script(args, true),
@@ -114,5 +119,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs TraitName PACKAGE_VERSION | generate FILE.json | diff OLD NEW | test FILE.json [EXE PIN] | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | bench [probe|resources|common]")
+        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs TraitName PACKAGE_VERSION | generate FILE.json | diff OLD NEW | test FILE.json [EXE PIN] | add NAME --manifest-path PATH --contract FILE --provider EXE --sha256 PIN | remove NAME --manifest-path PATH | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | bench [probe|resources|common]")
 }

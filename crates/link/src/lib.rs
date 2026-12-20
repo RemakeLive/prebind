@@ -1,19 +1,23 @@
 #![forbid(unsafe_code)]
 //! Typed owned values over a local service or an explicitly trusted child process.
-//!
-//! ```compile_fail,E0308
-//! use link::{library, Result};
-//! #[library(name = "math", version = 1)]
-//! pub trait Math { fn double(&mut self, n: u64) -> Result<u64>; }
-//! fn wrong(api: &mut MathClient) { let _ = api.double(String::new()); }
-//! ```
-//!
-//! ```compile_fail,E0308
-//! use link::{library, Result};
-//! #[library(name = "math", version = 1)]
-//! pub trait Math { fn double(&mut self, n: u64) -> Result<u64>; }
-//! fn wrong(api: &mut MathClient) { let _ = api.double_many(vec![7_u64]); }
-//! ```
+#![cfg_attr(
+    feature = "macros",
+    doc = r#"
+```compile_fail,E0308
+use link::{library, Result};
+#[library(name = "math", version = 1)]
+pub trait Math { fn double(&mut self, n: u64) -> Result<u64>; }
+fn wrong(api: &mut MathClient) { let _ = api.double(String::new()); }
+```
+
+```compile_fail,E0308
+use link::{library, Result};
+#[library(name = "math", version = 1)]
+pub trait Math { fn double(&mut self, n: u64) -> Result<u64>; }
+fn wrong(api: &mut MathClient) { let _ = api.double_many(vec![7_u64]); }
+```
+"#
+)]
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 compile_error!("link supports Linux and Windows");
@@ -23,6 +27,7 @@ pub mod binary;
 mod bytes;
 mod contract;
 #[doc(hidden)]
+#[cfg(feature = "distribution")]
 pub mod distribution;
 mod registry;
 mod runtime;
@@ -31,7 +36,9 @@ mod transport;
 pub use binary::{dispatch_binary, BinaryDispatcher, BinaryTransport, MAX_BATCH};
 pub use bytes::Bytes;
 pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
+#[cfg(feature = "distribution")]
 pub use distribution::installed_bindings;
+#[cfg(feature = "macros")]
 pub use link_macros::{data, error, library, LinkType};
 pub use registry::{Client, Registry};
 pub use runtime::{digest, serve, serve_io, Runtime};
@@ -43,6 +50,7 @@ pub use transport::MAX_FRAME;
 pub const PROTOCOL_VERSION: u32 = transport::PROTOCOL;
 
 /// Include a provider module selected by [`installed_bindings`] in the build script.
+#[cfg(all(feature = "distribution", feature = "macros"))]
 #[macro_export]
 macro_rules! import {
     ($name:ident) => {
@@ -57,6 +65,7 @@ macro_rules! import {
 }
 
 #[doc(hidden)]
+#[cfg(feature = "macros")]
 pub use contract::dto_schema;
 
 /// Result returned by both generated clients and provider methods.

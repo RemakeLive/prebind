@@ -4,6 +4,52 @@ Run these commands from the `linux-link` checkout. This is a local installer;
 it does not download providers, publish anything, or search for a matching
 binary. Building the Rust tools requires their normal Cargo dependencies.
 
+## Add a portable contract
+
+Export the named artifact and stage the executable separately:
+
+```sh
+mkdir -p target
+cargo link export examples/portable/src/lib.rs Users 1.0.0 > target/users.json
+cargo link build --manifest-path examples/portable/Cargo.toml --bin link-portable-example
+cargo link add users --manifest-path APP/Cargo.toml --contract target/users.json \
+  --provider EXE --sha256 PIN
+cargo link install --manifest-path APP/Cargo.toml
+cargo link doctor --manifest-path APP/Cargo.toml
+```
+
+Use a package manifest with an existing `Cargo.lock`, and the reviewed
+`artifact=` and `sha256=` from the local provider build for `EXE` and `PIN`.
+`add` verifies the executable pin and validates the portable artifact before
+editing only `package.metadata.link.users`. It computes the contract digest
+from the local file and records `contract` and `contract_sha256` separately
+from the executable path and pin. Review the contract independently; this
+digest identifies its bytes and does not authenticate it. Paths passed to
+`add` are relative to the command's working directory; stored relative paths
+are relative to the consumer manifest. `add` does not launch anything,
+change dependencies, or overwrite an existing target.
+
+Use the [build script](../examples/installed/build.rs) and depend on `link`
+as described below. `link::import!(users)` exposes `users::UsersClient`;
+`users::installed(root)` requires the same generation that was compiled into
+the app. Installation preserves original nominal types, aliases, docs and
+argument order, verifying all required wire signatures while allowing extra
+provider methods. The consumer does not compile the generator or engine.
+
+To remove the provider:
+
+```sh
+cargo link remove users --manifest-path APP/Cargo.toml
+cargo link install --manifest-path APP/Cargo.toml
+```
+
+`remove` edits only the selected metadata entry. `install` activates the
+change, including an empty registry when the last entry is removed. It does
+not delete old artifacts and cannot revoke a provider already opened by a
+running process. A previously compiled `users::installed` call rejects the
+new generation; remove the corresponding `import!` from the app before
+rebuilding.
+
 ## Install and run the catalog template
 
 1. Run `cargo link build`. It stages a provider without launching it.
@@ -55,20 +101,27 @@ bindings. For applications using separately shared traits or dynamic
 contracts, `link::Registry::installed(root)` opens the current generation.
 Both register only explicit IPC entries; there is no fallback to native.
 
+`link` defaults to `macros` and `distribution`. An installed application's
+normal dependency needs both to use `link::import!`; its build dependency
+can enable only `distribution` to run `installed_bindings`. For code
+generated with `cargo link generate` and an explicitly selected executable,
+use `default-features = false, features = ["macros"]`. For the runtime
+without generation or installation helpers, use `default-features = false`.
+
 ## What gets published locally
 
 Installation reads Cargo metadata offline with the existing Cargo lockfile.
-It allows 1–32 distinct lowercase Rust module names (up to 64 characters)
+It allows up to 32 distinct lowercase Rust module names (up to 64 characters)
 and requires an exact entry for the Rust host triple. It checks all configured
 source pins before launching any provider. Each executable is copied without
 clobbering into the package's `.link/artifacts/<target>/<pin>/`; the verified
 copy is launched with a five-second handshake deadline to check the name,
 major version, and normalized schema.
 
-Generated Rust and JSON schemas are stored under
+Generated Rust, wire schemas, and any named contract artifacts are stored under
 `.link/bindings/<generation>/`. The single atomically replaced
 `.link/link.lock` selects the complete generation and records the target,
-artifact pins, and schema and source hashes. A failed install leaves the old
+artifact pins, and schema, source and named contract hashes. A failed install leaves the old
 lock and generation active; it may leave unused immutable artifacts.
 Rebuild consumers after a successful update. Separate checkouts are
 recommended for different host triples. An unrelated or malformed lock

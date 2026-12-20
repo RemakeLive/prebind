@@ -1,4 +1,6 @@
+#[cfg(feature = "macros")]
 use std::any::TypeId;
+#[cfg(feature = "macros")]
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
@@ -9,11 +11,13 @@ use crate::{Result, Value};
 
 const MAX_SCHEMA_DEPTH: usize = 64;
 
+#[cfg(feature = "macros")]
 thread_local! {
     static SCHEMA_PATH: RefCell<Vec<TypeId>> = const { RefCell::new(Vec::new()) };
 }
 
 #[doc(hidden)]
+#[cfg(feature = "macros")]
 pub fn dto_schema<T: 'static>(schema: impl FnOnce() -> Type) -> Type {
     struct Entry;
     impl Drop for Entry {

@@ -3,7 +3,7 @@
 **One Rust implementation, one portable contract, multiple generated bindings.**
 
 Direction:
-`Rust trait + DTOs -> versioned, language-neutral contract artifact -> Rust generator + conformance fixtures -> future Node-API (napi-rs) / Python (PyO3 + maturin) generators or independent IPC clients`.
+`Rust trait or exported free functions + DTOs -> versioned, language-neutral contract artifact -> Rust generator + conformance fixtures -> future Node-API (napi-rs) / Python (PyO3 + maturin) generators or independent IPC clients`.
 The project has reached a Rust integration app. Measurements and language
 bindings are separate milestones. No cross-language generators, supported
 addons, or wheels are shipped today.
@@ -20,6 +20,9 @@ addons, or wheels are shipped today.
   exposes that order instead. The [named portable artifact](portable.md)
   retains aliases, declaration order and documentation. The typed runtime
   uses numeric method IDs from the negotiated contract only for that session.
+- [Inline module exports](portable.md#export-free-functions) lower plain
+  Rust functions to the same contract as traits. An explicit concrete
+  specialization is a separate method; no generic inference crosses the wire.
 - Protocol 2 uses [JSON for the handshake and dynamic calls and MessagePack for
   typed calls](contracts.md). Ordinary provider failures carry a message that
   becomes `io::Error`; typed domain errors use `link::Outcome`.

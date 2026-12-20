@@ -43,6 +43,62 @@ Documentation and package version changes and ordinary method additions are
 compatible. A new method that replaces a generated `*_many` helper is a break.
 Unsupported artifact formats or wire protocol versions fail validation.
 
+## Export free functions
+
+Instead of writing a trait, author one inline public module in a self-contained
+source file. Only explicitly marked public functions are exported:
+
+```rust
+#[link::exports(name = "math", version = 1, api = Math)]
+pub mod math {
+    #[link::export]
+    pub fn add(a: u64, b: u64) -> u64 {
+        a.saturating_add(b)
+    }
+
+    #[link::export(name = echo_u64, ty = u64)]
+    #[link::export(name = echo_text, ty = Vec<String>)]
+    pub fn echo<T>(value: T) -> T {
+        value
+    }
+}
+```
+
+The macro retains the Rust functions and generates `math::Math`,
+`MathProvider`, `MathDirect`, `MathService`, and `MathClient`. For direct
+calls use `math::MathDirect(math::MathProvider)`; for a subprocess use
+`link::serve(math::MathService(math::MathProvider))`. Plain return values
+(including unit) become successful calls. `Result<T, E>` from the Rust
+prelude, or `link::Outcome<T, E>`, remains a domain result inside the call.
+Spell `link::Result<T>` explicitly for an outer call error.
+
+The [complete Math fixture](../examples/portable/src/math.rs) also uses
+local DTOs, an error enum, aliases, private function helpers, and substitution
+inside owned containers. To generate and check its portable interface:
+
+```sh
+mkdir -p target
+cargo link export examples/portable/src/math.rs Math 1.0.0 > target/math.json
+cargo link generate target/math.json > target/math.rs
+cargo link test target/math.json
+cargo link build --manifest-path examples/portable/Cargo.toml --bin link-exported-math
+cargo link test target/math.json EXE PIN
+```
+
+Use the staged executable and its independently authorized pin for `EXE PIN`.
+The [portable integration tests](../examples/portable/tests/cli.rs) run
+the same assertions directly, over pinned IPC, and from a standalone
+offline consumer generated from `math.json`.
+
+Specializations name one concrete owned type for one unconstrained type
+parameter. Each becomes its own method in attribute order; the contract
+does not expose a generic function or infer overloads. Bounds, where clauses,
+lifetime and const generics, borrowed types, async or unsafe exports, and
+external modules are unsupported. The provider compiles as ordinary Rust
+with unsafe code forbidden in the module. Offline export parses signatures
+and declarations without building or executing bodies, and does not include
+implementation code in the artifact.
+
 ## Artifact and source rules
 
 - The artifact has separate format, wire protocol, library major, and SemVer
@@ -62,15 +118,16 @@ Unsupported artifact formats or wire protocol versions fail validation.
   multi-field variant. Lowering to the existing wire contract strips names of
   DTO types and canonicalizes argument and field order. Nothing changes on
   the wire. For mappings and limits see [typed contracts](contracts.md).
-- Source accepts one public `#[link::library]` trait with synchronous
-  `&mut self` methods, public `#[link::data]` records and enums,
+- Source accepts the inline module above, or one public `#[link::library]`
+  trait with synchronous `&mut self` methods. Both allow public
+  `#[link::data]` records and enums,
   `#[link::error]` enums, and `pub type` aliases. A small allowlist of Link
   and standard-library type paths and imports is supported. Standard derives
   are not part of the portable artifact; generation supplies its own. Default
   method bodies are parsed but omitted, not evaluated or expanded.
 - There is no Cargo build, macro expansion, external module/type resolution,
-  custom Serde, `cfg`, generics, borrowed values, or trait-associated types in
-  export. Unsupported declarations fail closed rather than being guessed.
+  custom Serde, conditional interface declarations, borrowed values, or
+  trait-associated types in export. Unsupported declarations fail closed.
   File inputs are capped at 1 MiB, and unknown fields, unknown references,
   cycles, invalid identifiers, and excessive depth or expansion are rejected.
 

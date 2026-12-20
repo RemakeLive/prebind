@@ -124,5 +124,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs TraitName PACKAGE_VERSION | generate FILE.json | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client|provider] | add NAME --manifest-path PATH --contract FILE --provider EXE --sha256 PIN | remove NAME --manifest-path PATH | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--once] | bench [probe|resources|common]")
+        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client|provider] | add NAME --manifest-path PATH --contract FILE --provider EXE --sha256 PIN | remove NAME --manifest-path PATH | install --manifest-path PATH | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--once] | bench [probe|resources|common]")
 }

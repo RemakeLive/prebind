@@ -22,7 +22,10 @@ only stages an executable; inspect and demo run the trusted provider.
 
 - **Shared interface:** declare a trait with `#[link::library]` and generate a
   client, service dispatcher, and direct wrapper. Use a pinned `Runtime` or
-  resolve a registered provider by exact name and major version.
+  resolve a registered provider by exact name and major version. Alternatively,
+  mark free functions with `#[link::export]` inside an inline `#[link::exports]`
+  module, with [explicit concrete specializations](docs/portable.md#export-free-functions)
+  for generic functions.
 - **Local installation:** use `cargo link add` to record a portable contract
   and independently pinned executable, then `cargo link install` and
   `link::import!` to consume it. Hand-authored legacy metadata still works.
@@ -30,8 +33,8 @@ only stages an executable; inspect and demo run the trusted provider.
 - **Offline source generation:** `cargo link inspect PATH SHA256 > target/catalog.json`
   exports a normalized contract; `cargo link import target/catalog.json Imported`
   generates Rust source without running the provider.
-- **Portable source export:** `cargo link export SOURCE.rs TraitName PACKAGE_VERSION`
-  reads interface declarations without building or launching a provider.
+- **Portable source export:** `cargo link export SOURCE.rs ApiName PACKAGE_VERSION`
+  reads either frontend without building or launching a provider.
   `cargo link generate FILE.json` emits Rust bindings from the named artifact.
 
 Typed protocol 2 calls use MessagePack with raw `link::Bytes`, cached method

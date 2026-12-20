@@ -6,6 +6,27 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "../src/math.rs"]
+mod math_source;
+use math_source::math;
+
+#[path = "fixtures/math_calls.rs"]
+mod math_calls;
+
+#[test]
+fn exported_functions_share_direct_and_pinned_behavior() -> io::Result<()> {
+    let mut direct = math::MathDirect(math::MathProvider);
+    math_calls::check!(direct);
+    let provider = Path::new(env!("CARGO_BIN_EXE_link-exported-math"));
+    let mut remote = math::MathClient::resolve(link::Runtime::spawn(
+        provider,
+        &link::digest(provider)?,
+        std::time::Duration::from_secs(5),
+    )?)?;
+    math_calls::check!(remote);
+    Ok(())
+}
+
 fn success(output: Output) -> Vec<u8> {
     assert!(
         output.status.success(),
@@ -145,6 +166,7 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
             .output()?,
     );
     assert!(String::from_utf8_lossy(&output).contains("portable generated consumer: Zoë / Table"));
+    exported_module_round_trip(&command, &cargo, &host, scratch.path(), example)?;
     install_round_trip(
         &command,
         &cargo,
@@ -154,6 +176,72 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
         provider,
         &pin,
     )
+}
+
+fn exported_module_round_trip(
+    command: &impl Fn(&str) -> Command,
+    cargo: &OsStr,
+    host: &Path,
+    project: &Path,
+    example: &Path,
+) -> io::Result<()> {
+    let artifact = project.join("math.json");
+    let json = success(
+        command("export")
+            .arg(example.join("src/math.rs"))
+            .args(["Math", "1.0.0"])
+            .output()?,
+    );
+    assert!(!String::from_utf8_lossy(&json).contains("saturating_add"));
+    fs::write(&artifact, json)?;
+    let provider = Path::new(env!("CARGO_BIN_EXE_link-exported-math"));
+    let pin = link::digest(provider)?;
+    success(
+        command("test")
+            .arg(&artifact)
+            .arg(provider)
+            .arg(&pin)
+            .output()?,
+    );
+    let generated = success(command("generate").arg(&artifact).output()?);
+    let math = project.join("src/math.rs");
+    fs::write(&math, generated)?;
+    fs::write(
+        project.join("src/math_calls.rs"),
+        include_bytes!("fixtures/math_calls.rs"),
+    )?;
+    fs::write(
+        project.join("src/main.rs"),
+        r#"
+#![forbid(unsafe_code)]
+pub mod math;
+mod math_calls;
+
+fn main() -> link::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut consumer = math::MathClient::resolve(link::Runtime::spawn(
+        std::path::Path::new(&args[0]), args[1].to_str().unwrap(), std::time::Duration::from_secs(5),
+    )?)?;
+    math_calls::check!(consumer);
+    println!("offline generated Math client passed");
+    Ok(())
+}
+"#,
+    )?;
+    let run = success(
+        Command::new(cargo)
+            .current_dir(project)
+            .env("CARGO_TARGET_DIR", host)
+            .args(["run", "--locked", "--offline", "-j2", "--"])
+            .arg(provider)
+            .arg(pin)
+            .output()?,
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run).trim(),
+        "offline generated Math client passed"
+    );
+    Ok(())
 }
 
 fn install_round_trip(

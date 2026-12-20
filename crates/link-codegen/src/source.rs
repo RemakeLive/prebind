@@ -9,6 +9,10 @@ use syn::{
 
 use super::*;
 
+#[allow(dead_code)]
+#[path = "../../link-macros/src/exports.rs"]
+mod exports;
+
 /// Parse a self-contained declaration file without executing Rust or expanding macros.
 pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Artifact> {
     bounded(source.len())?;
@@ -28,7 +32,25 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
             return Err(invalid("only #![forbid(unsafe_code)] is supported"));
         }
     }
-    let mut traits = file.items.iter().filter_map(|item| match item {
+    let items = if let [Item::Mod(module)] = file.items.as_slice() {
+        let mut module = module.clone();
+        let exported = module
+            .attrs
+            .iter()
+            .position(|attr| exports::marker(attr.path(), "exports"))
+            .ok_or_else(|| invalid("expected #[link::exports] on the inline module"))?;
+        let Meta::List(options) = module.attrs.remove(exported).meta else {
+            return Err(invalid("expected link::exports(name, version, api)"));
+        };
+        let exports = exports::lower(&options, module).map_err(syntax)?;
+        let (_, mut items) = exports.module.content.expect("validated inline module");
+        items.retain(|item| !matches!(item, Item::Fn(_)));
+        items.push(Item::Trait(exports.interface));
+        items
+    } else {
+        file.items
+    };
+    let mut traits = items.iter().filter_map(|item| match item {
         Item::Trait(decl) => Some(decl),
         _ => None,
     });
@@ -49,7 +71,7 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
     docs.extend(documentation(&decl.attrs, &["library"])?);
     let (name, version) = library(&decl.attrs)?;
     let mut semantic_imports = BTreeMap::new();
-    for item in &file.items {
+    for item in &items {
         if let Item::Use(import) = item {
             documentation(&import.attrs, &[])?;
             if !matches!(&import.vis, Visibility::Inherited) {
@@ -63,7 +85,7 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
         semantic_imports,
     };
     let mut types = Vec::new();
-    for item in &file.items {
+    for item in &items {
         let (type_name, docs, kind) = match item {
             Item::Trait(_) | Item::Use(_) => continue,
             Item::Struct(record) => {

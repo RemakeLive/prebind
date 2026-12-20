@@ -16,6 +16,23 @@ use link::{library, Result};
 pub trait Math { fn double(&mut self, n: u64) -> Result<u64>; }
 fn wrong(api: &mut MathClient) { let _ = api.double_many(vec![7_u64]); }
 ```
+
+```compile_fail
+#[link::exports(name = "math", version = 1, api = Math)]
+pub mod math {
+    #[link::export]
+    pub fn echo<T>(value: T) -> T { value }
+}
+```
+
+```compile_fail
+#[link::exports(name = "math", version = 1, api = Math)]
+pub mod math {
+    #[link::export(name = echo_u64, ty = u64)]
+    #[link::export(name = echo_u64, ty = String)]
+    pub fn echo<T>(value: T) -> T { value }
+}
+```
 "#
 )]
 
@@ -40,7 +57,7 @@ pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
 #[cfg(feature = "distribution")]
 pub use distribution::installed_bindings;
 #[cfg(feature = "macros")]
-pub use link_macros::{data, error, library, LinkType};
+pub use link_macros::{data, error, exports, library, LinkType};
 pub use registry::{Client, Registry};
 pub use runtime::{digest, serve, serve_io, Runtime};
 pub use scalars::{Date, Duration, Timestamp, Uuid};

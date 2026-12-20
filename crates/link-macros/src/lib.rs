@@ -9,6 +9,8 @@ use syn::{
     Type, Visibility,
 };
 
+mod exports;
+
 fn output(result: syn::Result<Tokens>) -> TokenStream {
     result.unwrap_or_else(Error::into_compile_error).into()
 }
@@ -652,4 +654,46 @@ pub fn library(attr: TokenStream, input: TokenStream) -> TokenStream {
         (Some(name), Some(version)) => generate(item, name, version),
         _ => Err(Error::new_spanned(&item.ident, "expected name and version")),
     })
+}
+
+/// Generate a Link interface and provider from explicitly exported free functions.
+#[proc_macro_attribute]
+pub fn exports(attr: TokenStream, input: TokenStream) -> TokenStream {
+    let module = parse_macro_input!(input as syn::ItemMod);
+    let attr: Tokens = attr.into();
+    let options = syn::parse_quote!(exports(#attr));
+    output(exports::lower(&options, module).map(|exports| {
+        let exports::Exports {
+            mut module,
+            interface,
+            methods,
+        } = exports;
+        let api = &interface.ident;
+        let provider = format_ident!("{api}Provider");
+        let methods = methods.iter().map(|method| {
+            let exports::Method {
+                signature,
+                function,
+                arguments,
+                specialization,
+                transport,
+            } = method;
+            let specialization = specialization.as_ref().map(|ty| quote!(::<#ty>));
+            let call = quote!(self::#function #specialization (#(#arguments),*));
+            let body = if *transport {
+                call
+            } else {
+                quote!(::core::result::Result::Ok(#call))
+            };
+            quote!(#signature { #body })
+        });
+        module.attrs.push(syn::parse_quote!(#[forbid(unsafe_code)]));
+        let (_, items) = module.content.as_mut().expect("validated inline module");
+        items.extend([
+            syn::Item::Trait(interface.clone()),
+            syn::parse_quote!(pub struct #provider;),
+            syn::parse_quote!(impl #api for #provider { #(#methods)* }),
+        ]);
+        quote!(#module)
+    }))
 }

@@ -7,9 +7,96 @@ use link_codegen::{
 
 const SOURCE: &str = include_str!("../../../examples/portable/src/lib.rs");
 const GOLDEN: &[u8] = include_bytes!("../../../examples/portable/users.golden.json");
+const EXPORTS: &str = include_str!("../../../examples/portable/src/math.rs");
 
 fn fixture() -> Artifact {
     Artifact::parse(GOLDEN).unwrap()
+}
+
+#[test]
+fn exported_functions_lower_to_the_same_portable_ir_as_a_trait() {
+    let artifact = export(EXPORTS, "Math", "1.0.0").unwrap();
+    let generated = artifact.generate().unwrap();
+    assert_eq!(artifact, export(&generated, "Math", "1.0.0").unwrap());
+    assert_eq!(
+        artifact
+            .methods
+            .iter()
+            .map(|method| method.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "add",
+            "lookup",
+            "echo_u64",
+            "echo_string",
+            "echo_batch",
+            "pair_names",
+            "noop",
+            "checked"
+        ]
+    );
+    assert!(generated.contains("Add two numbers without overflowing."));
+    assert!(!generated.contains("add_values"));
+    assert!(matches!(artifact.methods[1].output, Shape::Outcome { .. }));
+    assert_eq!(artifact.methods[2].output, Shape::Primitive(Primitive::U64));
+    assert_eq!(artifact.methods[5].params[0].name, "given");
+    assert_eq!(
+        artifact.methods[6].output,
+        Shape::Primitive(Primitive::Unit)
+    );
+    assert_eq!(artifact.methods[7].output, Shape::Primitive(Primitive::U64));
+    assert!(export(EXPORTS, "NotMath", "1.0.0").is_err());
+}
+
+#[test]
+fn inline_exports_reject_ambiguous_or_nonportable_declarations() {
+    for (old, new) in [
+        ("name = echo_string", "name = echo_u64"),
+        ("name = echo_string", "name = resolve"),
+        ("name = echo_string, ty = String", "name = echo_string"),
+        ("ty = u64", "ty = T"),
+        ("ty = u64", "ty = std::time::Duration"),
+        ("ty = u64", "ty = &u64"),
+        ("ty = u64", "ty = Vec<Missing>"),
+        ("ty = u64", "ty = [u8; 33]"),
+        ("ty = u64", "ty = Option<Option<u64>>"),
+        ("echo<T>", "echo<T, U>"),
+        ("echo<T>", "echo<T: Clone>"),
+        ("echo<T>", "echo<const T: usize>"),
+        (
+            "echo<T>(value: T) -> T",
+            "echo<T>(value: T) -> T where T: Clone",
+        ),
+        ("fn add_values", "pub fn add_values"),
+        ("pub fn add(", "pub async fn add("),
+        ("pub fn add(", "pub unsafe fn add("),
+        ("pub fn add(", "pub extern \"C\" fn add("),
+        (
+            "pub fn add(a: u64, b: u64)",
+            "pub fn add((a, b): (u64, u64))",
+        ),
+        ("pub fn add(a: u64, b: u64)", "pub fn add(a: &u64, b: u64)"),
+        ("pub type Ticket = u64;", "pub type MathProvider = u64;"),
+        ("pub type Ticket = u64;", "pub type Ticket = other::Ticket;"),
+        (
+            "pub type Ticket = u64;",
+            "pub type Ticket = u64; pub use other::Thing;",
+        ),
+        ("pub fn noop() {}", "#[cfg(unix)] pub fn noop() {}"),
+        ("-> link::Result<u64>", "-> Result<u64>"),
+    ] {
+        assert!(EXPORTS.contains(old), "{old}");
+        assert!(
+            export(&EXPORTS.replace(old, new), "Math", "1.0.0").is_err(),
+            "{new}"
+        );
+    }
+    assert!(export(
+        "#[link::exports(name = \"math\", version = 1, api = Math)] pub mod math;",
+        "Math",
+        "1.0.0"
+    )
+    .is_err());
 }
 
 #[test]

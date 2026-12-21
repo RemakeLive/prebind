@@ -64,6 +64,30 @@ mutually exclusive. No remote alias, URL, or pixels are stored in history,
 and the WebView still loads no external URLs. Without `--remote-png`, Desk
 makes no Gateway request, even when a policy is set.
 
+## Optional live reload for local PNGs
+
+Create Desk with `--watch` to select Services 1.2 or newer's `notify`
+alias. You can combine it with `--gateway` and `--effects` at creation
+time, but `--watch ALIAS` at runtime requires `--png FILE`, never a
+Gateway source. Point the matching uppercase policy key at the exact
+parent directory of the PNG:
+
+```sh
+bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk --watch
+cd /path/to/new/desk
+LINK_SERVICES_WATCH_INBOX=/path/to/images cargo link run -- \
+  --png /path/to/images/proof.png --watch inbox
+```
+
+Use a trusted, stable directory. Desk rejects `..`, symlinks, and reparse
+points in watched paths. It accepts only the configured file's basename
+events or directory rescan hints and rereads only the original path, with
+a short debounce. A valid replacement updates the original in the same
+window and clears the current proof and effect. An invalid or missing
+replacement leaves the last good image and proof in place. A watcher
+failure stops automatic reloads without disabling manual resizing.
+Reloads do not add history rows; a new proof action does.
+
 ## Optional GPU effects
 
 Create Desk with `--effects` (independently of `--gateway`) to add the
@@ -99,6 +123,8 @@ cargo link package --release
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/smoke.ts /path/to/packaged/desk
 # For the Gateway build, exercise the single fetch and rejection cases on loopback:
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/gateway-smoke.ts /path/to/packaged/desk
+# For a watch build, corrupt and atomically replace an authorized local PNG:
+xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/watch-smoke.ts /path/to/packaged/desk
 # For an effects build on Linux with a Vulkan adapter and a trusted local FFmpeg:
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
   LINK_COMPUTE_GPU=1 LINK_MEDIA_FFMPEG=/usr/bin/ffmpeg \
@@ -110,6 +136,10 @@ The effects smoke clicks the DOM controls and uses `--smoke-effect gray`
 and `--smoke-effect invert` with `--smoke` to compare every RGB and alpha
 byte against a CPU reference. It also checks denial without GPU permission
 and with an incorrect FFmpeg pin, with no history changes.
+The watch smoke verifies live reload in one process, with no history
+added for an invalid replacement. `--smoke-watch` requires `--watch` and
+`--smoke`; it delays the existing DOM Medium click until a valid change
+is displayed.
 
 Xvfb is for headless Linux; a normal desktop does not need it. On Linux the
 pinned WebView requires GTK/WebKitGTK at runtime. See the

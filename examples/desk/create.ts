@@ -4,8 +4,8 @@ import { dirname, join, resolve } from "node:path";
 const [sdkDir, catalogDir, indexPin, newDir, ...extra] = Bun.argv.slice(2);
 const flags = new Set(extra);
 if (!sdkDir || !catalogDir || !indexPin || !newDir || flags.size !== extra.length ||
-    extra.some(flag => flag !== "--gateway" && flag !== "--effects") || !/^[a-fA-F0-9]{64}$/.test(indexPin)) {
-  console.error("usage: bun examples/desk/create.ts SDK_DIR CATALOG_DIR INDEX_SHA256 NEW_DIR [--gateway] [--effects]");
+    extra.some(flag => !["--gateway", "--effects", "--watch"].includes(flag)) || !/^[a-fA-F0-9]{64}$/.test(indexPin)) {
+  console.error("usage: bun examples/desk/create.ts SDK_DIR CATALOG_DIR INDEX_SHA256 NEW_DIR [--gateway] [--effects] [--watch]");
   process.exit(2);
 }
 const gateway = flags.has("--gateway");
@@ -28,7 +28,8 @@ function run(cwd: string, ...args: string[]) {
 run(dirname(app), "new", app, "--profile", "micro");
 run(app, "catalog", "import", catalog, indexPin);
 run(app, "add", "webview", "sqlite", "image", "pipeline", "base64", "localnet",
-  ...(gateway ? ["gateway"] : []), ...(effects ? ["photo", "compute", "media"] : []));
+  ...(gateway ? ["gateway"] : []), ...(effects ? ["photo", "compute", "media"] : []),
+  ...(flags.has("--watch") ? ["notify"] : []));
 copyFileSync(join(import.meta.dir, "src/main.rs"), join(app, "src/main.rs"));
 copyFileSync(join(import.meta.dir, "../resources/fixtures/sample.png"), join(app, "src/sample.png"));
 appendFileSync(join(app, "Cargo.toml"), "\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n");

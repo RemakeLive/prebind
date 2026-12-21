@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 include!("../.link/modules.rs");
@@ -14,7 +14,11 @@ const HISTORY_FILE: &str = "link-desk-v1.sqlite3";
 const SIZES: [(&str, u32, u32); 3] = [("Small", 16, 12), ("Medium", 96, 72), ("Large", 192, 144)];
 #[allow(unexpected_cfgs)]
 const EFFECTS: bool = cfg!(feature = "effects");
+#[allow(unexpected_cfgs)]
+const WATCH: bool = cfg!(feature = "watch");
 const EFFECT_ERROR: &str = "Effect unavailable. Select Original to continue.";
+const WATCH_POLL: Duration = Duration::from_millis(50);
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Effect {
@@ -54,18 +58,25 @@ struct Options {
     history: Option<PathBuf>,
     smoke: bool,
     smoke_effect: Option<Effect>,
+    smoke_watch: bool,
+    watch: Option<WatchSource>,
 }
 
 impl Options {
     fn parse() -> link::Result<Self> {
         let usage = || {
-            input("usage: desk [--png FILE | --remote-png ALIAS] [--history DIRECTORY] [--smoke [--smoke-effect gray|invert]]")
+            input("usage: desk [--png FILE [--watch ALIAS] | --remote-png ALIAS] [--history DIRECTORY] [--smoke [--smoke-effect gray|invert] [--smoke-watch]]")
         };
         let mut args = std::env::args_os().skip(1);
         let mut opts = Self::default();
+        let mut watch_alias = None;
         while let Some(arg) = args.next() {
             if arg == "--smoke" && !opts.smoke {
                 opts.smoke = true;
+                continue;
+            }
+            if arg == "--smoke-watch" && !opts.smoke_watch {
+                opts.smoke_watch = true;
                 continue;
             }
             let value = args
@@ -86,14 +97,16 @@ impl Options {
                         _ => return Err(usage()),
                     });
                 }
+                Some("--watch") if watch_alias.is_none() => {
+                    let alias = value.into_string().map_err(|_| usage())?;
+                    if !valid_alias(&alias, 32) {
+                        return Err(input("expected a lowercase Services watch alias"));
+                    }
+                    watch_alias = Some(alias);
+                }
                 Some("--remote-png") if opts.remote_png.is_none() && opts.png.is_none() => {
                     let alias = value.into_string().map_err(|_| usage())?;
-                    if alias.len() > 64
-                        || !alias.starts_with(|c: char| c.is_ascii_lowercase())
-                        || !alias
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                    {
+                    if !valid_alias(&alias, 64) {
                         return Err(input("expected a lowercase Gateway policy alias"));
                     }
                     opts.remote_png = Some(alias);
@@ -106,8 +119,29 @@ impl Options {
                 "--smoke-effect requires --smoke and an effects-enabled Desk build",
             ));
         }
+        if opts.smoke_watch && !(opts.smoke && watch_alias.is_some()) {
+            return Err(input("--smoke-watch requires --watch and --smoke"));
+        }
+        if let Some(alias) = watch_alias {
+            let path = opts
+                .png
+                .as_deref()
+                .ok_or_else(|| input("--watch requires a local --png FILE"))?;
+            if !WATCH {
+                return Err(input("--watch requires a watch-enabled Desk build"));
+            }
+            opts.watch = Some(WatchSource::new(alias, path)?);
+        }
         Ok(opts)
     }
+}
+
+fn valid_alias(value: &str, limit: usize) -> bool {
+    value.len() <= limit
+        && value.starts_with(|c: char| c.is_ascii_lowercase())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn input(message: &'static str) -> io::Error {
@@ -155,6 +189,89 @@ fn read_png(path: &Path) -> link::Result<Vec<u8>> {
         return Err(input("PNG input exceeds 160 KiB"));
     }
     Ok(png)
+}
+
+#[allow(unexpected_cfgs)]
+struct WatchSource {
+    #[cfg(feature = "watch")]
+    alias: String,
+    #[cfg(feature = "watch")]
+    name: String,
+    path: PathBuf,
+    root: PathBuf,
+}
+
+impl WatchSource {
+    #[allow(unexpected_cfgs)]
+    fn new(alias: String, path: &Path) -> link::Result<Self> {
+        let denied = || input("local PNG is not authorized by the watch directory policy");
+        let root = std::env::var_os(format!(
+            "LINK_SERVICES_WATCH_{}",
+            alias.to_ascii_uppercase()
+        ))
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute() && !has_parent_step(root))
+        .ok_or_else(denied)?;
+        if has_parent_step(path) {
+            return Err(denied());
+        }
+        let path = std::path::absolute(path)?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| {
+                name.len() <= 255
+                    && !name.contains(['/', '\\'])
+                    && !name.chars().any(char::is_control)
+                    && (!cfg!(windows) || !name.contains(':'))
+            })
+            .ok_or_else(denied)?;
+        if !checked_metadata(&root).is_ok_and(|meta| meta.is_dir())
+            || !checked_metadata(&path).is_ok_and(|meta| meta.is_file())
+        {
+            return Err(denied());
+        }
+        let parent = path.parent().ok_or_else(denied)?;
+        let root = root.canonicalize().map_err(|_| denied())?;
+        if parent.canonicalize().map_err(|_| denied())? != root {
+            return Err(denied());
+        }
+        #[cfg(not(feature = "watch"))]
+        let _ = name;
+        Ok(Self {
+            #[cfg(feature = "watch")]
+            alias,
+            #[cfg(feature = "watch")]
+            name: name.into(),
+            path,
+            root,
+        })
+    }
+
+    fn read(&self) -> link::Result<Vec<u8>> {
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| input("invalid watch source"))?;
+        if !checked_metadata(parent)?.is_dir() || parent.canonicalize()? != self.root {
+            return Err(input("watch source directory changed"));
+        }
+        read_png(&self.path)
+    }
+}
+
+fn has_parent_step(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
+}
+
+fn validate_png(source: &[u8]) -> link::Result<()> {
+    image::with(|api| {
+        image::Image::load(api, source.to_vec().into())
+            .map_err(|error| {
+                io::Error::new(ErrorKind::InvalidData, format!("invalid PNG: {error}"))
+            })?
+            .close()
+    })
 }
 
 #[allow(unexpected_cfgs)]
@@ -376,14 +493,46 @@ fn history(db: &sqlite::DatabaseId) -> link::Result<Vec<[i64; 6]>> {
     }).collect()
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum WatchStatus {
+    #[default]
+    Off,
+    Watching,
+    Invalid,
+    Stopped,
+}
+
+impl WatchStatus {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::Watching => "Watching local PNG for changes.",
+            Self::Invalid => "Replacement PNG unavailable or invalid. Keeping the last good image.",
+            Self::Stopped => "File watcher stopped. Manual resize is still available.",
+        }
+    }
+
+    fn enabled(self) -> bool {
+        matches!(self, Self::Watching | Self::Invalid)
+    }
+}
+
+#[derive(Default)]
+struct PageState {
+    active: Option<(usize, Effect)>,
+    effect_failed: bool,
+    watch: WatchStatus,
+    reloaded: bool,
+}
+
 fn page(
     opts: &Options,
     original: &Preview,
     current: &Preview,
     history: &[[i64; 6]],
-    active: Option<(usize, Effect)>,
-    failed: bool,
+    state: &PageState,
 ) -> String {
+    let active = state.active;
     let (preset, effect) = active.unwrap_or((1, Effect::Original));
     let mut controls = String::new();
     for (i, (label, w, h)) in SIZES.iter().enumerate() {
@@ -427,7 +576,7 @@ fn page(
     let gzip = current
         .gzip
         .map_or_else(|| "—".into(), |bytes| format!("{bytes} B"));
-    let status = if failed {
+    let status = if state.effect_failed {
         EFFECT_ERROR
     } else if effect != Effect::Original {
         "GPU effect applied; PNG and round trips verified"
@@ -469,8 +618,19 @@ fn page(
     };
     let proof = effect.label();
     let mode = effect.key();
-    let smoke = opts.smoke && active.is_none() && !failed;
+    let smoke = opts.smoke
+        && active.is_none()
+        && !state.effect_failed
+        && (!opts.smoke_watch || state.reloaded && state.watch == WatchStatus::Watching);
     let smoke_effect = opts.smoke_effect.map_or("", Effect::key);
+    let watching = if state.watch == WatchStatus::Off {
+        String::new()
+    } else {
+        format!(
+            r#"<p class="status" role="status">{}</p>"#,
+            state.watch.message()
+        )
+    };
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link Desk</title><style>{STYLE}</style></head>
 <body data-smoke="{smoke}" data-smoke-effect="{smoke_effect}" data-preset="{preset}" data-mode="{mode}"><header><span>LINK DESK</span><span class="meta">CONTACT SHEET &nbsp;/&nbsp; 01</span></header>
@@ -478,7 +638,7 @@ fn page(
 <p class="intro">One PNG, three print sizes. Follow the proof from pixels to bytes.</p>
 <div class="layout"><section aria-label="Current image"><div class="frame"><div class="stage"><img src="data:image/png;base64,{pixels}" alt="PNG under inspection, {w} by {h} pixels"></div><div class="caption"><strong>{source_name}</strong><span class="meta">{w} × {h} PX</span></div></div>
 <fieldset><legend class="meta">CHOOSE A PROOF SIZE</legend><div class="controls">{controls}</div></fieldset>{effects}</section>
-<aside><section><p class="meta accent">01 / DETAILS</p><h2>Image record</h2><dl><dt>Original PNG</dt><dd>{source_w} × {source_h} · {source_bytes} B</dd>{fetch}<dt>Current PNG · {proof}</dt><dd>{bytes} B</dd><dt>Gzip</dt><dd>{gzip}</dd></dl><p class="status" role="status">{status}</p></section>
+<aside><section><p class="meta accent">01 / DETAILS</p><h2>Image record</h2><dl><dt>Original PNG</dt><dd>{source_w} × {source_h} · {source_bytes} B</dd>{fetch}<dt>Current PNG · {proof}</dt><dd>{bytes} B</dd><dt>Gzip</dt><dd>{gzip}</dd></dl><p class="status" role="status">{status}</p>{watching}</section>
 <section><p class="meta accent">02 / SQLITE</p><h2>{history_name}</h2>{history_note}<table><thead><tr><th>Size</th><th>Pixels</th><th>PNG / gzip B</th></tr></thead><tbody>{rows}</tbody></table></section></aside></div>
 <footer class="meta"><span>{footer}</span><span id="connection">CONNECTING…</span></footer></main><script>{BRIDGE}</script></body></html>"#
     )
@@ -531,17 +691,49 @@ fn selection(value: &str) -> Option<(usize, Effect)> {
     (EFFECTS || effect == Effect::Original).then_some((preset, effect))
 }
 
+fn render(
+    view: &mut webview::DesktopClient,
+    id: &webview::WindowId,
+    revision: &mut u64,
+    html: String,
+) -> link::Result<()> {
+    *revision = revision
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("WebView revision overflow"))?;
+    if view.render(id.clone(), html, *revision)?.revision != *revision {
+        return Err(io::Error::other("incorrect WebView revision"));
+    }
+    Ok(())
+}
+
+fn watch_smoke(event: &str, revision: u64, image: &Preview) {
+    println!(
+        "desk-watch {event} pid={} revision={revision} width={} height={}",
+        std::process::id(),
+        image.width,
+        image.height
+    );
+}
+
 fn inspect(
     db: &sqlite::DatabaseId,
     opts: &Options,
-    source: &[u8],
-    original: &Preview,
+    mut source: Vec<u8>,
+    mut original: Preview,
+    poll: &mut dyn FnMut() -> link::Result<bool>,
 ) -> link::Result<()> {
     let mut rows = history(db)?;
     let initial_history = rows.clone();
     let smoke = opts.smoke;
     let mut current = None;
-    let mut active = None;
+    let mut state = PageState {
+        watch: if opts.watch.is_some() {
+            WatchStatus::Watching
+        } else {
+            WatchStatus::Off
+        },
+        ..Default::default()
+    };
     let mut view = webview::connect()?;
     let id = view.open(webview::WindowOptions {
         title: "Link Desk — PNG Inspector".into(),
@@ -549,19 +741,19 @@ fn inspect(
         height: 760,
     })?;
     let result = (|| {
-        let mut revision = 1u64;
-        if view
-            .render(
-                id.clone(),
-                page(opts, original, original, &initial_history, None, false),
-                revision,
-            )?
-            .revision
-            != revision
-        {
-            return Err(io::Error::other("incorrect initial WebView revision"));
+        let mut revision = 0;
+        render(
+            &mut view,
+            &id,
+            &mut revision,
+            page(opts, &original, &original, &rows, &state),
+        )?;
+        if opts.smoke_watch {
+            watch_smoke("ready", revision, &original);
         }
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut next_poll = Instant::now();
+        let mut pending = None;
+        let deadline = Instant::now() + Duration::from_secs(if opts.smoke_watch { 20 } else { 8 });
         loop {
             if view.status(id.clone())?.closed {
                 return if smoke {
@@ -573,11 +765,85 @@ fn inspect(
             if smoke && Instant::now() >= deadline {
                 return Err(io::Error::new(
                     ErrorKind::TimedOut,
-                    "resize action did not arrive",
+                    if opts.smoke_watch && !state.reloaded {
+                        "valid watch replacement did not arrive"
+                    } else {
+                        "resize action did not arrive"
+                    },
                 ));
             }
+            let mut watch_update = None;
+            if state.watch.enabled() && Instant::now() >= next_poll {
+                match poll() {
+                    Ok(true) => pending = Some(Instant::now() + WATCH_DEBOUNCE),
+                    Ok(false) => {}
+                    Err(_) => {
+                        state.watch = WatchStatus::Stopped;
+                        pending = None;
+                        watch_update = Some("stopped");
+                    }
+                }
+                next_poll = Instant::now() + WATCH_POLL;
+            }
+            if pending.is_some_and(|when| Instant::now() >= when) {
+                pending = None;
+                let watch = opts.watch.as_ref().expect("active file watch");
+                let replacement = (|| {
+                    let bytes = watch.read()?;
+                    if bytes == source {
+                        return Ok::<_, io::Error>(None);
+                    }
+                    validate_png(&bytes)?;
+                    let next = preview(&bytes, None)?;
+                    Ok(Some((bytes, next)))
+                })();
+                match replacement {
+                    Ok(Some((bytes, next))) => {
+                        source = bytes;
+                        original = next;
+                        current = None;
+                        state.active = None;
+                        state.effect_failed = false;
+                        state.watch = WatchStatus::Watching;
+                        state.reloaded = true;
+                        watch_update = Some("reloaded");
+                    }
+                    Ok(None) if state.watch == WatchStatus::Invalid => {
+                        state.watch = WatchStatus::Watching;
+                        watch_update = Some("restored");
+                    }
+                    Err(_) if state.watch != WatchStatus::Invalid => {
+                        state.watch = WatchStatus::Invalid;
+                        watch_update = Some("invalid");
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(update) = watch_update {
+                render(
+                    &mut view,
+                    &id,
+                    &mut revision,
+                    page(
+                        opts,
+                        &original,
+                        current.as_ref().unwrap_or(&original),
+                        &rows,
+                        &state,
+                    ),
+                )?;
+                if opts.smoke_watch {
+                    watch_smoke(update, revision, &original);
+                    if state.watch == WatchStatus::Stopped {
+                        return Err(io::Error::other("file watcher stopped during smoke"));
+                    }
+                }
+            }
             if let Some(action) = view.poll_action(id.clone())? {
-                if action.revision != revision || action.name != "resize" {
+                if action.revision != revision
+                    || action.name != "resize"
+                    || opts.smoke_watch && !state.reloaded
+                {
                     continue;
                 }
                 let Some((preset, effect)) = selection(&action.value) else {
@@ -587,41 +853,32 @@ fn inspect(
                 {
                     return Err(io::Error::other("unexpected Desk smoke selection"));
                 }
-                let png = resize(source, preset)?;
+                let png = resize(&source, preset)?;
                 let filtered = if effect == Effect::Original {
                     Ok(png)
                 } else {
                     apply_effect(&png, preset, effect, smoke)
                 };
-                let failed = filtered.is_err();
+                state.effect_failed = filtered.is_err();
                 if let Ok(png) = filtered {
                     current = Some(record(png, preset, db)?);
-                    active = Some((preset, effect));
+                    state.active = Some((preset, effect));
                     rows = history(db)?;
                 }
-                revision = revision
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("WebView revision overflow"))?;
-                if view
-                    .render(
-                        id.clone(),
-                        page(
-                            opts,
-                            original,
-                            current.as_ref().unwrap_or(original),
-                            &rows,
-                            active,
-                            failed,
-                        ),
-                        revision,
-                    )?
-                    .revision
-                    != revision
-                {
-                    return Err(io::Error::other("incorrect updated WebView revision"));
-                }
+                render(
+                    &mut view,
+                    &id,
+                    &mut revision,
+                    page(
+                        opts,
+                        &original,
+                        current.as_ref().unwrap_or(&original),
+                        &rows,
+                        &state,
+                    ),
+                )?;
                 if smoke {
-                    if failed {
+                    if state.effect_failed {
                         return Err(io::Error::other(EFFECT_ERROR));
                     }
                     let next = current
@@ -677,32 +934,74 @@ fn inspect(
     }
 }
 
-fn main() -> link::Result<()> {
-    let opts = Options::parse()?;
-    let local = opts.png.as_deref().map(read_png).transpose()?;
-    let remote = opts.remote_png.as_deref().map(fetch_png).transpose()?;
-    let source = remote
-        .as_ref()
-        .map(|(png, _)| png.as_slice())
-        .or(local.as_deref())
-        .unwrap_or(SOURCE);
-    image::with(|api| {
-        image::Image::load(api, source.to_vec().into())
-            .map_err(|error| {
-                io::Error::new(ErrorKind::InvalidData, format!("invalid PNG: {error}"))
-            })?
-            .close()
-    })?;
-    let mut original = preview(source, None)?;
-    original.fetch_ms = remote.as_ref().map(|(_, ms)| *ms);
+fn run(opts: &Options, poll: &mut dyn FnMut() -> link::Result<bool>) -> link::Result<()> {
+    let (source, fetch_ms) = if let Some(watch) = &opts.watch {
+        (watch.read()?, None)
+    } else if let Some(path) = &opts.png {
+        (read_png(path)?, None)
+    } else if let Some(alias) = &opts.remote_png {
+        let (png, elapsed) = fetch_png(alias)?;
+        (png, Some(elapsed))
+    } else {
+        (SOURCE.to_vec(), None)
+    };
+    validate_png(&source)?;
+    let mut original = preview(&source, None)?;
+    original.fetch_ms = fetch_ms;
     let path = database_path(opts.history.as_deref(), opts.png.as_deref())?;
     let db = sqlite::with(|api| api.db_open(path))?;
     let result = (|| {
         sqlite::with(|api| {
             api.db_execute(db.clone(), "CREATE TABLE IF NOT EXISTS link_desk_history_v1(id INTEGER PRIMARY KEY, preset INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])
         })?;
-        inspect(&db, &opts, source, &original)
+        inspect(&db, opts, source, original, poll)
     })();
     let closed = sqlite::with(|api| api.db_close(db));
     result.and(closed)
+}
+
+#[allow(unexpected_cfgs)]
+fn run_watched(opts: &Options, source: &WatchSource) -> link::Result<()> {
+    #[cfg(feature = "watch")]
+    {
+        let mut client = notify::connect()?;
+        let mut watch = notify::DirectoryWatch::open(&mut client, source.alias.clone())?;
+        let mut stopped = false;
+        let result = run(opts, &mut || {
+            let mut changed = false;
+            for _ in 0..64 {
+                match watch.poll() {
+                    Ok(Some(event)) => {
+                        changed |= event.name == source.name || event.kind == "rescan"
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        stopped = true;
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(changed)
+        });
+        let closed = watch.close();
+        if stopped {
+            result
+        } else {
+            result.and(closed)
+        }
+    }
+    #[cfg(not(feature = "watch"))]
+    {
+        let _ = (opts, source);
+        Err(input("--watch requires a watch-enabled Desk build"))
+    }
+}
+
+fn main() -> link::Result<()> {
+    let opts = Options::parse()?;
+    if let Some(source) = &opts.watch {
+        run_watched(&opts, source)
+    } else {
+        run(&opts, &mut || Ok(false))
+    }
 }

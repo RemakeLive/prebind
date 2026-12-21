@@ -518,6 +518,152 @@ fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result
 }
 
 #[test]
+fn aot_profiles_scaffold_install_run_and_package() -> io::Result<()> {
+    let f = Fixture::new()?;
+    ok(f.put().output()?);
+    for profile in ["micro", "lite"] {
+        let project = f.root.join(format!("{profile}-app"));
+        ok(f.cli(&f.root)
+            .arg("new")
+            .arg(&project)
+            .args(["--profile", profile])
+            .output()?);
+        let manifest_path = project.join("Cargo.toml");
+        let source = project.join("src/main.rs");
+        let manifest = fs::read_to_string(&manifest_path)?;
+        assert!(manifest.contains(&format!("profile = \"{profile}\"")));
+        assert!(manifest.contains("package = \"link-lite\""));
+        assert_eq!(
+            manifest.contains("default-features = false"),
+            profile == "micro"
+        );
+        assert_eq!(
+            manifest.contains("features = [\"micro\"]"),
+            profile == "micro"
+        );
+        assert!(!project.join("build.rs").exists());
+        assert!(fs::read_to_string(&source)?.starts_with("include!(\"../.link/modules.rs\");"));
+        let cli = |args: &[&str]| f.cli(&project).args(args).output();
+        ok(cli(&["init"])?);
+        rejected(
+            cli(&["init", "--profile", "standard"])?,
+            "existing Link SDK profile",
+        );
+        assert_eq!(fs::read_to_string(&manifest_path)?, manifest);
+        let modules = project.join(".link/modules.rs");
+        ok(cli(&["install"])?);
+        assert_eq!(fs::read_to_string(&modules)?, "");
+        assert!(ok(cli(&["run"])?).contains("Link project ready"));
+        ok(f.add(&project).output()?);
+        let mut doc = fs::read_to_string(&manifest_path)?
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        let aliases = ["other"].into_iter().collect::<toml_edit::Array>();
+        doc["package"]["metadata"]["link"]["echo"]["aliases"] = toml_edit::value(aliases);
+        fs::write(&manifest_path, doc.to_string())?;
+        ok(cli(&["install"])?);
+        assert!(ok(cli(&["check"])?).contains("installation=verified"));
+        let generated = fs::read_to_string(&modules)?;
+        assert!(generated.contains("pub use self::echo as other;"));
+        assert!(generated.contains("include!(\"bindings/"));
+        ok(cli(&["install"])?);
+        assert_eq!(fs::read_to_string(&modules)?, generated);
+        fs::write(
+            &source,
+            r#"include!("../.link/modules.rs");
+fn main() -> link::Result<()> {
+    echo::with(|first| {
+        assert_eq!(first.echo("AOT".into())?, "AOT");
+        assert_eq!(other::with(|_| Ok(())).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        Ok(())
+    })?;
+    other::reset()?;
+    assert_eq!(other::connect()?.echo("new".into())?, "new");
+    println!("AOT application passed");
+    Ok(())
+}
+"#,
+        )?;
+        assert!(ok(cli(&["run"])?).contains("AOT application passed"));
+        fs::write(&modules, format!("{generated}\n"))?;
+        rejected(cli(&["check"])?, "AOT modules differ");
+        rejected(cli(&["run"])?, "AOT modules differ");
+        fs::write(&modules, generated)?;
+
+        let output = ok(cli(&["package"])?);
+        let pin = output
+            .lines()
+            .find_map(|line| line.strip_prefix("index_sha256="))
+            .unwrap();
+        let dist = project.join("dist").join(format!("{profile}-app"));
+        ok(f.cli(&project)
+            .args(["package", "verify"])
+            .arg(&dist)
+            .arg(pin)
+            .output()?);
+        let relocated = f.root.join(format!("{profile}-relocated"));
+        fs::rename(&dist, &relocated)?;
+        let binary = relocated.join(format!("{profile}-app{}", env::consts::EXE_SUFFIX));
+        let launch = || {
+            Command::new(&binary)
+                .current_dir(&f.root)
+                .env_remove("LINK_CACHE_DIR")
+                .output()
+        };
+        assert!(ok(launch()?).contains("AOT application passed"));
+        let lock = relocated.join(".link/link.lock");
+        #[cfg(unix)]
+        {
+            let locked = Lock::read(&relocated, distribution::TARGET)?;
+            let provider = relocated.join(".link").join(&locked.index.entries[0].path);
+            let backup = provider.with_extension("local-backup");
+            fs::rename(&provider, &backup)?;
+            std::os::unix::fs::symlink(&backup, &provider)?;
+            rejected(launch()?, "invalid installed Link asset");
+            fs::remove_file(&provider)?;
+            fs::rename(backup, provider)?;
+        }
+        let mut raw = fs::read(&lock)?;
+        raw.push(b'\n');
+        fs::write(&lock, raw)?;
+        rejected(launch()?, "does not match compiled generation");
+        fs::rename(relocated.join(".link"), relocated.join("hidden"))?;
+        assert!(project.join(".link/link.lock").is_file());
+        rejected(launch()?, "packaged Link app requires .link");
+        ok(cli(&["remove", "echo"])?);
+        ok(cli(&["install"])?);
+        assert_eq!(fs::read_to_string(&modules)?, "");
+        ok(cli(&["check"])?);
+    }
+    Ok(())
+}
+
+#[test]
+fn aot_init_preserves_user_files() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let project = f.project("existing-aot")?;
+    fs::write(project.join("lib.rs"), "pub const VALUE: u32 = 5;\n")?;
+    let build = project.join("build.rs");
+    fs::write(
+        &build,
+        "fn main() { println!(\"cargo:rerun-if-changed=lib.rs\"); }\n",
+    )?;
+    let expected = fs::read(&build)?;
+    ok(f.cli(&f.root)
+        .args(["init", "--profile", "micro", "--manifest-path"])
+        .arg(project.join("Cargo.toml"))
+        .output()?);
+    assert_eq!(fs::read(&build)?, expected);
+    assert_eq!(
+        fs::read_to_string(project.join("lib.rs"))?,
+        "pub const VALUE: u32 = 5;\n"
+    );
+    assert!(!project.join("src/main.rs").exists());
+    assert!(!fs::read_to_string(project.join("Cargo.toml"))?.contains("[build-dependencies]"));
+    Ok(())
+}
+
+#[test]
 fn scaffold_runs_through_nested_cargo_alias_with_spaces_in_project_path() -> io::Result<()> {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

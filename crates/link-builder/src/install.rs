@@ -122,6 +122,56 @@ pub fn manifest(args: &[OsString]) -> io::Result<&Path> {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) enum Profile {
+    #[default]
+    Standard,
+    Lite,
+    Micro,
+}
+
+impl Profile {
+    pub(crate) fn parse(value: Option<&str>) -> io::Result<Self> {
+        match value {
+            Some("standard") => Ok(Self::Standard),
+            Some("lite") => Ok(Self::Lite),
+            Some("micro") => Ok(Self::Micro),
+            _ => Err(invalid(
+                "expected Link SDK profile micro, lite, or standard",
+            )),
+        }
+    }
+
+    pub(crate) fn configured(document: &toml_edit::DocumentMut) -> io::Result<Option<Self>> {
+        document
+            .get("package")
+            .and_then(|package| package.get("metadata"))
+            .and_then(|metadata| metadata.get("link-sdk"))
+            .map(|sdk| Self::parse(sdk.get("profile").and_then(toml_edit::Item::as_str)))
+            .transpose()
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Lite => "lite",
+            Self::Micro => "micro",
+        }
+    }
+
+    pub(crate) fn aot(self) -> bool {
+        self != Self::Standard
+    }
+
+    pub(crate) fn package(self) -> &'static str {
+        if self.aot() {
+            "link-lite"
+        } else {
+            "link"
+        }
+    }
+}
+
 pub(crate) struct Project {
     pub manifest: PathBuf,
     pub root: PathBuf,
@@ -141,6 +191,11 @@ impl Project {
             root,
             _lock: lock,
         })
+    }
+
+    pub(crate) fn profile(&self) -> io::Result<Profile> {
+        let manifest = crate::edit::Manifest::read(&self.manifest)?;
+        Ok(Profile::configured(&manifest.document)?.unwrap_or_default())
     }
 }
 
@@ -309,9 +364,11 @@ pub fn install(manifest: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
+    let profile = project.profile()?;
     let mut cache = None;
     let configured = configuration(project, host, &mut cache)?
         .ok_or_else(|| invalid("no package.metadata.link table configured"))?;
+    require_portable(profile, &configured)?;
     let root = &project.root;
     let managed = private_tree(root, Path::new(".link"))?;
     let lock_path = managed.join("link.lock");
@@ -319,7 +376,11 @@ pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
         Ok(_) => {
             let lock = Lock::read(root, host)?;
             lock.verify(root, true)?;
-            Some(lock)
+            Some(distribution::read_asset(
+                root,
+                Path::new("link.lock"),
+                MAX_LOCK,
+            )?)
         }
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(error),
@@ -364,7 +425,7 @@ pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
             })?;
             (
                 serde_json::to_vec(&expected)?,
-                named.artifact.generate()?.into_bytes(),
+                generate_named(profile, named)?.into_bytes(),
             )
         } else {
             (
@@ -413,21 +474,100 @@ pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
     if body.len() > MAX_LOCK {
         return Err(invalid("Link lock exceeds size limit"));
     }
-    if old
-        .as_ref()
-        .is_none_or(|old| old.generation != lock.generation)
-    {
-        let temp = write_temp(&lock_path, &body, false)?;
-        if old.is_some() {
-            temp.persist(&lock_path).map_err(|err| err.error)?;
-        } else {
-            temp.persist_noclobber(&lock_path)
-                .map_err(|err| err.error)?;
+    let next_lock = (old.as_deref() != Some(body.as_slice()))
+        .then(|| write_temp(&lock_path, &body, false))
+        .transpose()?;
+    let modules_path = managed.join("modules.rs");
+    let mut previous_modules = None;
+    if profile.aot() {
+        let next = aot_modules(&lock, &body);
+        let prior = match distribution::read_asset(root, Path::new("modules.rs"), MAX_SOURCE) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        if prior.as_deref() != Some(next.as_bytes()) {
+            let temp = write_temp(&modules_path, next.as_bytes(), false)?;
+            publish(temp, &modules_path, prior.is_some())?;
+            previous_modules = Some(prior);
+        }
+    }
+    if let Some(temp) = next_lock {
+        if let Err(error) = publish(temp, &lock_path, old.is_some()) {
+            match previous_modules {
+                Some(Some(prior)) => publish(
+                    write_temp(&modules_path, &prior, false)?,
+                    &modules_path,
+                    true,
+                )?,
+                Some(None) => fs::remove_file(&modules_path)?,
+                None => {}
+            }
+            return Err(error);
         }
     }
     println!("installed={}", lock.index.entries.len());
     println!("generation={}", lock.generation);
     Ok(())
+}
+
+fn publish(temp: tempfile::NamedTempFile, path: &Path, replace: bool) -> io::Result<()> {
+    if replace {
+        temp.persist(path)
+    } else {
+        temp.persist_noclobber(path)
+    }
+    .map(|_| ())
+    .map_err(|error| error.error)
+}
+
+fn require_portable(profile: Profile, configured: &[Configured]) -> io::Result<()> {
+    if profile.aot() {
+        if let Some(provider) = configured.iter().find(|entry| entry.named.is_none()) {
+            return Err(invalid(format!(
+                "provider {} requires a named portable contract for the {} SDK profile",
+                provider.name,
+                profile.name()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn generate_named(profile: Profile, named: &Named) -> io::Result<String> {
+    if profile.aot() {
+        named.artifact.generate_lite()
+    } else {
+        named.artifact.generate()
+    }
+}
+
+fn aot_modules(lock: &Lock, bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut modules = String::new();
+    let digest = hash(bytes);
+    for entry in &lock.index.entries {
+        let name = &entry.name;
+        let generation = &lock.generation;
+        let client = format!("{}Client", entry.api);
+        writeln!(modules, "pub mod {name} {{").expect("write to String");
+        writeln!(
+            modules,
+            "    include!(\"bindings/{generation}/{name}.rs\");"
+        )
+        .expect("write to String");
+        writeln!(
+            modules,
+            "    ::link::__aot_session!({client}, {:?}, {:?}, {:?});",
+            entry.path, entry.sha256, digest
+        )
+        .expect("write to String");
+        writeln!(modules, "}}").expect("write to String");
+        for alias in &entry.aliases {
+            writeln!(modules, "pub use self::{name} as {alias};").expect("write to String");
+        }
+    }
+    modules
 }
 
 pub fn doctor(manifest: &Path) -> io::Result<()> {
@@ -483,6 +623,7 @@ pub(crate) fn ensure_open(project: &Project, host: &str) -> io::Result<Option<Lo
 }
 
 pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Lock>> {
+    let profile = project.profile()?;
     let mut cache = None;
     let configured = configuration(project, host, &mut cache)?;
     let root = &project.root;
@@ -498,6 +639,7 @@ pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Loc
         }
         return Ok(None);
     };
+    require_portable(profile, &configured)?;
     if !cache::exists(&root.join(".link/link.lock"))? {
         return Err(stale(
             "NotFound: no Link installation; run cargo link install",
@@ -525,14 +667,14 @@ pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Loc
         .zip(&lock.index.entries)
         .zip(configured)
     {
-        let source = if let Some(named) = provider.named {
+        let source = if let Some(named) = &provider.named {
             if named.artifact.contract()? != contract {
                 return Err(stale(format!(
                     "installed wire schema differs from portable contract for {}",
                     entry.name
                 )));
             }
-            named.artifact.generate()?
+            generate_named(profile, named)?
         } else {
             import::generate(contract, &entry.api)?
         };
@@ -541,6 +683,13 @@ pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Loc
                 "generated bindings are stale for {}",
                 entry.name
             )));
+        }
+    }
+    if profile.aot() {
+        let raw = distribution::read_asset(root, Path::new("link.lock"), MAX_LOCK)?;
+        let actual = distribution::read_asset(root, Path::new("modules.rs"), MAX_SOURCE)?;
+        if actual != aot_modules(&lock, &raw).as_bytes() {
+            return Err(invalid("installed AOT modules differ from locked bindings"));
         }
     }
     Ok(Some(lock))

@@ -69,8 +69,8 @@ fn main() -> std::process::ExitCode {
 
 fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
     match args {
-        [cmd, path] if cmd == "new" => scaffold::new(Path::new(path)),
-        [cmd, args @ ..] if cmd == "init" => scaffold::init(install::manifest(args)?),
+        [cmd, path, args @ ..] if cmd == "new" => scaffold::new(Path::new(path), args),
+        [cmd, args @ ..] if cmd == "init" => scaffold::init(args),
         [cmd, args @ ..] if cmd == "run" => project_run::run(args),
         [cmd, args @ ..] if cmd == "wrap" => wrap::run(args),
         [cmd, args @ ..] if cmd == "package" => package::run(args),
@@ -241,5 +241,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 fn usage() -> io::Error {
     const PACKAGE: &str = "package [--release] [--bin NAME] [--out NEW_DIR] [--manifest-path Cargo.toml] | package verify DIR INDEX_SHA256";
     io::Error::new(ErrorKind::InvalidInput,
-        format!("usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
+        format!("usage: cargo link new PATH [--profile micro|lite|standard] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
 }

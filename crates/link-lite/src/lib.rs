@@ -25,6 +25,12 @@ use codec::{Reader, Writer};
 #[cfg(any(feature = "standard-hello", feature = "micro"))]
 use process::{Packet, Remote};
 
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
+mod installed;
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
+#[doc(hidden)]
+pub use installed::installed_provider;
+
 mod scalars {
     include!("../../link/src/scalar_values.rs");
     scalar_values!();

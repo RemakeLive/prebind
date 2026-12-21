@@ -25,6 +25,36 @@ The new app is a standalone Cargo workspace. Run `cargo link` commands
 from the app's root: if the checkout path contains whitespace, the
 generated nested alias uses a relative path back to the checkout.
 
+## Choose an SDK profile
+
+`standard` is the default. It uses `link::import!()` and a build script.
+For an ahead-of-time Rust client, choose `lite` or `micro`:
+
+```sh
+cargo link new tiny-app --profile micro
+cd tiny-app
+cargo link install
+cargo link run
+```
+
+Use `cargo link init --profile lite` (optionally with `--manifest-path`)
+for an existing standalone package. The selected profile is recorded in
+`[package.metadata.link-sdk]`; `init` preserves existing source and build
+scripts and refuses to change a recorded profile.
+
+Both AOT profiles depend on `link-lite`, available as `link` in application
+code. `micro` disables default features and enables `micro`; `lite` uses
+the default handshake backend. See [Link Lite and Micro](lite.md).
+New AOT apps have no build script and include `../.link/modules.rs` from
+`src/main.rs`. To adapt an existing app, add that include and remove any
+use of `link::import!()` or the standard SDK build hook. AOT profiles
+require named portable contracts. After adding or removing providers, run
+`cargo link install` to refresh bindings before invoking Cargo directly;
+`cargo link run` and `cargo link dev` do this when needed. The module
+exposes `connect`, `with`, and `reset` for each installed provider and
+its aliases. Release bundles still use the verified `.link` beside the
+executable and do not fall back to the development project.
+
 ## Prepare and add providers
 
 `prepare` explicitly builds allowlisted providers from the trusted checkout

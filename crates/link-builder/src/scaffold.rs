@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -8,15 +9,25 @@ use toml_edit::{value, Array, DocumentMut, InlineTable, Item, Table};
 use crate::{
     build, cache,
     edit::{self, Manifest},
-    install::Project,
-    invalid,
+    install::{Profile, Project},
+    invalid, usage,
 };
 
 const MAIN: &str = "use link::prelude::*;\n\nlink::import!();\n\nfn main() -> Result<()> {\n    println!(\"Link project ready\");\n    Ok(())\n}\n";
+const AOT_MAIN: &str = "include!(\"../.link/modules.rs\");\n\nfn main() -> link::Result<()> {\n    println!(\"Link project ready\");\n    Ok(())\n}\n";
 const BUILD: &str = "fn main() {\n    let root = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\"));\n    link::installed_bindings(root).expect(\"run cargo link install first\");\n}\n";
 const LIMIT: usize = 1024 * 1024;
 
-pub(crate) fn new(path: &Path) -> io::Result<()> {
+fn profile_flag(args: &[OsString]) -> io::Result<Option<Profile>> {
+    match args {
+        [] => Ok(None),
+        [flag, value] if flag == "--profile" => Profile::parse(value.to_str()).map(Some),
+        _ => Err(usage()),
+    }
+}
+
+pub(crate) fn new(path: &Path, args: &[OsString]) -> io::Result<()> {
+    let profile = profile_flag(args)?;
     let path = env::current_dir()?.join(path);
     let parent = path
         .parent()
@@ -26,14 +37,29 @@ pub(crate) fn new(path: &Path) -> io::Result<()> {
     fs::create_dir(&path)?;
     let root = path.canonicalize()?;
     let manifest = root.join("Cargo.toml");
-    let result = create(&manifest, source.as_bytes()).and_then(|()| init(&manifest));
+    let result =
+        create(&manifest, source.as_bytes()).and_then(|()| init_existing(&manifest, profile));
     if result.is_err() {
         let _ = fs::remove_dir_all(root);
     }
     result
 }
 
-pub(crate) fn init(path: &Path) -> io::Result<()> {
+pub(crate) fn init(args: &[OsString]) -> io::Result<()> {
+    let (manifest, profile) = match args {
+        [flag, _, rest @ ..] if flag == "--manifest-path" => {
+            (crate::install::manifest(&args[..2])?, profile_flag(rest)?)
+        }
+        [flag, _, rest @ ..] if flag == "--profile" => {
+            (crate::install::manifest(rest)?, profile_flag(&args[..2])?)
+        }
+        [] => (Path::new("Cargo.toml"), None),
+        _ => return Err(usage()),
+    };
+    init_path(manifest, profile)
+}
+
+fn init_path(path: &Path, profile: Option<Profile>) -> io::Result<()> {
     let path = env::current_dir()?.join(path);
     if path.file_name().and_then(|name| name.to_str()) != Some("Cargo.toml") {
         return Err(invalid("init expects an explicit Cargo.toml manifest"));
@@ -41,11 +67,11 @@ pub(crate) fn init(path: &Path) -> io::Result<()> {
     let root = cache::absolute_tree(path.parent().expect("manifest parent"), false)?;
     let path = root.join("Cargo.toml");
     if cache::exists(&path)? {
-        return init_existing(&path);
+        return init_existing(&path, profile);
     }
     let source = skeleton(&root)?;
     create(&path, source.as_bytes())?;
-    let result = init_existing(&path);
+    let result = init_existing(&path, profile);
     if result.is_err() && optional(&path)?.as_deref() == Some(source.as_bytes()) {
         fs::remove_file(path)?;
     }
@@ -65,21 +91,33 @@ fn skeleton(root: &Path) -> io::Result<String> {
     ))
 }
 
-fn init_existing(path: &Path) -> io::Result<()> {
+fn init_existing(path: &Path, requested: Option<Profile>) -> io::Result<()> {
     let project = Project::open(path)?;
     let checkout = build::workspace()?;
-    let sdk = checkout.join("crates/link");
     let mut manifest = Manifest::read(&project.manifest)?;
     let document = &mut manifest.document;
+    let existing = Profile::configured(document)?;
+    if let (Some(existing), Some(requested)) = (existing, requested) {
+        if existing != requested {
+            return Err(invalid(format!(
+                "existing Link SDK profile is {}; requested {}",
+                existing.name(),
+                requested.name()
+            )));
+        }
+    }
+    let profile = existing.or(requested).unwrap_or_default();
+    let sdk = checkout.join("crates").join(profile.package());
     if let Some(table) = edit::link_item(document, true)?.as_table_mut() {
         table.set_implicit(false);
     }
     let package = document["package"]
         .as_table_like()
         .expect("validated package");
-    if package
-        .get("build")
-        .is_some_and(|build| build.as_str() != Some("build.rs") && build.as_bool() != Some(true))
+    if !profile.aot()
+        && package.get("build").is_some_and(|build| {
+            build.as_str() != Some("build.rs") && build.as_bool() != Some(true)
+        })
     {
         return Err(invalid(
             "existing package.build does not use build.rs; integrate Link manually",
@@ -110,7 +148,31 @@ fn init_existing(path: &Path) -> io::Result<()> {
         }
         document.insert("workspace", Item::Table(Table::new()));
     }
-    for table in ["dependencies", "build-dependencies"] {
+    let sdk_metadata = edit::child(
+        edit::child(
+            document["package"]
+                .as_table_like_mut()
+                .expect("validated package"),
+            "metadata",
+            true,
+        )?
+        .as_table_like_mut()
+        .expect("validated metadata"),
+        "link-sdk",
+        true,
+    )?;
+    if existing.is_none() {
+        sdk_metadata
+            .as_table_like_mut()
+            .expect("validated Link SDK metadata")
+            .insert("profile", value(profile.name()));
+    }
+    let tables: &[_] = if profile.aot() {
+        &["dependencies"]
+    } else {
+        &["dependencies", "build-dependencies"]
+    };
+    for &table in tables {
         let deps = edit::child(document.as_table_mut(), table, true)?
             .as_table_like_mut()
             .expect("validated table");
@@ -125,8 +187,19 @@ fn init_existing(path: &Path) -> io::Result<()> {
             }) && dep
                 .get("package")
                 .and_then(Item::as_str)
-                .is_none_or(|name| name == "link")
-                && dep.get("default-features").and_then(Item::as_bool) != Some(false)
+                .is_none_or(|name| name == profile.package())
+                && (dep.get("default-features").and_then(Item::as_bool) == Some(false))
+                    == (profile == Profile::Micro)
+                && (profile != Profile::Micro
+                    || dep
+                        .get("features")
+                        .and_then(Item::as_array)
+                        .is_some_and(|features| {
+                            features
+                                .iter()
+                                .map(|feature| feature.as_str())
+                                .eq([Some("micro")])
+                        }))
                 && dep.get("optional").and_then(Item::as_bool) != Some(true);
             if !compatible {
                 return Err(invalid(format!(
@@ -136,6 +209,13 @@ fn init_existing(path: &Path) -> io::Result<()> {
         } else {
             let mut dep = InlineTable::new();
             dep.insert("path", path_text(&sdk)?.into());
+            if profile.aot() {
+                dep.insert("package", profile.package().into());
+            }
+            if profile == Profile::Micro {
+                dep.insert("default-features", false.into());
+                dep.insert("features", ["micro"].into_iter().collect::<Array>().into());
+            }
             deps.insert("link", value(dep));
         }
     }
@@ -203,7 +283,7 @@ fn init_existing(path: &Path) -> io::Result<()> {
         ));
     }
     let build = project.root.join("build.rs");
-    if optional(&build)?.is_none() {
+    if !profile.aot() && optional(&build)?.is_none() {
         files.push((build, None, BUILD.as_bytes().to_vec()));
     }
     let main = project.root.join("src/main.rs");
@@ -212,7 +292,13 @@ fn init_existing(path: &Path) -> io::Result<()> {
         && document.get("lib").is_none()
         && document.get("bin").is_none()
     {
-        files.push((main, None, MAIN.as_bytes().to_vec()));
+        files.push((
+            main,
+            None,
+            if profile.aot() { AOT_MAIN } else { MAIN }
+                .as_bytes()
+                .to_vec(),
+        ));
     }
     let lock = project.root.join("Cargo.lock");
     let old_lock = optional(&lock)?;

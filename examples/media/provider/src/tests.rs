@@ -56,6 +56,24 @@ fn main() -> io::Result<()> {
         assert_eq!(body, [0; 4]);
         return io::stdout().write_all(b"unexpected header");
     }
+    if mode == "canny-v1" {
+        assert_eq!(args.collect::<Vec<_>>(), ["2", "1", "20", "100"]);
+        assert!(std::fs::read_dir(".")?.next().is_none());
+        #[cfg(not(windows))]
+        assert!(std::env::vars_os().next().is_none());
+        let mut body = Vec::new();
+        io::stdin().read_to_end(&mut body)?;
+        assert_eq!(body.len(), 8);
+        assert_eq!(&body[1..], &[0; 7]);
+        return io::stdout().write_all(match body[0] {
+            0 => b"LCV1\0\xff",
+            1 => b"BAD1\0\xff",
+            2 => b"LCV1\0",
+            3 => b"LCV1\0\x80",
+            4 => b"LCV1\0\xff\0",
+            _ => unreachable!(),
+        });
+    }
     std::fs::write(args.next().unwrap(), std::process::id().to_string())?;
     let mut out = io::stdout().lock();
     match mode.to_str().unwrap() {
@@ -90,6 +108,122 @@ fn fixture(dir: &Path) -> Result<std::path::PathBuf> {
         String::from_utf8_lossy(&result.stderr)
     );
     Ok(binary)
+}
+
+#[test]
+fn opencv_validates_requests_before_accessing_the_helper() {
+    let mut provider = Provider::default();
+    for (len, width, height, low, high) in [
+        (0, 1, 1, 0, 255),
+        (3, 1, 1, 0, 255),
+        (5, 1, 1, 0, 255),
+        (4, 0, 1, 0, 255),
+        (4, 1, 257, 0, 255),
+        (4, u32::MAX, u32::MAX, 0, 255),
+        (4, 1, 1, 30, 30),
+        (4, 1, 1, 30, 20),
+    ] {
+        assert_eq!(
+            provider
+                .media_opencv_canny(vec![0; len].into(), width, height, low, high)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    let error = provider
+        .media_opencv_canny(vec![0; 256 * 256 * 4].into(), 256, 256, 0, 255)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("OpenCV access denied"));
+}
+
+#[test]
+fn opencv_requires_the_pinned_helper_and_rejects_invalid_masks() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = fixture(&root)?;
+    let call = |provider: &mut Provider, marker: u8| {
+        provider.media_opencv_canny(vec![marker, 0, 0, 0, 0, 0, 0, 0].into(), 2, 1, 20, 100)
+    };
+    let mut provider = Provider {
+        opencv: Engine {
+            path: Some(path.clone()),
+            pin: Some("0".repeat(64)),
+        },
+        ..Default::default()
+    };
+    let error = call(&mut provider, 0).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("OpenCV executable pin mismatch"));
+    provider.opencv.pin = Some(link::digest(&path)?);
+    assert_eq!(&call(&mut provider, 0)?[..], &[0, 255]);
+    for bad in [1, 2, 3, 4] {
+        let error = call(&mut provider, bad).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(error.to_string().contains(if bad == 1 {
+            "output header"
+        } else {
+            "edge mask"
+        }));
+    }
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&path, &alias)?;
+        provider.opencv.path = Some(alias);
+        assert!(call(&mut provider, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("without symlinks"));
+        provider.opencv.path = Some(path.clone());
+    }
+    use std::io::Write as _;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)?
+        .write_all(b"changed since last call")?;
+    assert!(call(&mut provider, 0)
+        .unwrap_err()
+        .to_string()
+        .contains("OpenCV executable pin mismatch"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a local OpenCV helper and independently verified SHA-256 pin"]
+fn pinned_opencv_returns_exact_canny_edges_and_ignores_alpha() -> Result<()> {
+    const WIDTH: usize = 16;
+    const HEIGHT: usize = 10;
+    let mut provider = Provider {
+        opencv: Engine::configured(Tool::OpenCv),
+        ..Default::default()
+    };
+    let call = |provider: &mut Provider, frame: Vec<u8>| {
+        provider.media_opencv_canny(frame.into(), WIDTH as u32, HEIGHT as u32, 20, 100)
+    };
+    let flat = [128, 128, 128, 17].repeat(WIDTH * HEIGHT);
+    assert_eq!(&call(&mut provider, flat)?[..], &[0; WIDTH * HEIGHT]);
+    let frame = |varied_alpha| {
+        (0..WIDTH * HEIGHT)
+            .flat_map(|index| {
+                let gray = if index % WIDTH < WIDTH / 2 { 0 } else { 255 };
+                let alpha = if varied_alpha {
+                    (index as u8).wrapping_mul(173)
+                } else {
+                    255
+                };
+                [gray, gray, gray, alpha]
+            })
+            .collect()
+    };
+    let mut row = [0; WIDTH];
+    row[WIDTH / 2 - 1] = 255;
+    let expected = row.repeat(HEIGHT);
+    assert_eq!(&call(&mut provider, frame(false))?[..], &expected);
+    assert_eq!(&call(&mut provider, frame(true))?[..], &expected);
+    println!("Pinned OpenCV Canny matched the flat and vertical edge masks, regardless of alpha");
+    Ok(())
 }
 
 #[test]

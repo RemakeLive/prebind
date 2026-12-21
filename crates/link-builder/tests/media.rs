@@ -21,6 +21,8 @@ fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() ->
             .env_remove("LINK_MEDIA_GST_LAUNCH_SHA256")
             .env_remove("LINK_MEDIA_PDFIUM")
             .env_remove("LINK_MEDIA_PDFIUM_SHA256")
+            .env_remove("LINK_MEDIA_OPENCV")
+            .env_remove("LINK_MEDIA_OPENCV_SHA256")
             .args(args)
             .output()?;
         assert!(
@@ -37,10 +39,11 @@ fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() ->
     cli(&["install"])?;
     assert!(cli(&["check"])?.contains("installation=verified"));
     let info = cli(&["info", "media"])?;
-    assert!(info.contains("package_version=1.2.0"));
+    assert!(info.contains("package_version=1.3.0"));
     assert!(info.contains("method=media_gst_pcm_to_flac"));
     assert!(info.contains("method=media_pdf_page_count"));
     assert!(info.contains("method=media_pdf_render_rgba"));
+    assert!(info.contains("method=media_opencv_canny"));
     fs::write(
         app.join("src/main.rs"),
         r#"
@@ -61,6 +64,8 @@ fn main() -> link::Result<()> {
         let pdf = b"%PDF-1.4\n";
         assert!(api.media_pdf_page_count_ref(b"not PDF").unwrap_err().to_string().contains("Media requires a PDF"));
         assert!(api.media_pdf_page_count_ref(pdf).unwrap_err().to_string().contains("Media PDFium access denied"));
+        assert!(api.media_opencv_canny_ref(&[0; 4], 1, 1, 90, 20).unwrap_err().to_string().contains("ordered Canny thresholds"));
+        assert!(api.media_opencv_canny_ref(&[0; 4], 1, 1, 20, 100).unwrap_err().to_string().contains("Media OpenCV access denied"));
         println!("Media Micro default deny passed");
         Ok(())
     })?;
@@ -75,5 +80,6 @@ fn main() -> link::Result<()> {
     assert!(cli(&["run"])?.contains("Media Micro default deny passed"));
     let lock = fs::read_to_string(app.join("Cargo.lock"))?;
     assert!(!lock.contains("name = \"pdfium-render\""));
+    assert!(!lock.contains("name = \"opencv\""));
     Ok(())
 }

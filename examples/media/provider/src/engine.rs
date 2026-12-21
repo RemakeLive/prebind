@@ -17,6 +17,7 @@ const POLL: Duration = Duration::from_millis(5);
 pub(super) enum Tool {
     Ffmpeg,
     GStreamer,
+    OpenCv,
 }
 
 impl Tool {
@@ -24,21 +25,42 @@ impl Tool {
         match self {
             Self::Ffmpeg => "FFmpeg",
             Self::GStreamer => "GStreamer",
+            Self::OpenCv => "OpenCV",
         }
     }
 }
 
 pub(super) enum Format {
-    Flac { rate: u32, channels: u8 },
-    GstFlac { rate: u32, channels: u8 },
-    Png { width: u32, height: u32 },
-    Matroska { width: u32, height: u32, fps: u32 },
+    Flac {
+        rate: u32,
+        channels: u8,
+    },
+    GstFlac {
+        rate: u32,
+        channels: u8,
+    },
+    Png {
+        width: u32,
+        height: u32,
+    },
+    Matroska {
+        width: u32,
+        height: u32,
+        fps: u32,
+    },
+    Canny {
+        width: u32,
+        height: u32,
+        low: u8,
+        high: u8,
+    },
 }
 
 impl Format {
     fn tool(&self) -> Tool {
         match self {
             Self::GstFlac { .. } => Tool::GStreamer,
+            Self::Canny { .. } => Tool::OpenCv,
             _ => Tool::Ffmpeg,
         }
     }
@@ -52,6 +74,21 @@ impl Format {
     }
 
     fn configure(&self, command: &mut Command, work: &Path) {
+        if let Self::Canny {
+            width,
+            height,
+            low,
+            high,
+        } = *self
+        {
+            command.arg("canny-v1").args([
+                width.to_string(),
+                height.to_string(),
+                low.to_string(),
+                high.to_string(),
+            ]);
+            return;
+        }
         if let Self::GstFlac { rate, channels } = *self {
             command
                 .env("GST_REGISTRY_1_0", work.join("registry.bin"))
@@ -93,7 +130,7 @@ impl Format {
             }
             Self::Png { width, height } => Self::raw_video(command, width, height, 1),
             Self::Matroska { width, height, fps } => Self::raw_video(command, width, height, fps),
-            Self::GstFlac { .. } => unreachable!(),
+            Self::GstFlac { .. } | Self::Canny { .. } => unreachable!(),
         }
         let stream = if matches!(self, Self::Flac { .. }) {
             "0:a:0"
@@ -125,7 +162,7 @@ impl Format {
             Self::Matroska { .. } => {
                 command.args(["-c:v", "ffv1", "-pix_fmt", "bgra", "-f", "matroska"])
             }
-            Self::GstFlac { .. } => unreachable!(),
+            Self::GstFlac { .. } | Self::Canny { .. } => unreachable!(),
         };
         command.args(["-threads", "1", "pipe:1"]);
     }
@@ -135,6 +172,7 @@ impl Format {
             Self::Flac { .. } | Self::GstFlac { .. } => b"fLaC",
             Self::Png { .. } => b"\x89PNG\r\n\x1a\n",
             Self::Matroska { .. } => b"\x1a\x45\xdf\xa3",
+            Self::Canny { .. } => b"LCV1",
         }
     }
 }
@@ -150,6 +188,7 @@ impl Engine {
         let (path, pin) = match tool {
             Tool::Ffmpeg => ("LINK_MEDIA_FFMPEG", "LINK_MEDIA_FFMPEG_SHA256"),
             Tool::GStreamer => ("LINK_MEDIA_GST_LAUNCH", "LINK_MEDIA_GST_LAUNCH_SHA256"),
+            Tool::OpenCv => ("LINK_MEDIA_OPENCV", "LINK_MEDIA_OPENCV_SHA256"),
         };
         Self {
             path: env::var_os(path).map(PathBuf::from),
@@ -175,12 +214,25 @@ impl Engine {
             .map_err(|_| failed("locate the private work directory"))?;
         let mut command = command(path, &work);
         format.configure(&mut command, &work);
-        let output = run(&mut command, input.0, DEADLINE)?;
+        let mut output = run(&mut command, input.0, DEADLINE)?;
         if !output.starts_with(format.header()) {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "unexpected Media output header",
             ));
+        }
+        if let Format::Canny { width, height, .. } = format {
+            let header = format.header().len();
+            let mask = &output[header..];
+            if mask.len() != (width * height) as usize
+                || !mask.iter().all(|&pixel| matches!(pixel, 0 | 255))
+            {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "invalid Media OpenCV edge mask",
+                ));
+            }
+            output.drain(..header);
         }
         Ok(output.into())
     }
@@ -210,6 +262,21 @@ impl Engine {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
         {
             return Err(denied(format!("Media requires a Windows {name} .exe")));
+        }
+        #[cfg(windows)]
+        if matches!(tool, Tool::OpenCv)
+            && path.components().any(|part| match part {
+                Component::Prefix(prefix) => !matches!(
+                    prefix.kind(),
+                    std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+                ),
+                Component::Normal(name) => name.to_string_lossy().contains(':'),
+                _ => false,
+            })
+        {
+            return Err(denied(format!(
+                "Media requires a local Windows {name} .exe"
+            )));
         }
         for (i, ancestor) in path.ancestors().enumerate() {
             let metadata = fs::symlink_metadata(ancestor).map_err(|_| {

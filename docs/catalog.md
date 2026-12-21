@@ -176,7 +176,7 @@ pixels (four bytes per pixel, no header) and preserve alpha. Grayscale uses
 two-second GPU submission/readback budget. There are no caller-supplied
 shaders, file paths, or window-system requirements.
 
-## Media 1.2.0
+## Media 1.3.0
 
 `cargo link prepare media` and `cargo link add media` select the canonical
 `media` provider. It does not bundle, install, or search `PATH` for FFmpeg.
@@ -197,6 +197,7 @@ does not include that engine.
 | `media_rgba_to_video(rgba, width, height, fps)` | 1–120 complete packed RGBA8 frames at 1–60 fps → lossless FFV1 (BGRA) in Matroska |
 | `media_pdf_page_count(pdf)` | In-memory PDF → page count |
 | `media_pdf_render_rgba(pdf, page, width, height)` | One zero-based PDF page → packed RGBA8 |
+| `media_opencv_canny(rgba, width, height, low, high)` | One packed RGBA8 frame → one byte per pixel (`0` or `255`) |
 
 Input is capped at 256 KiB. For the FFmpeg image and video methods, each
 image dimension must be 1–512 pixels.
@@ -230,6 +231,26 @@ accept passwords, render annotations or forms, or invoke document
 actions. Use only trusted PDFs: PDFium runs inside the provider,
 outside the encoder subprocess deadline, and the input and output caps
 are not a sandbox.
+
+OpenCV Canny is a separate opt-in. Build the [standalone Rust helper](../examples/media/opencv)
+with locally installed OpenCV development libraries, `pkg-config`, and
+a matching Clang/libclang. For an OpenCV 5 installation whose pkg-config
+package is `opencv5`, run:
+
+```sh
+OPENCV_PACKAGE_NAME=opencv5 cargo build --release --locked \
+  --manifest-path examples/media/opencv/Cargo.toml
+```
+
+Set `LINK_MEDIA_OPENCV` to the trusted absolute helper executable path
+without symlinks and `LINK_MEDIA_OPENCV_SHA256` to its independently
+authorized pin. The provider rechecks the pin each call and runs the
+fixed CPU operation in a private directory under the same three-second
+subprocess deadline. Frames have 1–256 pixels per side, and the
+integer thresholds satisfy `0 ≤ low < high ≤ 255`. Alpha is ignored.
+Neither the provider nor consumer links OpenCV; only the optional helper
+does. The release does not include or download the helper or engine.
+Trust the helper's native dependencies as well as the executable.
 
 ## Inference 1.2.0
 

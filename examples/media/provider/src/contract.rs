@@ -20,4 +20,12 @@ pub trait Media {
         width: u32,
         height: u32,
     ) -> Result<Bytes>;
+    fn media_opencv_canny(
+        &mut self,
+        rgba: Bytes,
+        width: u32,
+        height: u32,
+        low: u8,
+        high: u8,
+    ) -> Result<Bytes>;
 }

@@ -20,6 +20,7 @@ struct Provider {
     ffmpeg: Engine,
     gstreamer: Engine,
     pdfium: pdf::Session,
+    opencv: Engine,
 }
 
 impl Media for Provider {
@@ -75,6 +76,34 @@ impl Media for Provider {
     ) -> Result<Bytes> {
         self.pdfium.render(&pdf, page, width, height).map(Bytes)
     }
+
+    fn media_opencv_canny(
+        &mut self,
+        rgba: Bytes,
+        width: u32,
+        height: u32,
+        low: u8,
+        high: u8,
+    ) -> Result<Bytes> {
+        if !(1..=256).contains(&width)
+            || !(1..=256).contains(&height)
+            || rgba.len() != (width * height * 4) as usize
+            || low >= high
+        {
+            return Err(invalid(
+                "expected one packed 1–256 pixel RGBA8 frame with ordered Canny thresholds",
+            ));
+        }
+        self.opencv.convert(
+            rgba,
+            Format::Canny {
+                width,
+                height,
+                low,
+                high,
+            },
+        )
+    }
 }
 
 fn validate_pcm(pcm: &Bytes, rate: u32, channels: u8) -> Result<()> {
@@ -109,5 +138,6 @@ fn main() -> Result<()> {
         ffmpeg: Engine::configured(Tool::Ffmpeg),
         gstreamer: Engine::configured(Tool::GStreamer),
         pdfium: pdf::Session::configured(),
+        opencv: Engine::configured(Tool::OpenCv),
     }))
 }

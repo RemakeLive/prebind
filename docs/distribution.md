@@ -85,6 +85,23 @@ It does not change installed project pins. Different existing target
 mappings require explicit `--replace`; review the incoming pins before
 using it. Both commands accept `--manifest-path PATH`.
 
+### Fetch a catalog from a GitHub release
+
+```sh
+cargo link catalog fetch OWNER/REPO TAG INDEX_SHA256 [--manifest-path PATH]
+```
+
+This explicit online step uses an installed, trusted `gh` CLI to download
+`catalog-TARGET.json` and the exact contract and executable assets named
+for this host, without unpacking an archive. Use a repository and release
+tag you trust and obtain the index SHA-256 through an independent channel.
+Link verifies that pin, each payload pin, and GitHub attestations against
+the requested repository before publishing any entry. It does not launch
+providers, change installed pins, or replace conflicting catalog mappings.
+After fetching, `add`, `install`, and `check` work offline. Use local
+`catalog import` for a fully offline transfer or to explicitly replace a
+reviewed conflicting mapping.
+
 Use `cargo link add NAME NAME... [--manifest-path PATH]` for one manifest
 edit covering up to 32 distinct names from the authorized local catalog.
 All selected entries must already be cached. Use single-name commands for
@@ -104,7 +121,7 @@ attests the assets and creates a **draft only** when dispatched for a
 reviewed, existing `v*` tag with `draft=true`. For local Linux assembly,
 run `xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun tooling/release.ts target/release/link-builder NEW_OUTPUT_DIR`
 from the checkout. The [release assembler](../tooling/release.ts) packages
-the SDK, catalog, per-provider assets, release metadata, and CycloneDX
+the SDK, catalog archive and standalone index, per-provider assets, release metadata, and CycloneDX
 SBOMs based on resolved Cargo dependencies. The separate provider
 dependency graphs do not prove which code is linked into each binary.
 

@@ -24,10 +24,14 @@ pub(crate) struct Selection {
 }
 
 struct Release {
-    repo: String,
-    tag: String,
+    github: Github,
     contract_asset: String,
     provider_asset: String,
+}
+
+pub(crate) struct Github {
+    repo: String,
+    tag: String,
 }
 
 pub(crate) fn selection(root: &Path, name: &str, host: &str) -> io::Result<Selection> {
@@ -96,16 +100,15 @@ fn candidate_from(spec: &DocumentMut, name: &str, host: &str) -> io::Result<Opti
         }
         6 if !prepared => {
             let repo = field(target, "repo")?;
-            let (owner, repository) = repo
-                .split_once('/')
-                .ok_or_else(|| invalid("expected repo OWNER/REPOSITORY"))?;
             let tag = field(target, "tag")?;
+            let github = Github::new(repo, tag)?;
             let contract_asset = field(target, "contract_asset")?;
             let provider_asset = field(target, "provider_asset")?;
-            for label in [owner, repository, tag, contract_asset, provider_asset] {
-                if !label_is_exact(label) {
-                    return Err(invalid("expected an exact, simple GitHub release name"));
-                }
+            if ![contract_asset, provider_asset]
+                .into_iter()
+                .all(label_is_exact)
+            {
+                return Err(invalid("expected an exact, simple GitHub release name"));
             }
             if contract_asset == provider_asset {
                 return Err(invalid(
@@ -113,8 +116,7 @@ fn candidate_from(spec: &DocumentMut, name: &str, host: &str) -> io::Result<Opti
                 ));
             }
             Some(Release {
-                repo: repo.into(),
-                tag: tag.into(),
+                github,
                 contract_asset: contract_asset.into(),
                 provider_asset: provider_asset.into(),
             })
@@ -173,12 +175,14 @@ pub(crate) fn run(name: &OsStr, manifest: &Path) -> io::Result<()> {
     let contract = download.path().join("contract.json");
     let provider = download.path().join("provider");
     drop(project);
-    release.download(
+    release.github.download(
         &release.contract_asset,
         &contract,
         link_codegen::MAX_INPUT as u64,
     )?;
-    release.download(&release.provider_asset, &provider, cache::MAX_EXE)?;
+    release
+        .github
+        .download(&release.provider_asset, &provider, cache::MAX_EXE)?;
     let named = Named::read(&contract, Some(&key.contract))?;
     if named.artifact.name != canonical {
         return Err(invalid(
@@ -186,8 +190,8 @@ pub(crate) fn run(name: &OsStr, manifest: &Path) -> io::Result<()> {
         ));
     }
     cache::verify_executable(&provider, &key.provider)?;
-    release.attest(&contract)?;
-    release.attest(&provider)?;
+    release.github.attest(&contract)?;
+    release.github.attest(&provider)?;
     // Reopen the inputs after invoking the external verifier.
     let named = Named::read(&contract, Some(&key.contract))?;
     let key = Cache::open(&host)?.put(&named, &provider, &key.provider)?;
@@ -195,8 +199,24 @@ pub(crate) fn run(name: &OsStr, manifest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-impl Release {
-    fn download(&self, asset: &str, path: &Path, cap: u64) -> io::Result<()> {
+impl Github {
+    pub(crate) fn new(repo: &str, tag: &str) -> io::Result<Self> {
+        let (owner, repository) = repo
+            .split_once('/')
+            .ok_or_else(|| invalid("expected repo OWNER/REPOSITORY"))?;
+        if ![owner, repository, tag].into_iter().all(label_is_exact) {
+            return Err(invalid("expected an exact, simple GitHub release name"));
+        }
+        Ok(Self {
+            repo: repo.into(),
+            tag: tag.into(),
+        })
+    }
+
+    pub(crate) fn download(&self, asset: &str, path: &Path, cap: u64) -> io::Result<()> {
+        if !label_is_exact(asset) {
+            return Err(invalid("expected an exact, simple GitHub release name"));
+        }
         let mut file = File::create_new(path)?;
         let mut child = gh()
             .args([
@@ -240,7 +260,7 @@ impl Release {
         })
     }
 
-    fn attest(&self, path: &Path) -> io::Result<()> {
+    pub(crate) fn attest(&self, path: &Path) -> io::Result<()> {
         let mut child = gh()
             .args(["attestation", "verify"])
             .arg(path)

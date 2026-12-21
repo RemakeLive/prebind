@@ -64,6 +64,7 @@ if (!message.includes("WebView, SQLite, image and shared Studio session passed")
 
 const index = JSON.parse(readFileSync(join(work, "catalog/catalog.json"), "utf8"));
 if (index.target !== target || index.providers.length !== 4) throw Error("unexpected native catalog");
+copyFileSync(join(work, "catalog/catalog.json"), join(assets, `catalog-${target}.json`));
 const release = [];
 const projects = new Map([["studio", "recipes"], ["toolbox", "toolbox"], ["webview", "webview"], ["services", "services"]]);
 for (const entry of index.providers) {

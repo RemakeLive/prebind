@@ -25,6 +25,40 @@ fn main() -> io::Result<()> {
     if std::env::current_exe()?.file_stem().unwrap() == "gh" {
         let args = std::env::args().skip(1).collect::<Vec<_>>();
         let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        if let Some(index) = std::env::var_os("MOCK_INDEX") {
+            let mut log = std::fs::OpenOptions::new().append(true).create(true).open(std::env::var_os("MOCK_LOG").unwrap())?;
+            let index_asset = std::env::var("MOCK_INDEX_ASSET").unwrap();
+            let contract_asset = std::env::var("MOCK_CONTRACT_ASSET").unwrap();
+            let provider_asset = std::env::var("MOCK_PROVIDER_ASSET").unwrap();
+            return match words.as_slice() {
+                ["release", "download", "v1", "--repo", "test/fixture", "--pattern", asset, "--output", "-"] => {
+                    writeln!(log, "download:{asset}")?;
+                    let source = if *asset == index_asset {
+                        index
+                    } else if *asset == contract_asset {
+                        std::env::var_os("MOCK_CONTRACT").unwrap()
+                    } else if *asset == provider_asset {
+                        std::env::var_os("MOCK_PROVIDER").unwrap()
+                    } else {
+                        panic!("unexpected catalog release asset");
+                    };
+                    io::copy(&mut std::fs::File::open(source)?, &mut io::stdout())?;
+                    Ok(())
+                }
+                ["attestation", "verify", path, "--repo", "test/fixture"] => {
+                    let file = std::path::Path::new(path).file_name().unwrap().to_str().unwrap();
+                    writeln!(log, "attest:{file}")?;
+                    if std::env::var("MOCK_REJECT").as_deref() == Ok(file) {
+                        return Err(io::Error::other("mocked attestation failure"));
+                    }
+                    if std::env::var("MOCK_TAMPER").as_deref() == Ok(file) {
+                        std::fs::OpenOptions::new().append(true).open(path)?.write_all(b"!")?;
+                    }
+                    Ok(())
+                }
+                _ => panic!("unexpected catalog gh invocation"),
+            };
+        }
         return match words.as_slice() {
             ["release", "download", "v1", "--repo", "test/fixture", "--pattern", asset, "--output", "-"] => {
                 let src = match *asset {
@@ -444,6 +478,182 @@ fn fetch_checks_exact_release_assets_pins_and_both_attestations_before_publish()
     assert_eq!(fs::read_to_string(&log)?, "contract.json\nprovider\n");
     ok(f.cli(&project).args(["add", "echo"]).output()?);
     ok(f.cli(&project).arg("install").output()?);
+    Ok(())
+}
+
+#[test]
+fn catalog_fetch_verifies_exact_assets_and_attestations_before_import() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let project = f.project("catalog-fetch")?;
+    let manifest = project.join("Cargo.toml");
+    let index = f.root.join("catalog-index.json");
+    let starts = f.root.join("starts");
+    let log = f.root.join("catalog-gh.log");
+    fs::copy(
+        &f.provider,
+        f.root.join(format!("gh{}", env::consts::EXE_SUFFIX)),
+    )?;
+    let paths = env::join_paths(
+        std::iter::once(f.root.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let host = distribution::TARGET;
+    let index_asset = format!("catalog-{host}.json");
+    let contract_asset = format!("echo-{host}.json");
+    let provider_asset = format!("echo-{host}{}", env::consts::EXE_SUFFIX);
+    let contract_file = format!("{}.json", f.contract_pin);
+    let spec = link::json!({
+        "format": 1, "target": host, "aliases": {},
+        "providers": [{
+            "name": "echo", "version": "1.0.0",
+            "contract_sha256": f.contract_pin, "provider_sha256": f.pin,
+        }],
+    });
+    let body = link::serde_json::to_vec(&spec)?;
+    fs::write(&index, &body)?;
+    let pin = hash(&body);
+    let cli = || {
+        let mut cli = f.cli(&f.root);
+        cli.env("PATH", &paths)
+            .env("MOCK_INDEX", &index)
+            .env("MOCK_LOG", &log)
+            .env("MOCK_INDEX_ASSET", &index_asset)
+            .env("MOCK_CONTRACT_ASSET", &contract_asset)
+            .env("MOCK_PROVIDER_ASSET", &provider_asset)
+            .env("MOCK_CONTRACT", &f.contract)
+            .env("MOCK_PROVIDER", &f.provider)
+            .env("ECHO_STARTS", &starts);
+        cli
+    };
+    let fetch = |repo: &str, tag: &str, pin: &str| {
+        let mut cli = cli();
+        cli.args(["catalog", "fetch", repo, tag, pin, "--manifest-path"])
+            .arg(&manifest);
+        cli
+    };
+    let untouched = || {
+        assert!(!project.join("Link.toml").exists());
+        assert!(!f.cache().exists());
+        assert!(!starts.exists());
+    };
+    for (repo, tag, pin, diagnostic) in [
+        ("test/fixture/extra", "v1", pin.as_str(), "exact"),
+        ("test/fixture", "v*", pin.as_str(), "exact"),
+        (
+            "test/fixture",
+            "v1",
+            "bad",
+            "expected a catalog index SHA-256",
+        ),
+    ] {
+        rejected(fetch(repo, tag, pin).output()?, diagnostic);
+        assert!(!log.exists());
+        untouched();
+    }
+    rejected(
+        cli()
+            .args(["catalog", "fetch", "test/fixture", "v1", &pin])
+            .output()?,
+        "NotFound",
+    );
+    assert!(!log.exists());
+    untouched();
+    rejected(
+        fetch("test/fixture", "v1", &"0".repeat(64)).output()?,
+        "index SHA-256 mismatch",
+    );
+    assert_eq!(
+        fs::read_to_string(&log)?,
+        format!("download:{index_asset}\n")
+    );
+    untouched();
+    for (field, value, diagnostic) in [
+        (
+            "target",
+            link::json!("other-target"),
+            "unsupported catalog format",
+        ),
+        (
+            "providers",
+            link::json!([spec["providers"][0], spec["providers"][0]]),
+            "duplicate catalog provider",
+        ),
+    ] {
+        let mut changed = spec.clone();
+        changed[field] = value;
+        let changed = link::serde_json::to_vec(&changed)?;
+        fs::write(&index, &changed)?;
+        fs::remove_file(&log)?;
+        rejected(
+            fetch("test/fixture", "v1", &hash(&changed)).output()?,
+            diagnostic,
+        );
+        assert_eq!(
+            fs::read_to_string(&log)?,
+            format!("download:{index_asset}\nattest:catalog.json\n")
+        );
+        untouched();
+    }
+    fs::write(&index, &body)?;
+    fs::remove_file(&log)?;
+    let wrong_contract = f.root.join("wrong-contract.json");
+    fs::write(&wrong_contract, b"{}")?;
+    rejected(
+        fetch("test/fixture", "v1", &pin)
+            .env("MOCK_CONTRACT", &wrong_contract)
+            .output()?,
+        "contract pin mismatch",
+    );
+    assert_eq!(
+        fs::read_to_string(&log)?,
+        format!("download:{index_asset}\nattest:catalog.json\ndownload:{contract_asset}\n")
+    );
+    untouched();
+    for (env, asset, diagnostic) in [
+        (
+            "MOCK_REJECT",
+            provider_asset.as_str(),
+            "attestation verification failed",
+        ),
+        ("MOCK_TAMPER", "catalog.json", "index SHA-256 mismatch"),
+        (
+            "MOCK_TAMPER",
+            contract_file.as_str(),
+            "contract pin mismatch",
+        ),
+        (
+            "MOCK_TAMPER",
+            provider_asset.as_str(),
+            "provider pin mismatch",
+        ),
+    ] {
+        rejected(
+            fetch("test/fixture", "v1", &pin).env(env, asset).output()?,
+            diagnostic,
+        );
+        untouched();
+    }
+
+    f.catalog(&project, host, "")?;
+    let catalog = project.join("Link.toml");
+    let conflict = fs::read_to_string(&catalog)?.replace(&f.pin, &"0".repeat(64));
+    fs::write(&catalog, &conflict)?;
+    rejected(fetch("test/fixture", "v1", &pin).output()?, "conflicts");
+    assert_eq!(fs::read_to_string(&catalog)?, conflict);
+    assert!(!f.cache().exists());
+    fs::remove_file(&catalog)?;
+    fs::remove_file(&log)?;
+    assert!(ok(fetch("test/fixture", "v1", &pin).output()?).contains("imported=1"));
+    assert_eq!(
+        fs::read_to_string(&log)?,
+        format!("download:{index_asset}\nattest:catalog.json\ndownload:{contract_asset}\nattest:{contract_file}\ndownload:{provider_asset}\nattest:{provider_asset}\n")
+    );
+    assert!(!starts.exists());
+    assert!(f.entry().is_dir());
+    assert!(fs::read_to_string(catalog)?.contains(&f.pin));
+    ok(f.cli(&project).args(["add", "echo"]).output()?);
+    ok(f.cli(&project).arg("install").output()?);
+    assert!(ok(f.cli(&project).arg("check").output()?).contains("installation=verified"));
     Ok(())
 }
 

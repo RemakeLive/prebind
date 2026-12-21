@@ -56,6 +56,11 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
             };
             import(Path::new(input), cache::word(pin)?, manifest, replace)
         }
+        [cmd, repo, tag, pin, flags @ ..] if cmd == "fetch" => fetch_release(
+            fetch::Github::new(cache::word(repo)?, cache::word(tag)?)?,
+            cache::word(pin)?,
+            install::manifest(flags)?,
+        ),
         _ => Err(usage()),
     }
 }
@@ -181,14 +186,16 @@ fn export(output: &Path, manifest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result<()> {
-    let host = install::current_host()?;
-    let root = cache::absolute_tree(&std::env::current_dir()?.join(input), false)?;
-    let raw = cache::read_bounded(&root.join(INDEX), MAX_INDEX)?;
+fn pinned_index(path: &Path, pin: &str) -> io::Result<Vec<u8>> {
+    let raw = cache::read_bounded(path, MAX_INDEX)?;
     if !link::distribution::valid_pin(pin) || !hash(&raw).eq_ignore_ascii_case(pin) {
         return Err(invalid("catalog index SHA-256 mismatch"));
     }
-    let index: Index = link::serde_json::from_slice(&raw)?;
+    Ok(raw)
+}
+
+fn read_index(raw: &[u8], host: &str) -> io::Result<Index> {
+    let index: Index = link::serde_json::from_slice(raw)?;
     if index.format != 1
         || index.target != host
         || index.providers.is_empty()
@@ -199,27 +206,92 @@ fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result
             "unsupported catalog format, target, or entry count",
         ));
     }
+    let mut names = BTreeSet::new();
+    for entry in &index.providers {
+        install::module_name(&entry.name)?;
+        entry.key()?;
+        if !names.insert(entry.name.as_str()) {
+            return Err(invalid("duplicate catalog provider"));
+        }
+    }
+    Ok(index)
+}
+
+fn pinned_contract(path: &Path, entry: &Entry, key: &Key) -> io::Result<Named> {
+    let named = Named::read(path, Some(&key.contract))?;
+    if named.artifact.name != entry.name || named.artifact.package_version != entry.version {
+        return Err(invalid(
+            "catalog name or package version does not match the contract",
+        ));
+    }
+    Ok(named)
+}
+
+fn fetch_release(github: fetch::Github, pin: &str, manifest: &Path) -> io::Result<()> {
+    if !link::distribution::valid_pin(pin) {
+        return Err(invalid("expected a catalog index SHA-256 digest"));
+    }
+    let host = install::current_host()?;
+    let project = Project::open(manifest)?;
+    let stage = cache::private_temp(&project.root, ".link-catalog-fetch-")?;
+    let manifest = project.manifest.clone();
+    drop(project);
+    let root = stage.path();
+    let index_path = root.join(INDEX);
+    let index_asset = format!("catalog-{host}.json");
+    github.download(&index_asset, &index_path, MAX_INDEX as u64)?;
+    pinned_index(&index_path, pin)?;
+    github.attest(&index_path)?;
+    let index = read_index(&pinned_index(&index_path, pin)?, &host)?;
+    if index.providers.iter().any(|entry| entry.name == "catalog") {
+        return Err(invalid(
+            "provider name conflicts with the catalog release asset",
+        ));
+    }
+    fs::create_dir(root.join("contracts"))?;
+    fs::create_dir(root.join("providers"))?;
+    for entry in &index.providers {
+        let key = entry.key()?;
+        let contract_path = contract(root, &key);
+        let basename = format!("{}-{host}", entry.name);
+        github.download(
+            &format!("{basename}.json"),
+            &contract_path,
+            link_codegen::MAX_INPUT as u64,
+        )?;
+        pinned_contract(&contract_path, entry, &key)?;
+        github.attest(&contract_path)?;
+
+        let executable_asset = format!("{basename}{}", std::env::consts::EXE_SUFFIX);
+        let download = root.join(&executable_asset);
+        github.download(&executable_asset, &download, cache::MAX_EXE)?;
+        cache::verify_executable(&download, &key.provider)?;
+        github.attest(&download)?;
+        let destination = executable(root, &key);
+        if cache::exists(&destination)? {
+            cache::verify_executable(&download, &key.provider)?;
+            fs::remove_file(download)?;
+        } else {
+            fs::rename(download, destination)?;
+        }
+    }
+    import(root, pin, &manifest, false)
+}
+
+fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result<()> {
+    let host = install::current_host()?;
+    let root = cache::absolute_tree(&std::env::current_dir()?.join(input), false)?;
+    let index = read_index(&pinned_index(&root.join(INDEX), pin)?, &host)?;
     let mut entries = BTreeMap::new();
     let mut contracts = BTreeSet::new();
     let mut executables = BTreeSet::new();
     for entry in &index.providers {
-        install::module_name(&entry.name)?;
         let key = entry.key()?;
-        let named = Named::read(&contract(&root, &key), Some(&key.contract))?;
-        if named.artifact.name != entry.name || named.artifact.package_version != entry.version {
-            return Err(invalid(
-                "catalog name or package version does not match the contract",
-            ));
-        }
+        let named = pinned_contract(&contract(&root, &key), entry, &key)?;
         let exe = cache::verify_executable(&executable(&root, &key), &key.provider)?;
         contracts.insert(format!("{}.json", key.contract));
         executables.insert(executable_filename(&key));
-        if entries
-            .insert(entry.name.as_str(), (key, named, exe))
-            .is_some()
-        {
-            return Err(invalid("duplicate catalog provider"));
-        }
+        entries.insert(entry.name.as_str(), (key, named, exe));
     }
     for (alias, provider) in &index.aliases {
         if entries.contains_key(alias.as_str()) {

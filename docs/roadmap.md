@@ -126,10 +126,10 @@ pinned catalog. It does not make the experimental backends release defaults.
 
 | Phase | Available to try | Remaining acceptance work |
 | --- | --- | --- |
-| P4: Turbo | [Instrumented watcher](quickstart.md), explicit Cargo or Forge, session metadata reuse, [SQLite edit measurements](../results/sdk/turbo.md) | Persistent provider handoff, guarded direct rustc plans, comparisons with Kache, Cranelift and linkers; measure sub-200 ms edits without weakening checks. |
-| P5: Wrap | [Source adapters](wrap.md) with selected positive feature gates | Rustdoc JSON, broader cfg resolution, async and stream adapters, typed multi-provider pipeline planning. |
-| P6: Distribution | Multiple names in one manifest edit from an [authorized local catalog](distribution.md) | Remote registry policy and updates, permission-scoped network, storage and media services. |
-| P7: Link Desk | [Independent Micro desktop template](../examples/desk/README.md) using an installed SDK and catalog | Persistent data, more workflows, matched native and Node baselines, installers and published releases. |
+| P4: Turbo | [Instrumented watcher](quickstart.md), explicit Cargo or Forge, session metadata reuse, [SQLite edit measurements](../results/sdk/turbo.md) and [Kache, LLD, and Mold comparisons](../results/sdk/iteration.md) | Persistent provider handoff, guarded direct rustc plans, comparison with Cranelift; measure sub-200 ms watcher edits without weakening checks. |
+| P5: Wrap | [Source adapters](wrap.md) with selected positive feature gates and opt-in named Tokio async functions | Rustdoc JSON, broader cfg resolution, stream adapters, typed multi-provider pipeline planning. |
+| P6: Distribution | [Pinned, attested GitHub catalog fetch](distribution.md#fetch-a-catalog-from-a-github-release) and multiple names in one manifest edit | Remote registry policy and updates, permission-scoped network, storage and media services. |
+| P7: Link Desk | [Independent Micro desktop template](../examples/desk/README.md) with local PNG input and opt-in saved history | More workflows, matched native and Node baselines, installers and published releases. |
 
 ## Future: First additional language
 

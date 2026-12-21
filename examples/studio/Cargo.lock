@@ -622,6 +622,7 @@ dependencies = [
  "link-live",
  "link-studio-provider",
  "link-webview",
+ "rustix",
  "tempfile",
 ]
 

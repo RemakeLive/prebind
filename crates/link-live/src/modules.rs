@@ -13,7 +13,7 @@ use std::time::Duration;
 use futures::{channel::mpsc, Stream};
 use link::Result;
 
-use crate::{LiveHost, Snapshot};
+use crate::{LiveHost, ProviderObservation, Snapshot};
 
 pub const MAX_MODULES: usize = 32;
 const MAX_SUBSCRIBERS: usize = 32;
@@ -141,6 +141,20 @@ impl<R> Modules<R> {
 
     pub fn view(&mut self, name: &str) -> Result<String> {
         self.slots.get_mut(name).ok_or_else(unknown)?.host.view()
+    }
+
+    pub fn observe(&mut self, name: &str) -> Result<()> {
+        self.slots.get_mut(name).ok_or_else(unknown)?.host.observe();
+        Ok(())
+    }
+
+    pub fn observation(&mut self, name: &str) -> Result<ProviderObservation> {
+        Ok(self
+            .slots
+            .get_mut(name)
+            .ok_or_else(unknown)?
+            .host
+            .observation())
     }
 
     pub fn command(&mut self, name: &str, command: String) -> Result<()> {

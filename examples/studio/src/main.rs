@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod dashboard;
 mod fixture;
+mod local;
 mod pipeline;
 mod view;
 
@@ -21,6 +23,8 @@ use link_live::{
 use link_webview::{Snapshot, WebView};
 
 use backend::{Pinned, WAIT};
+use dashboard::Dashboard;
+use local::{Audio, Files};
 use pipeline::{input, preset, Input, Preview, Workspace};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +34,7 @@ enum Mode {
     Timing,
     Window,
     WindowSmoke,
+    ActionSmoke,
     Live,
     LiveSmoke,
 }
@@ -40,9 +45,11 @@ struct Options {
     db: Option<PathBuf>,
     input: Option<PathBuf>,
     export: Option<PathBuf>,
+    files: Option<PathBuf>,
+    audio: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: link-studio [--smoke|--timing|--window|--window-smoke|--live|--live-smoke] [--db PATH] [--input PNG] [--export FILE.gz]";
+const USAGE: &str = "usage: link-studio [--smoke|--timing|--window|--window-smoke|--action-smoke|--live|--live-smoke] [--db PATH] [--input PNG] [--export FILE.gz] [--files DIR] [--audio WAV]";
 
 impl Options {
     fn parse(args: Vec<OsString>) -> Result<Self> {
@@ -55,9 +62,10 @@ impl Options {
                 Some("--timing") => Mode::Timing,
                 Some("--window") => Mode::Window,
                 Some("--window-smoke") => Mode::WindowSmoke,
+                Some("--action-smoke") => Mode::ActionSmoke,
                 Some("--live") => Mode::Live,
                 Some("--live-smoke") => Mode::LiveSmoke,
-                Some("--db" | "--input" | "--export") => {
+                Some("--db" | "--input" | "--export" | "--files" | "--audio") => {
                     let path = args
                         .next()
                         .filter(|path| {
@@ -67,6 +75,8 @@ impl Options {
                     let slot = match arg.to_str() {
                         Some("--db") => &mut options.db,
                         Some("--input") => &mut options.input,
+                        Some("--files") => &mut options.files,
+                        Some("--audio") => &mut options.audio,
                         _ => &mut options.export,
                     };
                     if slot.replace(path.into()).is_some() {
@@ -134,22 +144,36 @@ struct LiveSession {
     next: Pinned,
     events: ModuleEvents,
     banner: String,
+    generation: u64,
+    version: u32,
+    migrations: u64,
+    rows: Option<u64>,
 }
 
 impl LiveSession {
     fn start(app: &mut StudioApp) -> Result<Self> {
         let first = Pinned::env("LIVE_V1")?;
         let next = Pinned::env("LIVE_V2")?;
-        let (events, banner) = app.call(move |modules| {
+        let (events, banner, generation, version) = app.call(move |modules| {
             let events = modules.subscribe(8)?;
             modules.start("counter", &first.path, &first.pin, WAIT)?;
+            modules.observe("counter")?;
             modules.command("counter", "increment".into())?;
-            Ok((events, modules.view("counter")?))
+            Ok((
+                events,
+                modules.view("counter")?,
+                modules.session("counter")?.generation,
+                modules.snapshot("counter")?.version,
+            ))
         })?;
         let mut state = Self {
             next,
             events,
             banner,
+            generation,
+            version,
+            migrations: 0,
+            rows: None,
         };
         state.expect(EventKind::Started { version: 1 })?;
         state.expect(EventKind::CommandConfirmed)?;
@@ -199,6 +223,10 @@ impl LiveSession {
         })?;
         self.expect(EventKind::CommandConfirmed)?;
         self.banner = banner;
+        self.generation = generation;
+        self.version = version;
+        self.migrations += 1;
+        self.rows = Some(rows);
         println!(
             "studio: module generation={generation}, preserved SQLite rows={rows}, {}",
             self.banner
@@ -218,7 +246,12 @@ fn main() -> Result<()> {
 
 fn run(options: Options) -> Result<()> {
     if options.mode == Mode::Timing {
-        if options.db.is_some() || options.input.is_some() || options.export.is_some() {
+        if options.db.is_some()
+            || options.input.is_some()
+            || options.export.is_some()
+            || options.files.is_some()
+            || options.audio.is_some()
+        {
             return Err(input(
                 "--timing uses only the built-in fixture and in-memory database",
             ));
@@ -233,14 +266,23 @@ fn run(options: Options) -> Result<()> {
         .ok_or_else(|| input("database path must be UTF-8"))?
         .to_owned();
     let mut app = StudioApp::open(db)?;
-    let mut preview = app.preview(image.clone(), 0)?;
-    if let Some(path) = options.export {
-        pipeline::export(&path, &preview.gzip)?;
+    if options.mode != Mode::Smoke {
+        app.call(|modules| {
+            modules.resources_mut().observe();
+            Ok(())
+        })?;
     }
+    let preview = app.preview(image.clone(), 0)?;
     if options.mode == Mode::Smoke {
+        if let Some(path) = options.export {
+            pipeline::export(&path, &preview.gzip)?;
+        }
         println!("{}", link::serde_json::to_string(&preview.report)?);
         return Ok(());
     }
+    let files = options.files.as_deref().map(Files::open).transpose()?;
+    let audio = Audio::open(options.audio.as_deref())?;
+    let mut dashboard = Dashboard::new(preview, files, audio, options.export);
     let mut live = matches!(options.mode, Mode::Live | Mode::LiveSmoke)
         .then(|| LiveSession::start(&mut app))
         .transpose()?;
@@ -249,30 +291,54 @@ fn run(options: Options) -> Result<()> {
         .title("Link Studio")
         .size(1100, 790)
         .build(&provider.path, &provider.pin)?;
-    let mut current = window.render(view::render(
-        &preview,
-        live.as_ref().map(|live| live.banner.as_str()),
-    )?)?;
+    window.runtime().observe();
+    let mut current = window.render(view::render(&dashboard, live.as_ref(), None)?)?;
     println!("studio: window ready revision={}", current.revision);
     if options.mode == Mode::WindowSmoke {
         return window.close();
+    }
+    if options.mode == Mode::ActionSmoke {
+        return action_smoke(&mut window, &mut current, &mut dashboard, &mut app, &image);
     }
     if options.mode == Mode::LiveSmoke {
         let live = live.as_mut().expect("live smoke enables the module");
         if live.banner != "v1 counter: 1" {
             return Err(io::Error::other("expected the v1 counter state"));
         }
-        live.reload(&mut app)?;
+        dashboard.active = 9;
+        redraw(
+            &mut window,
+            &mut current,
+            &dashboard,
+            Some(live),
+            Some("live-reload"),
+        )?;
+        let action = wait_action(&mut window)?;
+        dashboard.event(&action, &mut app, &image, Some(live))?;
         if live.banner != "v2 counter: 3" {
             return Err(io::Error::other("counter did not migrate"));
         }
         let next = app.preview(image, 1)?;
-        if next.report.history_rows != preview.report.history_rows + 1
-            || next.history.get(1) != preview.history.first()
+        if next.report.history_rows != dashboard.preview.report.history_rows + 1
+            || next.history.get(1) != dashboard.preview.history.first()
         {
             return Err(io::Error::other("history did not survive migration"));
         }
-        redraw(&mut window, &mut current, &next, Some(&live.banner))?;
+        dashboard.active = 8;
+        dashboard.refresh(&mut app, &mut window)?;
+        if !dashboard.views.iter().any(|p| {
+            p.contract.name == "live"
+                && p.pid.is_some()
+                && p.metrics
+                    .is_some_and(|m| m.completed > 0 && m.response_bytes > 0)
+        }) {
+            return Err(io::Error::other(
+                "missing observed replacement live provider",
+            ));
+        }
+        dashboard.active = 9;
+        dashboard.preview = next;
+        redraw(&mut window, &mut current, &dashboard, Some(live), None)?;
         return window.close();
     }
     let controls = live.is_some().then(console).transpose()?;
@@ -284,24 +350,35 @@ fn run(options: Options) -> Result<()> {
         }
         if state.replies > current.replies {
             preset_index ^= 1;
-            let next = app.preview(image.clone(), preset_index)?;
-            preview = next;
-            redraw(
-                &mut window,
-                &mut current,
-                &preview,
-                live.as_ref().map(|live| live.banner.as_str()),
-            )?;
+            match app.preview(image.clone(), preset_index) {
+                Ok(next) => {
+                    dashboard.preview = next;
+                    dashboard.profile = preset(preset_index);
+                    dashboard.blur = 0.0;
+                    dashboard.active = 0;
+                    dashboard.message = "Alternate preset processed".into();
+                    dashboard.error = false;
+                }
+                Err(error) => action_error(&mut dashboard, error),
+            }
+            redraw(&mut window, &mut current, &dashboard, live.as_ref(), None)?;
+        }
+        if let Some(action) = window.poll_action()? {
+            if let Err(error) = dashboard.event(&action, &mut app, &image, live.as_mut()) {
+                action_error(&mut dashboard, error);
+            }
+            dashboard.refresh(&mut app, &mut window)?;
+            redraw(&mut window, &mut current, &dashboard, live.as_ref(), None)?;
         }
         if let (Some((_, events)), Some(live)) = (&controls, &mut live) {
             match events.try_recv() {
-                Ok(Console::Quit) | Err(mpsc::TryRecvError::Disconnected) => return window.close(),
+                Ok(Console::Quit) => return window.close(),
                 Ok(Console::Reload) => match live.reload(&mut app) {
-                    Ok(()) => redraw(&mut window, &mut current, &preview, Some(&live.banner))?,
+                    Ok(()) => redraw(&mut window, &mut current, &dashboard, Some(live), None)?,
                     Err(err) => eprintln!("studio: reload rejected: {err}"),
                 },
                 Ok(Console::Unknown) => eprintln!("studio: enter reload or quit"),
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => {}
             }
         }
         thread::sleep(Duration::from_millis(100));
@@ -333,10 +410,11 @@ fn timing() -> Result<()> {
 fn redraw(
     window: &mut WebView,
     current: &mut Snapshot,
-    preview: &Preview,
-    live: Option<&str>,
+    dashboard: &Dashboard,
+    live: Option<&LiveSession>,
+    smoke: Option<&str>,
 ) -> Result<()> {
-    let next = window.render(view::render(preview, live)?)?;
+    let next = window.render(view::render(dashboard, live, smoke)?)?;
     if next.pid != current.pid || next.revision <= current.revision {
         return Err(io::Error::other(
             "Studio did not retain its WebView session",
@@ -345,9 +423,117 @@ fn redraw(
     *current = next;
     println!(
         "studio: window updated revision={} rows={}",
-        current.revision, preview.report.history_rows
+        current.revision, dashboard.preview.report.history_rows
     );
     Ok(())
+}
+
+fn action_error(dashboard: &mut Dashboard, error: io::Error) {
+    dashboard.error = true;
+    dashboard.message = error.to_string().chars().take(300).collect();
+}
+
+fn wait_action(window: &mut WebView) -> Result<link_webview::Action> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Some(action) = window.poll_action()? {
+            return Ok(action);
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "no action received from rendered WebView controls",
+    ))
+}
+
+fn action_smoke(
+    window: &mut WebView,
+    current: &mut Snapshot,
+    dashboard: &mut Dashboard,
+    app: &mut StudioApp,
+    image: &Input,
+) -> Result<()> {
+    let old_png = dashboard.preview.png.clone();
+    let old_rows = dashboard.preview.report.history_rows;
+    let mut controls = vec![
+        ("image-apply", "image-apply", 0),
+        ("nav-database", "navigate", 1),
+        ("db-filter", "db-filter", 1),
+        ("nav-http", "navigate", 2),
+        ("http-refresh", "http-refresh", 2),
+        ("nav-json", "navigate", 3),
+        ("json-pretty", "json-pretty", 3),
+        ("nav-files", "navigate", 4),
+    ];
+    let inspect_file = dashboard
+        .files
+        .as_ref()
+        .is_some_and(|files| !files.names.is_empty());
+    if inspect_file {
+        controls.push(("file-0", "file-preview", 4));
+    }
+    controls.extend([
+        ("nav-media", "navigate", 5),
+        ("nav-providers", "navigate", 6),
+        ("nav-contracts", "navigate", 7),
+        ("contract-filter", "contract-filter", 7),
+        ("nav-runtime", "navigate", 8),
+        ("runtime-refresh", "refresh", 8),
+    ]);
+    for (id, expected, tool) in controls {
+        redraw(window, current, dashboard, None, Some(id))?;
+        let action = wait_action(window)?;
+        if action.name != expected || action.revision != current.revision {
+            return Err(input("unexpected scripted WebView action"));
+        }
+        dashboard.event(&action, app, image, None)?;
+        dashboard.refresh(app, window)?;
+        if dashboard.active != tool {
+            return Err(input("scripted action selected the wrong tool"));
+        }
+    }
+    for (label, valid) in [
+        ("blur settings", dashboard.blur == 3.0),
+        ("blurred PNG bytes", dashboard.preview.png != old_png),
+        (
+            "SQLite insert",
+            dashboard.preview.report.history_rows == old_rows + 1,
+        ),
+        ("SQLite history", !dashboard.history.is_empty()),
+        ("HTTP response", dashboard.http.is_some()),
+        ("formatted JSON", dashboard.json.contains('\n')),
+        ("file preview", !inspect_file || dashboard.file.is_some()),
+        (
+            "Studio contract",
+            dashboard.views.iter().any(|p| {
+                p.contract.name == "studio"
+                    && p.contract.methods.iter().any(|m| m.name == "db_query")
+            }),
+        ),
+    ] {
+        if !valid {
+            return Err(io::Error::other(format!(
+                "unexpected action smoke result: {label}"
+            )));
+        }
+    }
+    for provider in dashboard.views.iter().filter(|p| !p.direct) {
+        if !provider
+            .metrics
+            .is_some_and(|m| m.request_bytes > 0 && m.response_bytes > 0 && m.completed > 0)
+        {
+            return Err(io::Error::other(format!(
+                "missing action-smoke IPC traffic for {}: {:?}",
+                provider.contract.name, provider.metrics
+            )));
+        }
+    }
+    redraw(window, current, dashboard, None, None)?;
+    println!(
+        "studio: action smoke verified image blur, SQLite, HTTP, JSON, contracts and IPC counters"
+    );
+    window.close()
 }
 
 enum Console {
@@ -367,6 +553,7 @@ fn console() -> Result<(thread::JoinHandle<()>, mpsc::Receiver<Console>)> {
                 let command = match (&mut stdin).take(1025).read_line(&mut line) {
                     Ok(1..=1024) if line.trim() == "reload" => Console::Reload,
                     Ok(1..=1024) if line.trim() != "quit" => Console::Unknown,
+                    Ok(0) | Err(_) => return,
                     _ => Console::Quit,
                 };
                 let closing = matches!(command, Console::Quit);

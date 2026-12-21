@@ -46,6 +46,7 @@ mod contract;
 #[doc(hidden)]
 #[cfg(feature = "distribution")]
 pub mod distribution;
+mod metrics;
 pub mod mux;
 mod process;
 mod registry;
@@ -63,6 +64,7 @@ pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
 pub use distribution::installed_bindings;
 #[cfg(feature = "macros")]
 pub use link_macros::{data, error, exports, library, LinkType};
+pub use metrics::{RuntimeMetrics, RuntimeSnapshot};
 pub use process::{digest, MAX_FRAME};
 pub use registry::{Client, Registry};
 pub use runtime::{serve, serve_io, Runtime};

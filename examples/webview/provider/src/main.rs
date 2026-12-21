@@ -7,7 +7,9 @@ use std::thread;
 use std::time::Duration;
 
 use link::Result;
-use link_webview::{validate_html, Desktop, DesktopService, Snapshot, WindowId, WindowOptions};
+use link_webview::{
+    validate_html, Action, Desktop, DesktopService, Snapshot, WindowId, WindowOptions,
+};
 
 #[path = "../../ui.rs"]
 pub mod ui;
@@ -81,6 +83,17 @@ impl Desktop for Provider {
 
     fn close(&mut self, id: WindowId) -> Result<()> {
         self.gui(id)?.close()
+    }
+
+    fn poll_action(&mut self, id: WindowId) -> Result<Option<Action>> {
+        Ok(self
+            .gui(id)?
+            .poll_action()?
+            .map(|(revision, name, value)| Action {
+                revision,
+                name,
+                value,
+            }))
     }
 }
 

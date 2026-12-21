@@ -99,6 +99,16 @@ impl WebView {
         self.api.status(self.id.clone())
     }
 
+    /// Return one bounded event from the currently acknowledged page.
+    pub fn poll_action(&mut self) -> Result<Option<Action>> {
+        let action = self.api.poll_action(self.id.clone())?;
+        Ok(action.filter(|event| event.revision == self.revision))
+    }
+
+    pub fn runtime(&mut self) -> &mut Runtime {
+        self.api.runtime_mut()
+    }
+
     pub fn close(&mut self) -> Result<()> {
         self.api.close(self.id.clone())
     }
@@ -149,6 +159,9 @@ mod tests {
             assert_eq!(id.value, 42);
             self.closed = true;
             Ok(())
+        }
+        fn poll_action(&mut self, _: WindowId) -> Result<Option<Action>> {
+            Ok(None)
         }
     }
 

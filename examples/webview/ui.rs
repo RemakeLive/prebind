@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
+use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -14,7 +17,7 @@ use wry::{NewWindowResponse, WebView, WebViewBuilder};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 const UI_TIMEOUT: Duration = Duration::from_secs(9);
-const PAGE_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+const PAGE_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'";
 const INITIALIZE: &str = r#"
 const linkReady = () => {
     const revision = document.querySelector('meta[name="link-revision"]')?.content;
@@ -28,6 +31,8 @@ if (document.readyState === 'loading') {
 "#;
 
 type Reply<T> = SyncSender<io::Result<T>>;
+type Action = (u64, String, String);
+type Actions = Rc<RefCell<VecDeque<Action>>>;
 
 #[derive(Clone, Copy, Default)]
 pub struct State {
@@ -40,12 +45,34 @@ enum Message {
     Tick,
     Render(u64, String, Reply<State>),
     Status(Reply<State>),
+    PollAction(Reply<Option<Action>>),
     Close(Reply<()>),
     Disconnect,
     Ready(u64),
     Ack(u64),
     Ping(u64),
     PageClose(u64),
+}
+
+fn action(body: &str) -> Option<Action> {
+    if body.len() > 8300 {
+        return None;
+    }
+    let rest = body.strip_prefix("action:")?;
+    let (revision, rest) = rest.split_once(':')?;
+    let (name, value) = rest.split_once(':')?;
+    let revision = revision.parse::<u64>().ok().filter(|rev| *rev > 0)?;
+    if name.is_empty()
+        || name.len() > 32
+        || value.len() > 8192
+        || value.contains('\0')
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+    {
+        return None;
+    }
+    Some((revision, name.into(), value.into()))
 }
 
 impl Message {
@@ -87,6 +114,10 @@ impl Gui {
 
     pub fn status(&self) -> io::Result<State> {
         self.request(Message::Status)
+    }
+
+    pub fn poll_action(&self) -> io::Result<Option<Action>> {
+        self.request(Message::PollAction)
     }
 
     pub fn close(&self) -> io::Result<()> {
@@ -161,6 +192,7 @@ struct Surface {
     state: State,
     highest: u64,
     pending: Option<Pending>,
+    actions: Actions,
 }
 
 impl Surface {
@@ -173,6 +205,7 @@ impl Surface {
             ));
         }
         self.highest = revision;
+        self.actions.borrow_mut().clear();
         view.load_html(&page(revision, html))
             .map_err(io::Error::other)?;
         self.pending = Some(Pending::new(revision));
@@ -239,6 +272,8 @@ fn run(
         .build(&events)
         .map_err(io::Error::other)?;
     let proxy = events.create_proxy();
+    let actions = Actions::default();
+    let page_actions = actions.clone();
     let is_source = source.is_some();
     let smoke = source.as_ref().is_some_and(|(_, smoke)| *smoke);
     let builder = WebViewBuilder::new()
@@ -246,7 +281,14 @@ fn run(
         .with_navigation_handler(|url| url == "about:blank")
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
-            if let Some(message) = Message::ipc(request.body()) {
+            if !is_source && request.body().starts_with("action:") {
+                let mut actions = page_actions.borrow_mut();
+                if actions.len() < 8 {
+                    if let Some(action) = action(request.body()) {
+                        actions.push_back(action);
+                    }
+                }
+            } else if let Some(message) = Message::ipc(request.body()) {
                 let _ = proxy.send_event(message);
             }
         });
@@ -271,6 +313,7 @@ fn run(
         state: State::default(),
         highest: u64::from(is_source),
         pending: is_source.then(|| Pending::new(1)),
+        actions,
     };
     let timer = Timer::start(events.create_proxy());
     opened(Gui(events.create_proxy()))?;
@@ -290,6 +333,17 @@ fn run(
             }
             Event::UserEvent(Message::Status(reply)) => {
                 let _ = reply.send(Ok(surface.state));
+                None
+            }
+            Event::UserEvent(Message::PollAction(reply)) => {
+                let mut actions = surface.actions.borrow_mut();
+                let action = if surface.pending.is_none() && !surface.state.closed {
+                    std::iter::from_fn(|| actions.pop_front())
+                        .find(|(revision, _, _)| *revision == surface.state.revision)
+                } else {
+                    None
+                };
+                let _ = reply.send(Ok(action));
                 None
             }
             Event::UserEvent(Message::Ready(revision)) => surface.ready(revision).err(),
@@ -351,14 +405,14 @@ fn run(
                 if is_source {
                     *flow = ControlFlow::Exit;
                 }
-                Some(closed()).filter(|_| surface.pending.is_some())
+                surface.pending.is_some().then_some(closed())
             }
             Event::UserEvent(Message::PageClose(revision)) if revision == surface.highest => {
                 surface.close();
                 if is_source {
                     *flow = ControlFlow::Exit;
                 }
-                Some(closed()).filter(|_| surface.pending.is_some())
+                surface.pending.is_some().then_some(closed())
             }
             _ => None,
         };
@@ -384,4 +438,27 @@ fn run(
         )));
     }
     Ok(surface.state)
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::action;
+
+    #[test]
+    fn parses_only_bounded_revisioned_action_names() {
+        assert_eq!(
+            action("action:2:json-pretty:{\"n\":1}").unwrap().2,
+            "{\"n\":1}"
+        );
+        for bad in [
+            "action:0:json-pretty:x",
+            "action:a:x:y",
+            "action:1:../path:z",
+            "action:1:ping",
+            "action:1:a:\0",
+        ] {
+            assert!(action(bad).is_none());
+        }
+        assert!(action(&format!("action:2:json-pretty:{}", "x".repeat(8193))).is_none());
+    }
 }

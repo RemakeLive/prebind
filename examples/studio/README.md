@@ -1,6 +1,6 @@
 # Link Studio
 
-Link Studio is a Rust image workbench with the same pipeline in two builds:
+Link Studio is a local Rust desktop workbench with the same smoke pipeline in two builds:
 the default uses generated bindings and pinned resource/catalog processes;
 `--features direct` links the same engines into the app. Both use a pinned
 WebView process for the window. The terminal smoke mode needs no display or
@@ -80,19 +80,48 @@ Set `LINK_WEBVIEW_PROVIDER`/`LINK_WEBVIEW_PIN` for the window and
 `LINK_LIVE_V2_PROVIDER`/`LINK_LIVE_V2_PIN` for live mode.
 
 ```sh
-cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml -- --window
+cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml -- \
+  --window --files examples/resources/fixtures --export target/edited.png.gz
 cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml -- --window-smoke
+cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml -- --action-smoke
 cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml -- --live
 cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml -- --live-smoke
 ```
 
 Click **Run alternate size** to toggle between two aspect-preserving preview
 presets and add a history row. Studio reuses the existing WebView ping bridge;
-it does not add a script bundle. Rapid clicks may be coalesced. In `--live`,
-type `reload` in the terminal to migrate the v1 module to the pinned v2
-binary while retaining the open database and window. `quit`, terminal EOF,
-or closing the window ends the session. `--live-smoke` migrates automatically
-and verifies the retained history and same WebView process. On headless Linux
+it adds a bounded revisioned form transport, not a script bundle. Rebuild the
+WebView provider for the additive action method. Rapid clicks may be coalesced.
+The image editor also accepts explicit dimension and blur settings, and writes
+`--export` only when the user clicks Export (never overwrites).
+
+The sidebar opens read-only SQLite history and details (no SQL editor),
+loopback HTTP request/response inspection (no URL input), a local JSON
+formatter, and text/PNG previews of regular immediate children selected only
+from `--files DIR`. The media panel uses native WAV play/pause with the built-in
+short tone or an explicit `--audio PATH` (PCM, 16-bit, mono or stereo,
+96 KiB maximum). Media support depends on the platform WebView codecs.
+
+The provider and contract views use the actual negotiated methods. Reconnect
+is only offered for the stateless Catalog provider or an IPC Studio session
+using persistent `--db`. In-memory SQLite, the WebView itself, and direct
+providers are not restarted. Runtime counters are enabled only in desktop
+modes and count actual framed pipe traffic (including prefixes, excluding
+handshake). They are per session, reset after reconnect, and show rolling
+mean latency for up to 32 dispatched calls. Direct mode and unsupported OS
+readings show N/A. Refresh counters explicitly; the desktop serializes its
+actions, so snapshots usually see zero calls in flight.
+
+In `--live`, use **Reload pinned module** or type `reload` to migrate the v1
+module to the pinned v2 binary while retaining the open database and window.
+The inspector shows the real generation, migration count, and preserved rows.
+The active live provider also appears in Provider Manager, Contract Explorer,
+and Runtime Monitor; its counters follow the current activation.
+`quit` or closing the window ends the session. `--live-smoke` clicks the reload
+control and verifies the retained history and same WebView process.
+`--action-smoke` drives a fixed sequence of real page controls and verifies
+native action delivery, engine output, IPC counters and contract discovery.
+On headless Linux
 run window commands under `xvfb-run -a` with
 `GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1`. WebView system requirements are
 listed in the [WebView guide](../webview/README.md).

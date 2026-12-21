@@ -84,3 +84,58 @@ pub fn connect_catalog() -> Result<Catalog> {
 pub fn connect_catalog() -> Result<Catalog> {
     Catalog::resolve(Pinned::env("CATALOG")?.spawn()?)
 }
+
+pub struct ProviderStatus {
+    pub contract: link::Contract,
+    pub pid: Option<u32>,
+    pub rss_kib: Option<u64>,
+    pub metrics: Option<link::RuntimeSnapshot>,
+    pub direct: bool,
+}
+
+pub fn status(runtime: &mut link::Runtime) -> ProviderStatus {
+    let pid = runtime.provider_pid();
+    ProviderStatus {
+        contract: runtime.contract().clone(),
+        pid,
+        rss_kib: pid.and_then(rss),
+        metrics: runtime.metrics(),
+        direct: false,
+    }
+}
+
+#[cfg(feature = "direct")]
+pub fn direct_status(contract: link::Contract) -> ProviderStatus {
+    ProviderStatus {
+        contract,
+        pid: None,
+        rss_kib: None,
+        metrics: None,
+        direct: true,
+    }
+}
+
+pub fn rss(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        let mut status = String::new();
+        std::fs::File::open(format!("/proc/{pid}/status"))
+            .ok()?
+            .take(16 * 1024)
+            .read_to_string(&mut status)
+            .ok()?;
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmRSS:"))?
+            .split_ascii_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}

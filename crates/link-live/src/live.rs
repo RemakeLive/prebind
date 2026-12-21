@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use link::serde::de::IgnoredAny;
-use link::{serde_json, Bytes, LinkType, Result, Runtime};
+use link::{serde_json, Bytes, Contract, LinkType, Result, Runtime, RuntimeSnapshot};
 
 /// Snapshot payloads and views must be strictly smaller than this size.
 pub const MAX_STATE: usize = 256 * 1024;
@@ -198,6 +198,14 @@ pub struct LiveHost {
     confirmed: Snapshot,
     timeout: Duration,
     generation: u64,
+    observed: bool,
+}
+
+/// Inspection of the current provider without dispatching a command or exposing state.
+pub struct ProviderObservation {
+    pub contract: Contract,
+    pub pid: Option<u32>,
+    pub metrics: Option<RuntimeSnapshot>,
 }
 
 impl LiveHost {
@@ -213,6 +221,7 @@ impl LiveHost {
             confirmed,
             timeout,
             generation: 1,
+            observed: false,
         })
     }
 
@@ -222,6 +231,30 @@ impl LiveHost {
 
     pub fn confirmed(&self) -> &Snapshot {
         &self.confirmed
+    }
+
+    pub fn observe(&mut self) {
+        self.observed = true;
+        if let Some(active) = &mut self.active {
+            active.runtime_mut().observe();
+        }
+    }
+
+    pub fn observation(&mut self) -> ProviderObservation {
+        if let Some(active) = &mut self.active {
+            let runtime = active.runtime_mut();
+            ProviderObservation {
+                contract: runtime.contract().clone(),
+                pid: runtime.provider_pid(),
+                metrics: runtime.metrics(),
+            }
+        } else {
+            ProviderObservation {
+                contract: LiveClient::contract(),
+                pid: None,
+                metrics: None,
+            }
+        }
     }
 
     /// Record new state only once the provider has confirmed a valid snapshot.
@@ -269,6 +302,9 @@ impl LiveHost {
             .checked_add(1)
             .ok_or_else(|| invalid("generation exhausted"))?;
         let mut candidate = artifact.open(self.timeout)?;
+        if self.observed {
+            candidate.runtime_mut().observe();
+        }
         let initial = candidate.snapshot()?;
         validate_snapshot(&initial)?;
         if initial.version < self.confirmed.version

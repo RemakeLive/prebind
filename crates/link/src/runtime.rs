@@ -8,7 +8,7 @@ use crate::binary::{self, BinaryTransport};
 use crate::contract::{accepts_fields, invalid, Method};
 use crate::process::{self, Remote};
 use crate::transport::{self, Packet, Reply, Request, PROTOCOL};
-use crate::{Contract, Result, Service, Value};
+use crate::{Contract, Result, RuntimeMetrics, Service, Value};
 
 /// A synchronous, single-request client. A remote transport is closed on protocol
 /// failure or timeout; a provider's ordinary per-call errors keep it usable.
@@ -17,6 +17,7 @@ pub struct Runtime {
     backend: Backend,
     request: Vec<u8>,
     reply: Vec<u8>,
+    metrics: Option<RuntimeMetrics>,
 }
 
 enum Backend {
@@ -35,6 +36,7 @@ impl Runtime {
             backend,
             request: Vec::new(),
             reply: Vec::new(),
+            metrics: None,
         }
     }
 
@@ -78,6 +80,27 @@ impl Runtime {
     /// The negotiated contract, including any methods not in the typed client.
     pub fn contract(&self) -> &Contract {
         &self.contract
+    }
+
+    /// Enable opt-in observation and return a handle that can be sampled from another thread.
+    /// Observes dispatched calls, not handshake or rejected local argument validation.
+    /// Pipe byte counts are available only for a standard process runtime.
+    pub fn observe(&mut self) -> RuntimeMetrics {
+        self.metrics
+            .get_or_insert_with(RuntimeMetrics::default)
+            .clone()
+    }
+
+    pub fn metrics(&self) -> Option<crate::RuntimeSnapshot> {
+        self.metrics.as_ref().map(RuntimeMetrics::snapshot)
+    }
+
+    /// OS child process ID if a standard process provider has not exited.
+    pub fn provider_pid(&mut self) -> Option<u32> {
+        match &mut self.backend {
+            Backend::Remote(remote) => remote.pid(),
+            _ => None,
+        }
     }
 
     /// Verify identity and all required method signatures; extra methods are permitted.
@@ -182,6 +205,7 @@ impl Runtime {
             .ok_or_else(|| invalid("unknown typed method ID"))?;
         binary::encode_request_into(&mut self.request, id, batch, args)?;
         let count = binary::validate_request(method, &self.request[5..], batch)?;
+        let mut measured = self.metrics.as_ref().map(RuntimeMetrics::begin);
         let result = match &mut self.backend {
             Backend::Local(service) => binary::dispatch_normalized_into(
                 service.as_mut(),
@@ -189,9 +213,13 @@ impl Runtime {
                 &self.request,
                 &mut self.reply,
             ),
-            Backend::Remote(remote) => {
-                exchange_frame(remote, true, &mut self.request, &mut self.reply)
-            }
+            Backend::Remote(remote) => exchange_frame(
+                remote,
+                true,
+                &mut self.request,
+                &mut self.reply,
+                self.metrics.as_ref(),
+            ),
             Backend::Binary(transport) => transport
                 .exchange(&self.request)
                 .map(|reply| self.reply = reply),
@@ -209,7 +237,7 @@ impl Runtime {
                     Err(error) => Ok(Err(error)),
                 },
             );
-        match decoded {
+        let result = match decoded {
             Ok(value) => value,
             Err(error) => {
                 match &mut self.backend {
@@ -219,7 +247,11 @@ impl Runtime {
                 }
                 Err(error)
             }
+        };
+        if let Some(call) = &mut measured {
+            call.ok = result.is_ok();
         }
+        result
     }
 
     /// Invoke a known method using an object with exactly its named arguments.
@@ -238,7 +270,16 @@ impl Runtime {
             Backend::InvalidLocal(error) => Err(invalid(error.to_string())),
             Backend::Binary(_) | Backend::Multiplexed(_) => Err(ErrorKind::Unsupported.into()),
             Backend::Closed => Err(ErrorKind::BrokenPipe.into()),
-            Backend::Local(service) => check_output(method, service.dispatch(name, args)?),
+            Backend::Local(service) => {
+                let mut measured = self.metrics.as_ref().map(RuntimeMetrics::begin);
+                let result = service
+                    .dispatch(name, args)
+                    .and_then(|reply| check_output(method, reply));
+                if let Some(call) = &mut measured {
+                    call.ok = result.is_ok();
+                }
+                result
+            }
             Backend::Remote(remote) => {
                 transport::encode_into(
                     &mut self.request,
@@ -247,20 +288,31 @@ impl Runtime {
                         args,
                     },
                 )?;
-                let reply = exchange_frame(remote, false, &mut self.request, &mut self.reply)
-                    .and_then(|()| transport::decode(&self.reply))
-                    .and_then(|reply| match reply {
-                        Reply::Ok { value } => check_output(method, value).map(Ok),
-                        Reply::Error { message } => Ok(Err(io::Error::other(message))),
-                        Reply::Hello { .. } => Err(invalid("unexpected hello during call")),
-                    });
-                match reply {
+                let mut measured = self.metrics.as_ref().map(RuntimeMetrics::begin);
+                let reply = exchange_frame(
+                    remote,
+                    false,
+                    &mut self.request,
+                    &mut self.reply,
+                    self.metrics.as_ref(),
+                )
+                .and_then(|()| transport::decode(&self.reply))
+                .and_then(|reply| match reply {
+                    Reply::Ok { value } => check_output(method, value).map(Ok),
+                    Reply::Error { message } => Ok(Err(io::Error::other(message))),
+                    Reply::Hello { .. } => Err(invalid("unexpected hello during call")),
+                });
+                let result = match reply {
                     Ok(value) => value,
                     Err(e) => {
                         remote.stop(false);
                         Err(e)
                     }
+                };
+                if let Some(call) = &mut measured {
+                    call.ok = result.is_ok();
                 }
+                result
             }
         }
     }
@@ -271,6 +323,7 @@ fn exchange_frame(
     binary: bool,
     request: &mut Vec<u8>,
     reply: &mut Vec<u8>,
+    metrics: Option<&RuntimeMetrics>,
 ) -> Result<()> {
     let body = std::mem::take(request);
     let packet = if binary {
@@ -278,7 +331,7 @@ fn exchange_frame(
     } else {
         Packet::Json(body)
     };
-    let (returned, used) = remote.exchange_reusing(packet, std::mem::take(reply))?;
+    let (returned, used) = remote.exchange_reusing(packet, std::mem::take(reply), metrics)?;
     *request = used;
     let (body, typed) = match returned {
         Packet::Binary(body) => (body, true),

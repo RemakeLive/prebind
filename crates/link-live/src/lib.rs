@@ -18,6 +18,7 @@ mod worker;
 
 pub use link_live_macros::{hot, state, view};
 pub use live::{
-    Hot, Live, LiveClient, LiveHost, LiveService, Module, Snapshot, State, View, MAX_STATE,
+    Hot, Live, LiveClient, LiveHost, LiveService, Module, ProviderObservation, Snapshot, State,
+    View, MAX_STATE,
 };
 pub use worker::{Event, Subscription, Worker};

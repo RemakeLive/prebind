@@ -125,6 +125,7 @@ pub struct Workspace {
     #[cfg(not(feature = "composed"))]
     catalog: Catalog,
     db: DatabaseId,
+    path: String,
 }
 
 impl Workspace {
@@ -132,17 +133,29 @@ impl Workspace {
         let mut studio = backend::connect_studio()?;
         #[cfg(not(feature = "composed"))]
         let catalog = backend::connect_catalog()?;
-        let db = studio.db_open(path)?;
+        let db = studio.db_open(path.clone())?;
         studio.db_execute(db.clone(), "CREATE TABLE IF NOT EXISTS studio_history (id INTEGER PRIMARY KEY, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])?;
         Ok(Self {
             studio,
             #[cfg(not(feature = "composed"))]
             catalog,
             db,
+            path,
         })
     }
 
     pub fn process(&mut self, image: &Input, profile: Profile) -> Result<Preview> {
+        self.process_blur(image, profile, 0.0)
+    }
+
+    pub fn process_blur(&mut self, image: &Input, profile: Profile, blur: f32) -> Result<Preview> {
+        if !(16..=384).contains(&profile.width)
+            || !(16..=384).contains(&profile.height)
+            || !(0.0..=3.0).contains(&blur)
+            || (blur * 4.0).fract() != 0.0
+        {
+            return Err(input("resize must be 16–384 and blur 0–3"));
+        }
         let metadata = Metadata {
             source: image.name.clone(),
             profile,
@@ -170,7 +183,7 @@ impl Workspace {
             return Err(data("invalid catalog filename"));
         }
         let (width, height) = fit(image.width, image.height, profile);
-        let (png, gzip) = self.preview(image.data.clone(), width, height)?;
+        let (png, gzip) = self.preview(image.data.clone(), width, height, blur)?;
         self.studio.db_execute(
             self.db.clone(),
             "INSERT INTO studio_history (name,width,height,png,gzip) VALUES (?1,?2,?3,?4,?5)"
@@ -213,34 +226,111 @@ impl Workspace {
     }
 
     pub fn count(&mut self) -> Result<u64> {
-        let rows = self.studio.db_query(
+        history_count(&mut self.studio, &self.db)
+    }
+
+    pub fn history(&mut self, filter: String) -> Result<Vec<History>> {
+        self.studio.db_query(
             self.db.clone(),
-            "SELECT count(*) FROM studio_history".into(),
-            vec![],
-            1,
-        )?;
-        match rows.as_slice() {
-            [row] => match row.as_slice() {
-                [Cell::Integer(count)] => positive(*count),
-                _ => Err(data("invalid SQLite count")),
-            },
-            _ => Err(data("missing SQLite count")),
+            "SELECT id,name,width,height,png,gzip FROM studio_history WHERE instr(lower(name),lower(?1)) > 0 OR ?1='' ORDER BY id DESC LIMIT 32".into(),
+            vec![Cell::Text(filter)], 32,
+        )?.into_iter().map(history_row).collect()
+    }
+
+    pub fn http(&mut self, metadata: &Metadata) -> Result<(String, String)> {
+        let (url, body) = fixture::fetch_details(&mut self.studio, metadata)?;
+        let parsed: Metadata = link::serde_json::from_slice(&body)?;
+        if parsed != *metadata {
+            return Err(data("unexpected loopback metadata"));
+        }
+        Ok((url, link::serde_json::to_string_pretty(&parsed)?))
+    }
+
+    pub fn inspect(&mut self) -> Vec<backend::ProviderStatus> {
+        vec![
+            #[cfg(not(feature = "direct"))]
+            backend::status(self.studio.runtime_mut()),
+            #[cfg(feature = "direct")]
+            backend::direct_status(backend::bindings::StudioClient::contract()),
+            #[cfg(not(any(feature = "direct", feature = "composed")))]
+            backend::status(self.catalog.runtime_mut()),
+            #[cfg(all(feature = "direct", not(feature = "composed")))]
+            backend::direct_status(link_catalog::CatalogClient::contract()),
+        ]
+    }
+
+    pub fn observe(&mut self) {
+        #[cfg(not(feature = "direct"))]
+        self.studio.runtime_mut().observe();
+        #[cfg(not(any(feature = "direct", feature = "composed")))]
+        self.catalog.runtime_mut().observe();
+    }
+
+    pub fn reconnect(&mut self, name: &str) -> Result<()> {
+        match name {
+            #[cfg(not(any(feature = "direct", feature = "composed")))]
+            "catalog" => {
+                let mut next = backend::connect_catalog()?;
+                next.runtime_mut().observe();
+                self.catalog = next;
+                Ok(())
+            }
+            #[cfg(not(feature = "direct"))]
+            "studio" if self.can_reconnect_studio() => {
+                let mut next = backend::connect_studio()?;
+                next.runtime_mut().observe();
+                let db = next.db_open(self.path.clone())?;
+                let count = history_count(&mut next, &db)?;
+                if self.count().is_ok_and(|old| old != count) {
+                    return Err(data("reconnected SQLite history differs"));
+                }
+                let _ = self.studio.db_close(self.db.clone());
+                self.studio = next;
+                self.db = db;
+                Ok(())
+            }
+            _ => Err(input(
+                "no safe reconnect for this session; Studio needs a persistent --db",
+            )),
         }
     }
 
+    pub fn can_reconnect_studio(&self) -> bool {
+        !cfg!(feature = "direct") && self.path != ":memory:" && !self.path.is_empty()
+    }
+
     #[cfg(feature = "composed")]
-    fn preview(&mut self, input: Bytes, width: u32, height: u32) -> Result<(Bytes, Bytes)> {
-        let PreviewOutput { png, gzip } = ImagePipeline::load(input)
-            .resize(width, height)
-            .execute(&mut self.studio)?;
+    fn preview(
+        &mut self,
+        input: Bytes,
+        width: u32,
+        height: u32,
+        blur: f32,
+    ) -> Result<(Bytes, Bytes)> {
+        let pipeline = ImagePipeline::load(input).resize(width, height);
+        let pipeline = if blur > 0.0 {
+            pipeline.blur(blur)
+        } else {
+            pipeline
+        };
+        let PreviewOutput { png, gzip } = pipeline.execute(&mut self.studio)?;
         check_dimensions(&png, width, height)?;
         Ok((png, gzip))
     }
 
     #[cfg(not(feature = "composed"))]
-    fn preview(&mut self, input: Bytes, width: u32, height: u32) -> Result<(Bytes, Bytes)> {
+    fn preview(
+        &mut self,
+        input: Bytes,
+        width: u32,
+        height: u32,
+        blur: f32,
+    ) -> Result<(Bytes, Bytes)> {
         let mut handle = Image::load(&mut self.studio, input)?;
         handle.resize(width, height)?;
+        if blur > 0.0 {
+            handle.blur(blur)?;
+        }
         let png = handle.encode()?;
         handle.close()?;
         check_dimensions(&png, width, height)?;
@@ -261,6 +351,22 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         let _ = self.studio.db_close(self.db.clone());
+    }
+}
+
+fn history_count(studio: &mut Studio, db: &DatabaseId) -> Result<u64> {
+    let rows = studio.db_query(
+        db.clone(),
+        "SELECT count(*) FROM studio_history".into(),
+        vec![],
+        1,
+    )?;
+    match rows.as_slice() {
+        [row] => match row.as_slice() {
+            [Cell::Integer(count)] => positive(*count),
+            _ => Err(data("invalid SQLite count")),
+        },
+        _ => Err(data("missing SQLite count")),
     }
 }
 

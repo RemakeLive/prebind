@@ -8,6 +8,10 @@ use link::{Bytes, Result};
 use crate::{backend::Studio, pipeline::Metadata};
 
 pub fn fetch(studio: &mut Studio, metadata: &Metadata) -> Result<Bytes> {
+    fetch_details(studio, metadata).map(|(_, reply)| reply)
+}
+
+pub fn fetch_details(studio: &mut Studio, metadata: &Metadata) -> Result<(String, Bytes)> {
     let body = link::serde_json::to_vec(metadata)?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
@@ -15,7 +19,7 @@ pub fn fetch(studio: &mut Studio, metadata: &Metadata) -> Result<Bytes> {
     let server = thread::Builder::new()
         .name("studio-loopback".into())
         .spawn(move || respond(listener, &body))?;
-    let reply = studio.http_get(url);
+    let reply = studio.http_get(url.clone());
     let served = server
         .join()
         .map_err(|_| io::Error::other("metadata fixture panicked"))?;
@@ -27,7 +31,7 @@ pub fn fetch(studio: &mut Studio, metadata: &Metadata) -> Result<Bytes> {
             "metadata exceeds 4 KiB",
         ));
     }
-    Ok(reply)
+    Ok((url, reply))
 }
 
 fn respond(listener: TcpListener, body: &[u8]) -> Result<()> {

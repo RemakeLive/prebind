@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::{invalid, Result};
+use crate::{invalid, Result, RuntimeMetrics};
 
 /// Maximum frame size including the four-byte length prefix.
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -105,9 +105,33 @@ pub(crate) fn reap(mut child: Child, grace: Duration) {
 
 pub(crate) struct Remote {
     child: Option<Child>,
-    requests: Option<SyncSender<(Packet, Vec<u8>)>>,
+    requests: Option<SyncSender<Exchange>>,
     replies: Receiver<Result<(Packet, Vec<u8>)>>,
     timeout: Duration,
+}
+
+type Exchange = (Packet, Vec<u8>, Option<RuntimeMetrics>);
+
+struct Metered<'a, T>(&'a mut T, &'a RuntimeMetrics);
+
+impl<T: Read> Read for Metered<'_, T> {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        let n = self.0.read(buffer)?;
+        self.1.bytes(false, n);
+        Ok(n)
+    }
+}
+
+impl<T: Write> Write for Metered<'_, T> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize> {
+        let n = self.0.write(buffer)?;
+        self.1.bytes(true, n);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.0.flush()
+    }
 }
 
 impl Remote {
@@ -118,7 +142,7 @@ impl Remote {
         let mut child = spawn_pinned(path, pin)?;
         let mut input = child.stdin.take().expect("piped stdin");
         let mut output = child.stdout.take().expect("piped stdout");
-        let (request_tx, request_rx) = mpsc::sync_channel::<(Packet, Vec<u8>)>(1);
+        let (request_tx, request_rx) = mpsc::sync_channel::<Exchange>(1);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("link-io".into())
@@ -135,12 +159,21 @@ impl Remote {
                     if reply_tx.send(reply).is_err() || failed {
                         break;
                     }
-                    let Ok((frame, buffer)) = request_rx.recv() else {
+                    let Ok((frame, buffer, metrics)) = request_rx.recv() else {
                         break;
                     };
-                    reply = write(&mut input, &frame).and_then(|()| {
+                    let result = if let Some(metrics) = &metrics {
+                        write(&mut Metered(&mut input, metrics), &frame).and_then(|()| {
+                            read(&mut Metered(&mut output, metrics), buffer)?.ok_or_else(|| {
+                                io::Error::new(ErrorKind::UnexpectedEof, "provider closed stdout")
+                            })
+                        })
+                    } else {
+                        write(&mut input, &frame).and_then(|()| read_reply(&mut output, buffer))
+                    };
+                    reply = result.map(|reply| {
                         let (Packet::Json(used) | Packet::Binary(used)) = frame;
-                        read_reply(&mut output, buffer).map(|reply| (reply, used))
+                        (reply, used)
                     });
                 }
             });
@@ -177,13 +210,19 @@ impl Remote {
         &self,
         frame: Packet,
         reply: Vec<u8>,
+        metrics: Option<&RuntimeMetrics>,
     ) -> Result<(Packet, Vec<u8>)> {
         self.requests
             .as_ref()
             .ok_or(ErrorKind::BrokenPipe)?
-            .try_send((frame, reply))
+            .try_send((frame, reply, metrics.cloned()))
             .map_err(|_| ErrorKind::BrokenPipe)?;
         self.next()
+    }
+
+    pub(crate) fn pid(&mut self) -> Option<u32> {
+        let child = self.child.as_mut()?;
+        matches!(child.try_wait(), Ok(None)).then(|| child.id())
     }
 
     pub(crate) fn stop(&mut self, graceful: bool) {
@@ -203,5 +242,32 @@ impl Remote {
 impl Drop for Remote {
     fn drop(&mut self) {
         self.stop(true);
+    }
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn pipe_meter_counts_prefixes_and_partial_reads() {
+        let metrics = RuntimeMetrics::default();
+        let mut call = metrics.begin();
+        let mut sent = Vec::new();
+        write_frame(&mut Metered(&mut sent, &metrics), true, b"abc").unwrap();
+        assert_eq!(metrics.snapshot().request_bytes, 7);
+        assert_eq!(metrics.snapshot().in_flight, 1);
+        let mut partial = Cursor::new(&sent[..6]);
+        assert!(read(&mut Metered(&mut partial, &metrics), Vec::new()).is_err());
+        assert_eq!(metrics.snapshot().response_bytes, 6);
+        call.ok = false;
+        drop(call);
+        let outcome = metrics.snapshot();
+        assert_eq!(
+            (outcome.completed, outcome.failed, outcome.in_flight),
+            (0, 1, 0)
+        );
+        assert!(outcome.recent_mean_us.is_some());
     }
 }

@@ -13,6 +13,7 @@ mod prepare;
 mod project_info;
 mod project_run;
 mod scaffold;
+mod wrap;
 
 use std::env;
 use std::fs::File;
@@ -30,7 +31,9 @@ fn main() -> std::process::ExitCode {
         &args[..]
     };
     if let Err(error) = run(args) {
-        let code = if error.kind() == ErrorKind::InvalidInput {
+        let code = if args.first().is_some_and(|word| word == "wrap") {
+            "LINK-E108"
+        } else if error.kind() == ErrorKind::InvalidInput {
             "LINK-E100"
         } else {
             match args.first().and_then(|word| word.to_str()) {
@@ -60,6 +63,7 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         [cmd, path] if cmd == "new" => scaffold::new(Path::new(path)),
         [cmd, args @ ..] if cmd == "init" => scaffold::init(install::manifest(args)?),
         [cmd, args @ ..] if cmd == "run" => project_run::run(args),
+        [cmd, args @ ..] if cmd == "wrap" => wrap::run(args),
         [cmd, args @ ..] if cmd == "check" => project_info::check(install::manifest(args)?),
         [cmd, args @ ..] if cmd == "tree" || cmd == "outdated" => {
             project_info::list(cache::word(cmd)?, install::manifest(args)?, None)
@@ -158,6 +162,7 @@ fn explain(code: &str) -> io::Result<()> {
         "LINK-E105" => "Project watch, build, or launch failed. Fix the reported configuration or source problem and retry.",
         "LINK-E106" => "Provider preparation failed. Check the supported names and install the trusted checkout's local build dependencies.",
         "LINK-E107" => "Provider metadata could not be edited. Check the explicit catalog or cache pins and any conflicting provider entry.",
+        "LINK-E108" => "Rust wrapper generation failed. Use an explicit locked Cargo package or direct dependency, review unsupported signatures, and select a new output directory.",
         "LINK-E199" => "A Link command failed. Read the included diagnostic and verify its inputs.",
         _ => return Err(invalid("unknown Link diagnostic code")),
     };
@@ -213,5 +218,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME | explain LINK-EXXX | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]")
+        "usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]")
 }

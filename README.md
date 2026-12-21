@@ -59,6 +59,8 @@ separate, import-free probe, not a general provider loader.
 
 ## Run the examples
 
+- **Wrap an existing Rust crate:** [generate and review an offline adapter](docs/wrap.md) with `cargo link wrap`.
+
 - **Start a Rust project:** [scaffold a standalone app and add pinned providers](docs/quickstart.md) with `cargo link new`.
 - **Link Studio:** run the same [image workbench](examples/studio/README.md)
   with generated, pinned IPC clients or direct Rust engines. The headless

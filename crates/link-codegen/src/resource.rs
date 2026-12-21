@@ -74,8 +74,12 @@ pub(super) fn validate(
             Ok(*method)
         };
         let constructor = find(resource.constructor.method.as_str())?;
-        if constructor.output != id {
-            return Err(invalid("resource constructor must return its nominal ID"));
+        if constructor.output != id
+            && !matches!(&constructor.output, Shape::Outcome { ok, .. } if **ok == id)
+        {
+            return Err(invalid(
+                "resource constructor must return its nominal ID or a typed outcome",
+            ));
         }
         let close = find(resource.close.as_str())?;
         if close.params.len() != 1
@@ -135,7 +139,24 @@ pub(super) fn generate(artifact: &Artifact, out: &mut String, lite: bool) {
         let new_params = declarations(constructor, 0);
         let new_args = arguments(constructor, 0);
         let client_param = fresh_parameter(constructor, "__link_client");
-        writeln!(out, "
+        let (returns, start, result) = match &constructor.output {
+            Shape::Outcome { err, .. } => (
+                format!("::link::Outcome<Self, {}>", err.rust()),
+                format!("let id = match {api}::{new_method}({client_param}{new_args})? {{
+            ::core::result::Result::Ok(id) => id,
+            ::core::result::Result::Err(error) => return ::core::result::Result::Ok(::core::result::Result::Err(error)),
+        }};"),
+                format!("::core::result::Result::Ok(::core::result::Result::Ok(Self {{ client: {client_param}, id: ::core::option::Option::Some(id) }}))"),
+            ),
+            _ => (
+                "Self".into(),
+                format!("let id = {api}::{new_method}({client_param}{new_args})?;"),
+                format!("::core::result::Result::Ok(Self {{ client: {client_param}, id: ::core::option::Option::Some(id) }})"),
+            ),
+        };
+        writeln!(
+            out,
+            "
 #[must_use]
 pub struct {name}<'a, __Client: {api} + ?Sized> {{
     client: &'a mut __Client,
@@ -143,9 +164,9 @@ pub struct {name}<'a, __Client: {api} + ?Sized> {{
 }}
 
 impl<'a, __Client: {api} + ?Sized> {name}<'a, __Client> {{
-    pub fn {new}({client_param}: &'a mut __Client{new_params}) -> ::link::Result<Self> {{
-        let id = {api}::{new_method}({client_param}{new_args})?;
-        ::core::result::Result::Ok(Self {{ client: {client_param}, id: ::core::option::Option::Some(id) }})
+    pub fn {new}({client_param}: &'a mut __Client{new_params}) -> ::link::Result<{returns}> {{
+        {start}
+        {result}
     }}
 
     fn id(&self) -> {id} {{ self.id.as_ref().expect(\"open resource\").clone() }}
@@ -157,7 +178,9 @@ impl<'a, __Client: {api} + ?Sized> {name}<'a, __Client> {{
         }}
     }}
 
-    pub fn close(mut self) -> ::link::Result<()> {{ self.close_once() }}").unwrap();
+    pub fn close(mut self) -> ::link::Result<()> {{ self.close_once() }}"
+        )
+        .unwrap();
         for exposed in &resource.methods {
             let method = methods[exposed.method.as_str()];
             let wrapper = &exposed.name;

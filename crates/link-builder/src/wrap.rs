@@ -1,0 +1,421 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+
+use link::serde_json::{self, Value};
+use link_codegen::Wrapped;
+use toml_edit::{value, Array, DocumentMut, InlineTable, Item, Table};
+
+use crate::{build, cache, invalid};
+
+const MAX_METADATA: usize = 16 * 1024 * 1024;
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+struct Options<'a> {
+    requested: &'a str,
+    manifest: Option<&'a Path>,
+    out: Option<&'a Path>,
+    specialize: BTreeMap<String, String>,
+}
+
+impl<'a> Options<'a> {
+    fn parse(args: &'a [OsString]) -> io::Result<Self> {
+        let [requested, rest @ ..] = args else {
+            return Err(options_error());
+        };
+        let mut rest = rest;
+        let mut values = Self {
+            requested: cache::word(requested)?,
+            manifest: None,
+            out: None,
+            specialize: BTreeMap::new(),
+        };
+        while let [flag, arg, remainder @ ..] = rest {
+            if arg.is_empty() {
+                return Err(options_error());
+            }
+            match flag.to_str() {
+                Some("--out") if values.out.is_none() => values.out = Some(Path::new(arg)),
+                Some("--manifest-path") if values.manifest.is_none() => {
+                    values.manifest = Some(Path::new(arg))
+                }
+                Some("--specialize") if values.specialize.len() < 64 => {
+                    let (name, ty) = cache::word(arg)?
+                        .split_once('=')
+                        .ok_or_else(options_error)?;
+                    if name.is_empty()
+                        || name.len() > 256
+                        || ty.trim().is_empty()
+                        || ty.len() > 512
+                        || values
+                            .specialize
+                            .insert(name.to_owned(), ty.trim().to_owned())
+                            .is_some()
+                    {
+                        return Err(options_error());
+                    }
+                }
+                _ => return Err(options_error()),
+            }
+            rest = remainder;
+        }
+        if !rest.is_empty() {
+            return Err(options_error());
+        }
+        Ok(values)
+    }
+}
+
+fn options_error() -> io::Error {
+    invalid("expected wrap CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--out NEW_DIR] [--specialize function=TYPE]")
+}
+
+pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
+    let args = Options::parse(args)?;
+    let checkout = build::workspace()?;
+    let cwd = std::env::current_dir()?;
+    let requested = Path::new(args.requested);
+    let local = requested
+        .file_name()
+        .is_some_and(|name| name == "Cargo.toml");
+    if (!local && !build::label(args.requested)) || (local && args.manifest.is_some()) {
+        return Err(options_error());
+    }
+    let manifest = match (local, args.requested, args.manifest) {
+        (true, _, _) => cwd.join(requested),
+        (false, "regex", None) => checkout.join("examples/resources/provider/Cargo.toml"),
+        (false, _, explicit) => cwd.join(explicit.unwrap_or(Path::new("Cargo.toml"))),
+    };
+    let manifest = regular_manifest(&manifest)?;
+    let meta = metadata(&checkout, &manifest)?;
+    let package = source(
+        &meta,
+        &manifest,
+        if local { None } else { Some(args.requested) },
+    )?;
+    let wrapped = if !local && args.requested == "regex" {
+        if package.name != "regex"
+            || package.registry != Some(CRATES_IO)
+            || !args.specialize.is_empty()
+        {
+            return Err(invalid("the reviewed regex adapter requires the locked crates.io package without specializations"));
+        }
+        link_codegen::wrap_regex(&package.root, &package.library, package.version)?
+    } else {
+        link_codegen::wrap_rust(
+            &package.root,
+            &package.library,
+            package.name,
+            package.version,
+            &args.specialize,
+        )?
+    };
+    let default = PathBuf::from(format!("{}-link", package.name));
+    let out = cwd.join(args.out.unwrap_or(&default));
+    let parent = cache::absolute_tree(out.parent().ok_or_else(options_error)?, false)?;
+    let out = parent.join(out.file_name().ok_or_else(options_error)?);
+    let files = files(&checkout, &package, wrapped)?;
+    let directory = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let directory = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut directory = directory;
+        directory.mode(0o700);
+        directory
+    };
+    directory.create(&out)?;
+    let result: io::Result<()> = (|| {
+        for (name, bytes) in files {
+            let path = out.join(name);
+            let mut file = File::options().write(true).create_new(true).open(&path)?;
+            file.write_all(&bytes)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&out);
+    }
+    result?;
+    println!(
+        "wrapped={}\nversion={}\nout={}",
+        package.name,
+        package.version,
+        out.display()
+    );
+    println!("Review compatibility.json and the generated adapter before building. No source code was executed.");
+    Ok(())
+}
+
+fn regular_manifest(path: &Path) -> io::Result<PathBuf> {
+    if path.file_name().is_none_or(|name| name != "Cargo.toml") {
+        return Err(invalid("expected an explicit Cargo.toml path"));
+    }
+    let parent = cache::absolute_tree(path.parent().ok_or_else(options_error)?, false)?;
+    build::regular_file(&parent.join("Cargo.toml"))
+}
+
+fn metadata(checkout: &Path, manifest: &Path) -> io::Result<Value> {
+    let mut child = build::tool("cargo", "CARGO")
+        .current_dir(checkout)
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--manifest-path",
+        ])
+        .arg(manifest)
+        .arg("--filter-platform")
+        .arg(build::host()?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut bytes = Vec::new();
+    let result = child
+        .stdout
+        .take()
+        .expect("piped metadata")
+        .take(MAX_METADATA as u64 + 1)
+        .read_to_end(&mut bytes);
+    if result.is_err() || bytes.len() > MAX_METADATA {
+        let _ = child.kill();
+        let _ = child.wait();
+        result?;
+        return Err(invalid("locked Cargo metadata exceeds size limit"));
+    }
+    if !child.wait()?.success() {
+        return Err(invalid("offline locked Cargo metadata failed; resolve the project's Cargo.lock and pre-cache dependencies explicitly"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+struct Package<'a> {
+    name: &'a str,
+    version: &'a str,
+    registry: Option<&'a str>,
+    root: PathBuf,
+    library: PathBuf,
+    features: Vec<&'a str>,
+}
+
+fn source<'a>(meta: &'a Value, manifest: &Path, name: Option<&str>) -> io::Result<Package<'a>> {
+    fn string(value: &Value) -> io::Result<&str> {
+        value
+            .as_str()
+            .ok_or_else(|| invalid("invalid locked Cargo metadata"))
+    }
+    let packages = meta["packages"]
+        .as_array()
+        .ok_or_else(|| invalid("missing locked package list"))?;
+    let root = packages
+        .iter()
+        .find(|package| {
+            package["manifest_path"]
+                .as_str()
+                .map(Path::new)
+                .is_some_and(|path| {
+                    path == manifest || path.canonicalize().is_ok_and(|path| path == manifest)
+                })
+        })
+        .ok_or_else(|| invalid("expected a package manifest, not a virtual workspace"))?;
+    let graph = meta["resolve"]["nodes"]
+        .as_array()
+        .ok_or_else(|| invalid("missing locked Cargo resolve graph"))?;
+    let node = |pkg| {
+        graph
+            .iter()
+            .find(|node| node["id"].as_str() == Some(pkg))
+            .ok_or_else(|| invalid("missing selected package in resolve graph"))
+    };
+    let selected = if let Some(name) = name {
+        let alias = name.replace('-', "_");
+        let dependencies = node(string(&root["id"])?)?["deps"]
+            .as_array()
+            .ok_or_else(|| invalid("missing direct dependency list"))?;
+        let mut matching = Vec::new();
+        for dependency in dependencies.iter().filter(|dep| {
+            dep["dep_kinds"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind["kind"].is_null()))
+        }) {
+            let pkg = packages
+                .iter()
+                .find(|package| package["id"] == dependency["pkg"])
+                .ok_or_else(|| invalid("unresolved Cargo dependency"))?;
+            if (pkg["name"].as_str() == Some(name)
+                || dependency["name"].as_str() == Some(alias.as_str()))
+                && !matching.contains(&pkg)
+            {
+                matching.push(pkg);
+            }
+        }
+        match matching.as_slice() {
+            [selected] => *selected,
+            _ => {
+                return Err(invalid(
+                    "name must identify one locked, enabled direct dependency",
+                ))
+            }
+        }
+    } else {
+        root
+    };
+    let registry = selected["source"].as_str();
+    if registry.is_some_and(|source| source != CRATES_IO) {
+        return Err(invalid(
+            "only local and crates.io Cargo sources are supported",
+        ));
+    }
+    let name = string(&selected["name"])?;
+    if !build::label(name) || name.len() > 80 {
+        return Err(invalid("unsupported Cargo package name"));
+    }
+    let version = string(&selected["version"])?;
+    let selected_manifest = regular_manifest(Path::new(string(&selected["manifest_path"])?))?;
+    let targets = selected["targets"]
+        .as_array()
+        .ok_or_else(|| invalid("missing Cargo targets"))?;
+    let mut libraries = targets.iter().filter(|target| {
+        target["kind"].as_array().is_some_and(|kinds| {
+            kinds
+                .iter()
+                .any(|kind| matches!(kind.as_str(), Some("lib" | "rlib")))
+        })
+    });
+    let library = libraries
+        .next()
+        .filter(|_| libraries.next().is_none())
+        .ok_or_else(|| invalid("expected one ordinary Rust library target"))?;
+    let library = Path::new(string(&library["src_path"])?);
+    if !library.is_absolute()
+        || library
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return Err(invalid("unsafe library source path in Cargo metadata"));
+    }
+    let library = build::regular_file(library)?;
+    let features = node(string(&selected["id"])?)?["features"]
+        .as_array()
+        .ok_or_else(|| invalid("missing resolved Cargo features"))?
+        .iter()
+        .map(string)
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(Package {
+        name,
+        version,
+        registry,
+        root: selected_manifest
+            .parent()
+            .expect("manifest parent")
+            .to_owned(),
+        library,
+        features,
+    })
+}
+
+fn files(
+    checkout: &Path,
+    package: &Package<'_>,
+    mut wrapped: Wrapped,
+) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
+    let name = format!("{}-link", package.name);
+    let path = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("non-UTF-8 dependency path"))
+    };
+    let mut cargo = DocumentMut::new();
+    cargo["package"]["name"] = value(&name);
+    cargo["package"]["version"] = value("0.1.0");
+    cargo["package"]["edition"] = value("2021");
+    cargo["package"]["publish"] = value(false);
+    cargo["workspace"] = Item::Table(Table::new());
+    let mut bin = Table::new();
+    bin.insert("name", value(&name));
+    bin.insert("path", value("provider.rs"));
+    cargo["bin"] = Item::ArrayOfTables([bin].into_iter().collect());
+    let mut link = InlineTable::new();
+    link.insert("path", path(&checkout.join("crates/link"))?.into());
+    cargo["dependencies"]["link"] = value(link);
+    if !wrapped.artifact.resources.is_empty() {
+        let mut dep = InlineTable::new();
+        dep.insert(
+            "path",
+            path(&checkout.join("crates/link-resources"))?.into(),
+        );
+        cargo["dependencies"]["link-resources"] = value(dep);
+    }
+    let mut original = InlineTable::new();
+    original.insert("package", package.name.into());
+    original.insert("version", format!("={}", package.version).into());
+    if package.registry.is_none() {
+        original.insert("path", path(&package.root)?.into());
+    }
+    original.insert("default-features", false.into());
+    let mut features = package.features.clone();
+    features.sort_unstable();
+    features.dedup();
+    original.insert(
+        "features",
+        features.iter().copied().collect::<Array>().into(),
+    );
+    cargo["dependencies"]["link_wrap_source"] = value(original);
+    let mut catalog = DocumentMut::new();
+    catalog["source"]["name"] = value(package.name);
+    catalog["source"]["version"] = value(package.version);
+    catalog["source"]["features"] = value(features.into_iter().collect::<Array>());
+    catalog["source"]["identity"] = value(
+        package
+            .registry
+            .map(str::to_owned)
+            .map_or_else(|| path(&package.root), Ok)?,
+    );
+    catalog["source"]["contract"] = value("contract.json");
+    let instructions = format!(
+        "# Inspect this wrapper before building\n\n\
+        Review `compatibility.json`, `provider.rs`, the original source and dependencies. \
+        Building later may execute the original crate's build scripts and procedural macros. \
+        `Link.toml` records provenance only; it does not authorize provider or contract pins.\n\n\
+        ```sh\ncargo generate-lockfile --offline\ncargo build --locked --offline -j2\n\
+        # Review the result and authorize its executable pin separately.\n\
+        cargo link test contract.json target/debug/{name} SHA256\n```\n"
+    );
+    if wrapped.artifact.methods.is_empty() {
+        wrapped.compatibility.push(link_codegen::Compatibility {
+            item: package.name.into(),
+            classification: "unsupported",
+            reason: "no compatible calls found; review before use".into(),
+        });
+    }
+    let mut contract = serde_json::to_vec_pretty(&wrapped.artifact)?;
+    contract.push(b'\n');
+    let mut compatibility = serde_json::to_vec_pretty(&wrapped.compatibility)?;
+    compatibility.push(b'\n');
+    let bound = link::distribution::MAX_SOURCE;
+    let files = vec![
+        ("Cargo.toml", cargo.to_string().into_bytes()),
+        ("Link.toml", catalog.to_string().into_bytes()),
+        ("contract.json", contract),
+        ("provider.rs", wrapped.provider.into_bytes()),
+        ("client.rs", wrapped.artifact.generate()?.into_bytes()),
+        (
+            "client-lite.rs",
+            wrapped.artifact.generate_lite()?.into_bytes(),
+        ),
+        ("compatibility.json", compatibility),
+        ("README.md", instructions.into_bytes()),
+    ];
+    if files.iter().any(|(_, bytes)| bytes.len() > bound)
+        || files[2].1.len() > link_codegen::MAX_INPUT
+    {
+        return Err(invalid("generated wrapper exceeds file size limits"));
+    }
+    Ok(files)
+}

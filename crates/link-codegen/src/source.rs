@@ -198,7 +198,7 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
     Ok(artifact)
 }
 
-fn check_nesting(tokens: TokenStream, depth: usize) -> io::Result<()> {
+pub(super) fn check_nesting(tokens: TokenStream, depth: usize) -> io::Result<()> {
     let mut angles = 0usize;
     let mut prefixes = 0usize;
     for token in tokens {

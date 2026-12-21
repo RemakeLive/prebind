@@ -8,6 +8,7 @@ mod resource;
 mod rust;
 mod select;
 mod source;
+mod wrap;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
@@ -19,6 +20,7 @@ pub use compare::{diff, Change};
 pub use recipe::{recipe, Recipe};
 pub use resource::{Resource, ResourceMethod};
 pub use source::export;
+pub use wrap::{wrap_regex, wrap_rust, Compatibility, Wrapped};
 
 pub const FORMAT: u32 = 1;
 pub const MAX_INPUT: usize = 1024 * 1024;

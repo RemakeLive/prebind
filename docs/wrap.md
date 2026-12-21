@@ -1,0 +1,81 @@
+# Wrap a Rust crate
+
+`cargo link wrap` inspects Rust declarations and emits a reviewable provider,
+standard client and Lite client. It does not compile or execute the source,
+expand macros, or contact the network.
+
+```sh
+# From the Link checkout, use the reviewed regex 1.12.3 adapter.
+cargo link wrap regex --out /absolute/path/regex-link
+
+# Inspect a locked local package, including declared public modules.
+cargo link wrap /absolute/path/source/Cargo.toml --out /absolute/path/source-link
+
+# Select one enabled direct dependency (package name or Cargo alias).
+cargo link wrap library-name --manifest-path /absolute/path/project/Cargo.toml
+
+# Specialize one unconstrained, owned type parameter on a free function.
+cargo link wrap /absolute/path/source/Cargo.toml --specialize 'math::echo=Vec<u64>'
+```
+
+The output directory must not exist. Cargo metadata runs offline and with
+`--locked`, so the source workspace needs an existing lockfile and any
+relevant dependencies already available locally. Name selection uses the
+manifest's direct, normal dependencies; the special `regex` command uses
+the checkout's locked resources example when no manifest is specified.
+Registry dependencies are restricted to crates.io.
+
+Review `compatibility.json` and the original implementation, then inspect
+`provider.rs` and `contract.json`. `Link.toml` identifies the selected source
+and features; it is provenance, not a trusted provider catalog or a pin.
+The wrapper builds separately and pins the selected dependency version
+exactly. Review and create its own dependency lockfile offline before
+building:
+
+```sh
+cd /absolute/path/regex-link
+cargo generate-lockfile --offline
+cargo build --locked --offline -j2
+# After reviewing the built provider, authorize its exact executable SHA-256:
+cargo link test contract.json target/debug/regex-link SHA256
+```
+
+Run the last command from the Link checkout with absolute wrapper paths if
+`cargo-link` is not installed. Building the wrapper can execute the source
+crate's build scripts and procedural macros. Running it gives the provider
+the caller's OS permissions. Static inspection is not a safety audit or
+sandbox.
+
+The provider includes `client.rs` for its generated service definitions.
+Use that file with the normal SDK or `client-lite.rs` with the
+[Lite SDK](lite.md). The reviewed Regex subset exposes `Regex::new`,
+`is_match`, `find`, and `close`. `new` returns a typed compilation outcome
+inside the Link call result; `find` copies the match text instead of
+exporting Rust's borrowed match type.
+
+## Supported subset
+
+- Public safe free functions; scalars, `String`, owned lists, optional
+  values, tuples, fixed arrays and qualified `BTreeMap<String, T>`.
+  Top-level `&str` and `&[u8]` arguments borrow on the provider side;
+  corresponding returned borrows are copied. `Vec<u8>` is a compact
+  `link::Bytes` value, not an array of integers.
+- Public named-field owned DTOs and closed public enums with supported
+  payloads. Supported `Result<T, E>` errors are public enums and remain
+  typed domain outcomes rather than transport failures.
+- A public inherent `new` returning `Self` or a typed outcome, and public
+  `&self`/`&mut self` operations, become a typed resource. The generated
+  adapter has at most 32 handles per resource type. Closed or foreign IDs
+  are rejected. This bounds the handle count, not memory allocated by the
+  original implementation.
+
+The generic analyzer follows only explicitly declared `pub mod` files
+within the package, not arbitrary files or symlinks. Conditional items,
+reexports, imported or unresolved types, custom attributes, unknown macros,
+private fields, aliases, recursive DTOs, unsafe functions, async, opaque
+iterators, unsupported borrows and unspecialized generics need manual
+adapters. Its compatibility report describes what was skipped or could
+not be lowered. Known Regex projections are versioned exceptions, not a
+general reexport or lifetime resolver. Name collisions fail the command
+rather than silently dropping an operation. Use `cargo link explain LINK-E108`
+for the wrapper diagnostic.

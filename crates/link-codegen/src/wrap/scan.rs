@@ -1,0 +1,352 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use syn::{Attribute, Item as Syntax, Lit, Meta, Visibility};
+
+use crate::{invalid, MAX_INPUT};
+
+use super::Compatibility;
+
+const MAX_MODULES: usize = 64;
+const MAX_ITEMS: usize = 1024;
+
+#[derive(Default)]
+pub(super) struct Module {
+    pub path: String,
+    pub items: Vec<Item>,
+    pub types: BTreeMap<String, Decl>,
+    pub bindings: BTreeSet<String>,
+    pub glob: bool,
+}
+
+impl Module {
+    pub fn qualified(&self, name: &str) -> String {
+        if self.path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{}::{name}", self.path)
+        }
+    }
+}
+
+pub(super) enum Item {
+    Function(syn::ItemFn),
+    Impl(syn::ItemImpl),
+}
+
+#[derive(Clone)]
+pub(super) enum Decl {
+    Struct(syn::ItemStruct),
+    Enum(syn::ItemEnum),
+}
+
+pub(super) struct Scan {
+    package: PathBuf,
+    pub modules: BTreeMap<String, Module>,
+    pub reports: Vec<Compatibility>,
+    left: usize,
+    items: usize,
+    seen: BTreeSet<PathBuf>,
+}
+
+impl Scan {
+    pub fn read(package: &Path, root: &Path) -> io::Result<Self> {
+        canonical_package(package)?;
+        let mut scan = Self {
+            package: package.to_owned(),
+            modules: BTreeMap::new(),
+            reports: Vec::new(),
+            left: MAX_INPUT,
+            items: 0,
+            seen: BTreeSet::new(),
+        };
+        scan.file(
+            root,
+            root.parent()
+                .ok_or_else(|| invalid("expected a library root"))?,
+            String::new(),
+            0,
+        )?;
+        Ok(scan)
+    }
+
+    fn file(&mut self, path: &Path, search: &Path, name: String, depth: usize) -> io::Result<()> {
+        if !self.seen.insert(path.to_owned()) || self.seen.len() > MAX_MODULES {
+            return Err(invalid(
+                "declared module file reused or file limit exceeded",
+            ));
+        }
+        let text = read(&self.package, path, self.left)?;
+        self.left -= text.len();
+        let file = syntax(&text)?;
+        attributes(&file.attrs)?;
+        self.module(file.items, search, name, depth)
+    }
+
+    fn module(
+        &mut self,
+        items: Vec<Syntax>,
+        search: &Path,
+        name: String,
+        depth: usize,
+    ) -> io::Result<()> {
+        self.items += items.len();
+        if depth > 12 || self.modules.len() >= MAX_MODULES || self.items > MAX_ITEMS {
+            return Err(invalid(
+                "Rust wrapper source exceeds module, item or nesting limits",
+            ));
+        }
+        let mut module = Module {
+            path: name.clone(),
+            ..Default::default()
+        };
+        let mut children = Vec::new();
+        for item in items {
+            let (label, visibility, attrs) = match &item {
+                Syntax::Fn(item) => (item.sig.ident.to_string(), Some(&item.vis), &item.attrs),
+                Syntax::Struct(item) => (item.ident.to_string(), Some(&item.vis), &item.attrs),
+                Syntax::Enum(item) => (item.ident.to_string(), Some(&item.vis), &item.attrs),
+                Syntax::Mod(item) => (item.ident.to_string(), Some(&item.vis), &item.attrs),
+                Syntax::Type(item) => (item.ident.to_string(), Some(&item.vis), &item.attrs),
+                Syntax::Trait(item) => (item.ident.to_string(), Some(&item.vis), &item.attrs),
+                Syntax::Union(item) => (item.ident.to_string(), Some(&item.vis), &item.attrs),
+                Syntax::ExternCrate(item) => (
+                    item.rename
+                        .as_ref()
+                        .map_or(&item.ident, |(_, ident)| ident)
+                        .to_string(),
+                    Some(&item.vis),
+                    &item.attrs,
+                ),
+                Syntax::Use(item) => {
+                    imported(&item.tree, &mut module);
+                    self.note(
+                        module.qualified("<use>"),
+                        "skipped",
+                        "imports and reexports are not resolved",
+                    );
+                    continue;
+                }
+                Syntax::Impl(item) => ("<impl>".into(), None, &item.attrs),
+                Syntax::Macro(_) => {
+                    module.glob = true;
+                    self.note(
+                        module.qualified("<macro>"),
+                        "skipped",
+                        "macros are never expanded",
+                    );
+                    continue;
+                }
+                _ => {
+                    self.note(
+                        module.qualified("<item>"),
+                        "skipped",
+                        "not a supported public declaration",
+                    );
+                    continue;
+                }
+            };
+            if !matches!(item, Syntax::Impl(_) | Syntax::Fn(_)) {
+                module.bindings.insert(label.clone());
+            }
+            let path = module.qualified(&label);
+            if visibility.is_some_and(|vis| !public(vis)) {
+                self.note(path, "skipped", "not publicly reachable");
+                continue;
+            }
+            if let Err(error) = attributes(attrs) {
+                self.note(path, "unsupported", &error.to_string());
+                continue;
+            }
+            if visibility.is_some() {
+                crate::identifier(&label)?;
+            }
+            match item {
+                Syntax::Fn(function) => module.items.push(Item::Function(function)),
+                Syntax::Struct(item) if item.generics.params.is_empty() && item.generics.where_clause.is_none() => {
+                    if module.types.insert(label, Decl::Struct(item)).is_some() {
+                        return Err(invalid("duplicate public type"));
+                    }
+                }
+                Syntax::Enum(item) if item.generics.params.is_empty() && item.generics.where_clause.is_none() => {
+                    if module.types.insert(label, Decl::Enum(item)).is_some() {
+                        return Err(invalid("duplicate public type"));
+                    }
+                }
+                Syntax::Mod(item) if item.unsafety.is_none() => {
+                    children.push((path, label, item));
+                }
+                Syntax::Impl(item) if item.trait_.is_none() && item.unsafety.is_none()
+                    && item.generics.params.is_empty() && item.generics.where_clause.is_none()
+                    && item.defaultness.is_none() => {
+                    module.items.push(Item::Impl(item));
+                }
+                _ => self.note(path, "unsupported", "aliases, traits, generic types, trait impls and extern declarations require manual adapters"),
+            }
+        }
+        if self.modules.insert(name, module).is_some() {
+            return Err(invalid("duplicate declared Rust module"));
+        }
+        for (path, label, item) in children {
+            let dir = search.join(&label);
+            if let Some((_, items)) = item.content {
+                self.module(items, &dir, path, depth + 1)?;
+            } else {
+                let first = search.join(format!("{label}.rs"));
+                let second = dir.join("mod.rs");
+                let source = match (
+                    exists(&self.package, &first)?,
+                    exists(&self.package, &second)?,
+                ) {
+                    (true, false) => first,
+                    (false, true) => second,
+                    (true, true) => return Err(invalid("ambiguous declared module path")),
+                    (false, false) => {
+                        return Err(invalid(format!("missing declared module file: {path}")))
+                    }
+                };
+                self.file(&source, &dir, path, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn note(&mut self, item: String, classification: &'static str, reason: &str) {
+        self.reports.push(Compatibility {
+            item,
+            classification,
+            reason: reason.into(),
+        });
+    }
+}
+
+pub(super) fn canonical_package(package: &Path) -> io::Result<()> {
+    if !package.is_absolute() || package.canonicalize()? != package || !package.is_dir() {
+        return Err(invalid(
+            "wrap package must be a canonical non-symlink directory",
+        ));
+    }
+    Ok(())
+}
+
+fn imported(tree: &syn::UseTree, module: &mut Module) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            if matches!(&*path.tree, syn::UseTree::Name(name) if name.ident == "self") {
+                module.bindings.insert(path.ident.to_string());
+            } else {
+                imported(&path.tree, module);
+            }
+        }
+        syn::UseTree::Name(name) if name.ident == "self" => module.glob = true,
+        syn::UseTree::Name(name) => {
+            module.bindings.insert(name.ident.to_string());
+        }
+        syn::UseTree::Rename(name) => {
+            module.bindings.insert(name.rename.to_string());
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                imported(item, module);
+            }
+        }
+        syn::UseTree::Glob(_) => module.glob = true,
+    }
+}
+
+pub(super) fn public(visibility: &Visibility) -> bool {
+    matches!(visibility, Visibility::Public(_))
+}
+
+pub(super) fn attributes(attrs: &[Attribute]) -> io::Result<()> {
+    for attribute in attrs {
+        let path = attribute.path();
+        let harmless = match &attribute.meta {
+            Meta::NameValue(value) if path.is_ident("doc") => {
+                matches!(&value.value, syn::Expr::Lit(value) if matches!(value.lit, Lit::Str(_)))
+            }
+            Meta::List(list) if path.is_ident("derive") => list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+                )
+                .is_ok_and(|values| {
+                    values.iter().all(|path| {
+                        path.get_ident().is_some_and(|ident| {
+                            matches!(
+                                ident.to_string().as_str(),
+                                "Clone"
+                                    | "Copy"
+                                    | "Debug"
+                                    | "PartialEq"
+                                    | "Eq"
+                                    | "PartialOrd"
+                                    | "Ord"
+                                    | "Hash"
+                                    | "Default"
+                            )
+                        })
+                    })
+                }),
+            Meta::List(_) => ["allow", "warn", "deny", "forbid"]
+                .iter()
+                .any(|name| path.is_ident(name)),
+            Meta::Path(_) => path.is_ident("inline") || path.is_ident("must_use"),
+            _ => false,
+        };
+        if !harmless {
+            if path.is_ident("cfg") || path.is_ident("cfg_attr") {
+                return Err(invalid("conditional declarations are not resolved"));
+            }
+            return Err(invalid(
+                "unsupported attribute (no macro expansion, path overrides or non-exhaustive DTOs)",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn exists(package: &Path, path: &Path) -> io::Result<bool> {
+    let relative = path
+        .strip_prefix(package)
+        .map_err(|_| invalid("Rust source must be inside its package"))?;
+    let mut previous = package.to_owned();
+    for part in relative.components() {
+        let Component::Normal(part) = part else {
+            return Err(invalid("unsafe Rust source path"));
+        };
+        previous.push(part);
+        match fs::symlink_metadata(&previous) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(invalid("symlink in declared Rust source path"))
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn read(package: &Path, path: &Path, limit: usize) -> io::Result<String> {
+    if !exists(package, path)? || !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid("expected a regular declared Rust source file"));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(invalid("Rust source exceeds the 1 MiB wrap limit"));
+    }
+    String::from_utf8(bytes).map_err(io::Error::other)
+}
+
+pub(super) fn syntax(text: &str) -> io::Result<syn::File> {
+    let tokens = text
+        .parse::<proc_macro2::TokenStream>()
+        .map_err(|error| invalid(error.to_string()))?;
+    crate::source::check_nesting(tokens, 0)?;
+    syn::parse_file(text).map_err(|error| invalid(error.to_string()))
+}

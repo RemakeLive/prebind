@@ -11,13 +11,14 @@ use link::serde_json::{self, json, Value};
 
 use crate::{build, invalid};
 
-const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift|micro] | runtime|memory|transport MATH_EXE PIN [--micro] | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | bulk IDENTITY_EXE PIN [--shared] | compare BEFORE.json AFTER.json MAX_PERCENT | gate COMPILE.json RUNTIME.json";
+const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift|micro] | startup MATH_EXE PIN | runtime|memory|transport MATH_EXE PIN [--micro] | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | bulk IDENTITY_EXE PIN [--shared] | compare BEFORE.json AFTER.json MAX_PERCENT | gate COMPILE.json RUNTIME.json";
 
 pub fn handles(args: &[OsString]) -> bool {
     matches!(
         args.first().and_then(|s| s.to_str()),
         Some(
             "compile"
+                | "startup"
                 | "gate"
                 | "bulk"
                 | "runtime"
@@ -103,6 +104,49 @@ fn configure(cmd: &mut Command, profile: &str) -> io::Result<()> {
 
 fn exe(dir: &Path, name: &str) -> std::path::PathBuf {
     dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn startup(samples: &mut Samples, args: &[OsString]) -> io::Result<()> {
+    let root = build::workspace()?;
+    let artifact = link_codegen::export(
+        &fs::read_to_string(root.join("examples/portable/src/math.rs"))?,
+        "Math",
+        "1.0.0",
+    )?;
+    let temp = tempfile::tempdir_in(build::ensure_tree(&root, &["target"])?)?;
+    let source = temp.path().join("math.rs");
+    fs::write(&source, artifact.generate_lite()?)?;
+    let header = "path_ns,digest_probe_ns,verified_spawn_hello_ns,bind_ns,first_call_ns";
+    for mode in ["lite", "micro"] {
+        let target = temp.path().join(mode);
+        let mut cmd = cargo(&target, "tooling/bench/client-lite/Cargo.toml", true);
+        cmd.env("LINK_MATH_RS", &source)
+            .args(["--example", "startup"]);
+        if mode == "micro" {
+            cmd.args(["--no-default-features", "--features", "micro"]);
+        }
+        checked(&mut cmd)?;
+        let binary = exe(&target.join("release/examples"), "startup");
+        let output = checked(Command::new(binary).args(args))?;
+        let mut lines = output.lines();
+        if lines.next() != Some(header) || lines.clone().count() != 21 {
+            return Err(invalid("incomplete startup capture"));
+        }
+        for line in lines {
+            let values = line
+                .split(',')
+                .map(str::parse::<u64>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(io::Error::other)?;
+            if values.len() != 5 {
+                return Err(invalid("invalid startup capture"));
+            }
+            for (key, ns) in header.split(',').zip(values) {
+                samples.add(&format!("{mode}.{key}"), ns);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn clients(samples: &mut Samples, args: &[OsString], profile: &str) -> io::Result<()> {
@@ -582,6 +626,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 _ => true,
             });
         }
+        ("startup", 2) => startup(&mut samples, args)?,
         ("studio", 0) | ("pipeline", 2) => studio(&mut samples, args)?,
         ("image", 2) => image(&mut samples, args)?,
         ("bulk", 2 | 3) => {

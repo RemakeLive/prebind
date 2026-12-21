@@ -1,0 +1,28 @@
+{
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+  "pin": "69ebd0728a5a74c6459ef371cdd23d558edc77c9f06d7e07c2acfd6e4e73d699",
+  "initialBuildMs": 2193.740778,
+  "libraries": [
+    "9dc6c31ebba35bb31424d55bc630c8282b07aeae74ecc7ef6531c167a983ad62",
+    "78da216cffac48c4b60aca6323f4cdedf7ed75b7bdb2252b17c7e42115ba9dd9"
+  ],
+  "editMs": {
+    "cargo": [
+      761.712649,
+      461.375039,
+      321.67707100000007,
+      310.5221699999993,
+      265.6291490000003,
+      273.2579829999995
+    ],
+    "rustc": [
+      469.26247699999976,
+      312.9715069999993,
+      213.4019589999998,
+      194.51628600000004,
+      173.36395300000004,
+      249.40377100000023
+    ]
+  },
+  "note": "First direct invocation populates a separate incremental directory."
+}

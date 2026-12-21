@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -10,38 +11,77 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use notify::{Event, RecursiveMode, Watcher};
+use sha2::{Digest, Sha256};
 
 use crate::{build, cache, install, invalid, usage};
 
 struct Options<'a> {
     manifest: &'a Path,
     release: bool,
-    forge: bool,
+    backend: Backend,
     once: bool,
+    turbo: bool,
+    timings: bool,
     args: &'a [OsString],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Backend {
+    Cargo,
+    Forge,
+}
+
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cargo => "cargo",
+            Self::Forge => "forge",
+        }
+    }
 }
 
 fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
     let mut opts = Options {
         manifest: Path::new("Cargo.toml"),
         release: false,
-        forge: false,
+        backend: Backend::Cargo,
         once: false,
+        turbo: false,
+        timings: false,
         args: &[],
     };
     let mut explicit = false;
+    let mut explicit_backend = false;
     while !input.is_empty() {
         input = match input {
             [flag, rest @ ..] if flag == "--release" && !opts.release => {
                 opts.release = true;
                 rest
             }
-            [flag, rest @ ..] if flag == "--forge" && !opts.forge => {
-                opts.forge = true;
+            [flag, rest @ ..] if flag == "--forge" && !explicit_backend => {
+                opts.backend = Backend::Forge;
+                explicit_backend = true;
+                rest
+            }
+            [flag, backend, rest @ ..] if flag == "--backend" && !explicit_backend => {
+                opts.backend = match backend.to_str() {
+                    Some("cargo") => Backend::Cargo,
+                    Some("forge") => Backend::Forge,
+                    _ => return Err(invalid("expected --backend cargo or forge")),
+                };
+                explicit_backend = true;
                 rest
             }
             [flag, rest @ ..] if flag == "--once" && dev && !opts.once => {
                 opts.once = true;
+                rest
+            }
+            [flag, rest @ ..] if flag == "--turbo" && !opts.turbo => {
+                opts.turbo = true;
+                rest
+            }
+            [flag, rest @ ..] if flag == "--timings" && !opts.timings => {
+                opts.timings = true;
                 rest
             }
             [flag, path, rest @ ..]
@@ -58,7 +98,13 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
             _ => return Err(usage()),
         };
     }
-    if opts.release && opts.forge {
+    if (opts.turbo || opts.timings) && (!dev || opts.once) {
+        return Err(invalid("--turbo and --timings require interactive dev"));
+    }
+    if opts.release && opts.turbo {
+        return Err(invalid("--turbo does not support --release"));
+    }
+    if opts.release && opts.backend == Backend::Forge {
         return Err(invalid("--forge does not support --release"));
     }
     Ok(opts)
@@ -68,7 +114,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     let opts = options(args, false)?;
     let manifest = build::regular_file(&std::env::current_dir()?.join(opts.manifest))?;
     install::ensure(&manifest)?;
-    let mut command = if opts.forge {
+    let mut command = if opts.backend == Backend::Forge {
         let mut forge = Command::new("forge");
         forge.args(["run", "--no-llvm-fallback"]);
         forge
@@ -86,7 +132,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     }
     check(
         command.arg("--").args(opts.args).status()?,
-        if opts.forge {
+        if opts.backend == Backend::Forge {
             "strict offline Forge run"
         } else {
             "offline cargo run"
@@ -110,7 +156,7 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
         if opts.release {
             run_args.push("--release".into());
         }
-        if opts.forge {
+        if opts.backend == Backend::Forge {
             run_args.push("--forge".into());
         }
         run_args.push("--".into());
@@ -120,9 +166,16 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
     let root = manifest.parent().expect("manifest parent");
     let target = cache::absolute_tree(&root.join("target/link-project-dev"), true)?;
     let storage = cache::private_temp(&target, "session-")?;
-    let dirty: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let (debounce, tick) = if opts.turbo { (15, 5) } else { (80, 25) };
+    let debounce = Duration::from_millis(debounce);
+    let tick = Duration::from_millis(tick);
+    let dirty: Arc<Mutex<Option<Change>>> = Arc::default();
     let notice = dirty.clone();
     let watch_root = root.to_path_buf();
+    let subdirectories = [root.join("src"), root.join(".cargo")];
+    let watch_paths = subdirectories.clone();
+    let refresh = Arc::new(AtomicBool::new(false));
+    let notice_refresh = refresh.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         let relevant = event.as_ref().map_or(true, |event| {
             !event.kind.is_access()
@@ -130,21 +183,19 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
                     || event.paths.iter().any(|path| tracked(&watch_root, path)))
         });
         if relevant {
-            *notice.lock().expect("watcher notice lock") = Some(Instant::now());
+            if event.as_ref().map_or(true, |event| {
+                event.need_rescan() || event.paths.iter().any(|path| watch_paths.contains(path))
+            }) {
+                notice_refresh.store(true, Ordering::Release);
+            }
+            *notice.lock().expect("watcher notice lock") = Some(Change::now());
         }
     })
     .map_err(io::Error::other)?;
     watcher
         .watch(root, RecursiveMode::NonRecursive)
         .map_err(io::Error::other)?;
-    for dir in [root.join("src"), root.join(".cargo")] {
-        if cache::exists(&dir)? {
-            cache::absolute_tree(&dir, false)?;
-            watcher
-                .watch(&dir, RecursiveMode::Recursive)
-                .map_err(io::Error::other)?;
-        }
-    }
+    watch_subdirectories(&mut watcher, &subdirectories, false)?;
     let (send, receive) = mpsc::sync_channel(1);
     let done = Arc::new(AtomicBool::new(false));
     let eof = done.clone();
@@ -165,49 +216,69 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
             }
             eof.store(true, Ordering::Release);
         })?;
-    *dirty.lock().expect("watcher notice lock") = Some(Instant::now() - Duration::from_millis(80));
+    *dirty.lock().expect("watcher notice lock") = Some(Change {
+        when: Instant::now() - debounce,
+        initial: true,
+    });
     let mut child = None;
     let mut staged = None;
+    let mut metadata_cache = opts.turbo.then(MetadataCache::default);
     loop {
-        match receive.recv_timeout(Duration::from_millis(25)) {
+        match receive.recv_timeout(tick) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Ok(()) => *dirty.lock().expect("watcher notice lock") = Some(Instant::now()),
+            Ok(()) => *dirty.lock().expect("watcher notice lock") = Some(Change::now()),
             _ => {}
+        }
+        if refresh.swap(false, Ordering::Acquire) {
+            if let Err(error) = watch_subdirectories(&mut watcher, &subdirectories, true) {
+                eprintln!("LINK-E105: cannot watch project subdirectories: {error}");
+            }
         }
         let rebuild = {
             let mut dirty = dirty.lock().expect("watcher notice lock");
-            if dirty.is_some_and(|when| when.elapsed() >= Duration::from_millis(80)) {
-                dirty.take();
-                true
+            if dirty.is_some_and(|change| change.when.elapsed() >= debounce) {
+                dirty.take()
             } else {
-                false
+                None
             }
         };
-        if rebuild {
-            let profile = if opts.forge {
+        if let Some(change) = rebuild {
+            let started = Instant::now();
+            let profile = if opts.backend == Backend::Forge {
                 build::Profile::ForgeDebug
             } else if opts.release {
                 build::Profile::OfflineRelease
             } else {
                 build::Profile::OfflineDebug
             };
-            let result = candidate(&manifest, &target, storage.path(), profile);
+            let result = candidate(
+                &manifest,
+                &target,
+                storage.path(),
+                profile,
+                metadata_cache.as_mut(),
+                started,
+            );
             if done.load(Ordering::Acquire) {
                 break;
             }
             match result {
-                Ok((dir, executable)) if dirty.lock().expect("watcher notice lock").is_none() => {
+                Ok(candidate) if dirty.lock().expect("watcher notice lock").is_none() => {
                     stop(&mut child);
-                    match Command::new(executable)
+                    match Command::new(candidate.executable)
                         .current_dir(root)
                         .stdin(Stdio::null())
                         .args(opts.args)
                         .spawn()
                     {
                         Ok(app) => {
+                            let launched = Instant::now();
                             child = Some(app);
-                            staged = Some(dir);
+                            staged = Some(candidate.dir);
                             println!("dev=running");
+                            if opts.timings {
+                                candidate.timing.report(&opts, change, launched);
+                            }
                         }
                         Err(error) => {
                             eprintln!("LINK-E105: cannot start the rebuilt application: {error}")
@@ -233,15 +304,181 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
         .map_err(|_| invalid("dev stdin reader panicked"))
 }
 
+fn watch_subdirectories(
+    watcher: &mut impl Watcher,
+    directories: &[PathBuf],
+    refresh: bool,
+) -> io::Result<()> {
+    for dir in directories {
+        if refresh {
+            let _ = watcher.unwatch(dir);
+        }
+        if cache::exists(dir)? {
+            cache::absolute_tree(dir, false)?;
+            watcher
+                .watch(dir, RecursiveMode::Recursive)
+                .map_err(io::Error::other)?;
+        }
+    }
+    Ok(())
+}
+
 fn tracked(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root).ok().is_some_and(|relative| {
         relative.starts_with("src")
             || relative.starts_with(".cargo")
             || matches!(
                 relative.to_str(),
-                Some("Cargo.toml" | "Cargo.lock" | "Link.toml" | "build.rs")
+                Some(
+                    "Cargo.toml"
+                        | "Cargo.lock"
+                        | "Link.toml"
+                        | "build.rs"
+                        | "rust-toolchain"
+                        | "rust-toolchain.toml"
+                )
             )
     })
+}
+
+const MAX_METADATA_INPUT: usize = 1024 * 1024;
+
+#[derive(Default)]
+struct MetadataCache(Option<([u8; 32], Arc<link::Value>)>);
+
+impl MetadataCache {
+    fn load(&mut self, project: &install::Project) -> io::Result<(Arc<link::Value>, bool)> {
+        let key = metadata_key(project).ok();
+        if let (Some(key), Some((saved, metadata))) = (key, &self.0) {
+            if key == *saved {
+                return Ok((metadata.clone(), true));
+            }
+        }
+        self.0 = None;
+        let metadata = Arc::new(install::cargo_metadata(project)?);
+        if let Some(key) = key {
+            if single_package(&metadata, project) && metadata_key(project).ok() == Some(key) {
+                self.0 = Some((key, metadata.clone()));
+            }
+        }
+        Ok((metadata, false))
+    }
+}
+
+fn single_package(metadata: &link::Value, project: &install::Project) -> bool {
+    let matches = |value: &link::Value, path: &Path| {
+        value.as_str().is_some_and(|actual| {
+            Path::new(actual)
+                .canonicalize()
+                .is_ok_and(|actual| actual == path)
+        })
+    };
+    matches!((metadata["packages"].as_array().map(Vec::as_slice), metadata["workspace_members"].as_array().map(Vec::as_slice)),
+        (Some([package]), Some([member])) if member.is_string()
+            && member == &package["id"]
+            && matches(&package["manifest_path"], &project.manifest)
+            && matches(&metadata["workspace_root"], &project.root))
+}
+
+fn metadata_key(project: &install::Project) -> io::Result<[u8; 32]> {
+    let manifest = cache::read_bounded(&project.manifest, MAX_METADATA_INPUT)?;
+    let doc = std::str::from_utf8(&manifest)
+        .map_err(io::Error::other)?
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(io::Error::other)?;
+    let root = &project.root;
+    if !doc
+        .get("workspace")
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(|ws| ws.is_empty())
+        || !doc
+            .get("package")
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|package| {
+                !package.contains_key("workspace")
+                    && matches!(
+                        package.get("edition").and_then(toml_edit::Item::as_str),
+                        Some("2018" | "2021" | "2024")
+                    )
+                    && package.get("build").is_none_or(|build| {
+                        build.as_bool() == Some(false) || build.as_str() == Some("build.rs")
+                    })
+            })
+        || doc.contains_key("bin")
+        || cache::exists(&root.join("src/bin"))?
+    {
+        return Err(invalid("not a scaffold-like workspace"));
+    }
+    let mut key = Sha256::new();
+    hash_input(&mut key, Some(&manifest));
+    hash_input(
+        &mut key,
+        Some(&cache::read_bounded(
+            &root.join("Cargo.lock"),
+            MAX_METADATA_INPUT,
+        )?),
+    );
+    hash_optional(&mut key, &root.join("build.rs"))?;
+    optional_directory(&root.join("src"))?;
+    for source in ["src/main.rs", "src/lib.rs"] {
+        let present = match fs::symlink_metadata(root.join(source)) {
+            Ok(info) if info.is_file() && !build::symlink(&info) => true,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+            _ => return Err(invalid("unsupported Cargo target path")),
+        };
+        key.update([u8::from(present)]);
+    }
+    for directory in root.ancestors() {
+        hash_config(&mut key, &directory.join(".cargo"))?;
+        for toolchain in ["rust-toolchain", "rust-toolchain.toml"] {
+            hash_optional(&mut key, &directory.join(toolchain))?;
+        }
+    }
+    if let Some(home) = std::env::var_os("CARGO_HOME")
+        .filter(|path| !path.is_empty())
+        .map(|path| root.join(path))
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+    {
+        hash_config(&mut key, &home)?;
+    }
+    Ok(key.finalize().into())
+}
+
+fn optional_directory(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_dir() && !build::symlink(&info) => Ok(()),
+        Ok(_) => Err(invalid(
+            "unsupported Cargo configuration or source directory",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn hash_config(key: &mut Sha256, directory: &Path) -> io::Result<()> {
+    optional_directory(directory)?;
+    for config in ["config", "config.toml"] {
+        hash_optional(key, &directory.join(config))?;
+    }
+    Ok(())
+}
+
+fn hash_optional(key: &mut Sha256, path: &Path) -> io::Result<()> {
+    let bytes = if cache::exists(path)? {
+        Some(cache::read_bounded(path, MAX_METADATA_INPUT)?)
+    } else {
+        None
+    };
+    hash_input(key, bytes.as_deref());
+    Ok(())
+}
+
+fn hash_input(key: &mut Sha256, bytes: Option<&[u8]>) {
+    key.update([u8::from(bytes.is_some())]);
+    if let Some(bytes) = bytes {
+        key.update((bytes.len() as u64).to_le_bytes());
+        key.update(bytes);
+    }
 }
 
 fn candidate(
@@ -249,10 +486,19 @@ fn candidate(
     target: &Path,
     storage: &Path,
     profile: build::Profile<'_>,
-) -> io::Result<(tempfile::TempDir, PathBuf)> {
-    let project = install::Project::open_for_dev(manifest)?;
+    metadata_cache: Option<&mut MetadataCache>,
+    started: Instant,
+) -> io::Result<Candidate> {
+    let mut project = install::Project::open(manifest)?;
+    let (metadata, metadata_hit) = match metadata_cache {
+        Some(cache) => cache.load(&project)?,
+        None => (Arc::new(install::cargo_metadata(&project)?), false),
+    };
+    project.set_dev_metadata(metadata);
     let host = install::current_host()?;
+    let prepared = Instant::now();
     install::ensure_open(&project, &host)?;
+    let verified = Instant::now();
     let metadata = project.dev_metadata();
     let default = metadata["packages"]
         .as_array()
@@ -268,18 +514,235 @@ fn candidate(
         .and_then(|pkg| pkg["default_run"].as_str());
     let bin = build::select_bin(metadata, manifest, default)?.to_owned();
     drop(project);
+    let selected = Instant::now();
     let source = build::compile(manifest, target, &host, &bin, profile)?;
+    let built = Instant::now();
     let dir = cache::private_temp(storage, "run-")?;
     let exe = dir
         .path()
         .join(source.file_name().expect("binary filename"));
     build::copy_pinned(&source, &exe, &link::digest(&source)?)?;
-    Ok((dir, exe))
+    let staged_at = Instant::now();
+    Ok(Candidate {
+        dir,
+        executable: exe,
+        timing: Timing {
+            started,
+            prepared,
+            verified,
+            selected,
+            built,
+            staged_at,
+            metadata_hit,
+        },
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Change {
+    when: Instant,
+    initial: bool,
+}
+
+impl Change {
+    fn now() -> Self {
+        Self {
+            when: Instant::now(),
+            initial: false,
+        }
+    }
+}
+
+struct Candidate {
+    dir: tempfile::TempDir,
+    executable: PathBuf,
+    timing: Timing,
+}
+
+struct Timing {
+    started: Instant,
+    prepared: Instant,
+    verified: Instant,
+    selected: Instant,
+    built: Instant,
+    staged_at: Instant,
+    metadata_hit: bool,
+}
+
+impl Timing {
+    fn report(&self, opts: &Options<'_>, change: Change, launched: Instant) {
+        let debounce = if change.initial {
+            0
+        } else {
+            self.started
+                .saturating_duration_since(change.when)
+                .as_micros()
+        };
+        eprintln!(
+            "link-dev-timing={}",
+            link::json!({
+                "backend": opts.backend.name(),
+                "turbo": opts.turbo,
+                "metadata_hit": self.metadata_hit,
+                "debounce_us": debounce,
+                "prepare_us": (self.prepared - self.started).as_micros(),
+                "verify_us": (self.verified - self.prepared).as_micros(),
+                "select_us": (self.selected - self.verified).as_micros(),
+                "build_us": (self.built - self.selected).as_micros(),
+                "stage_us": (self.staged_at - self.built).as_micros(),
+                "restart_us": (launched - self.staged_at).as_micros(),
+                "total_us": (launched - self.started).as_micros(),
+            })
+        );
+    }
 }
 
 fn stop(child: &mut Option<Child>) {
     if let Some(mut child) = child.take() {
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_options_and_watch_only_flags_are_explicit() {
+        let parse = |args: &[&str], dev| {
+            let words: Vec<OsString> = args.iter().map(OsString::from).collect();
+            options(&words, dev).map(|opts| {
+                (
+                    opts.backend,
+                    opts.release,
+                    opts.turbo,
+                    opts.timings,
+                    opts.args.to_vec(),
+                )
+            })
+        };
+        assert_eq!(
+            parse(&[], false).unwrap(),
+            (Backend::Cargo, false, false, false, vec![])
+        );
+        assert_eq!(
+            parse(&["--backend", "cargo", "--release"], false)
+                .unwrap()
+                .0,
+            Backend::Cargo
+        );
+        assert_eq!(
+            parse(
+                &[
+                    "--backend",
+                    "forge",
+                    "--turbo",
+                    "--timings",
+                    "--",
+                    "--release"
+                ],
+                true
+            )
+            .unwrap(),
+            (Backend::Forge, false, true, true, vec!["--release".into()])
+        );
+        assert_eq!(
+            parse(&["--forge", "--once"], true).unwrap().0,
+            Backend::Forge
+        );
+        for (args, dev) in [
+            (&["--turbo"][..], false),
+            (&["--timings"], false),
+            (&["--once", "--turbo"], true),
+            (&["--timings", "--once"], true),
+            (&["--turbo", "--release"], true),
+            (&["--backend", "forge", "--release"], true),
+            (&["--backend", "cargo", "--forge"], true),
+            (&["--forge", "--backend", "forge"], false),
+            (&["--backend", "cargo", "--backend", "cargo"], true),
+            (&["--backend", "other"], true),
+            (&["--backend"], true),
+            (&["--forge", "--forge"], true),
+            (&["--turbo", "--turbo"], true),
+            (&["--timings", "--timings"], true),
+        ] {
+            assert!(parse(args, dev).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn metadata_cache_only_reuses_supported_unchanged_layouts() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let manifest = root.join("Cargo.toml");
+        let contents =
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n";
+        fs::write(&manifest, contents)?;
+        fs::write(
+            root.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("src/main.rs"), "fn main() {}")?;
+        let mut cache = MetadataCache::default();
+        let mut hit = || -> io::Result<bool> {
+            let project = install::Project::open(&manifest)?;
+            cache.load(&project).map(|(_, hit)| hit)
+        };
+        assert!(!hit()?);
+        fs::write(
+            root.join("src/main.rs"),
+            "fn main() { println!(\"edit\"); }",
+        )?;
+        assert!(hit()?);
+        fs::write(&manifest, format!("{contents}\n# Changed manifest\n"))?;
+        assert!(!hit()?);
+        assert!(hit()?);
+        let lock = root.join("Cargo.lock");
+        fs::write(
+            &lock,
+            format!("# Changed lock\n{}", fs::read_to_string(&lock)?),
+        )?;
+        assert!(!hit()?);
+        assert!(hit()?);
+        fs::create_dir(root.join(".cargo"))?;
+        let config = root.join(".cargo/config.toml");
+        fs::write(&config, "[build]\njobs = 2")?;
+        assert!(!hit()?);
+        assert!(hit()?);
+        fs::write(&config, "[build]\njobs = 3")?;
+        assert!(!hit()?);
+        assert!(hit()?);
+        fs::write(root.join("build.rs"), "fn main() {}")?;
+        assert!(!hit()?);
+        assert!(hit()?);
+        fs::write(root.join("src/lib.rs"), "")?;
+        assert!(!hit()?);
+        assert!(hit()?);
+        fs::create_dir(root.join("src/bin"))?;
+        fs::write(root.join("src/bin/second.rs"), "fn main() {}")?;
+        assert!(!hit()?);
+        assert!(!hit()?);
+        fs::remove_dir_all(root.join("src/bin"))?;
+        fs::create_dir_all(root.join("child/src"))?;
+        fs::write(
+            root.join("child/Cargo.toml"),
+            "[package]\nname = \"child\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        fs::write(root.join("child/src/lib.rs"), "")?;
+        fs::write(
+            &lock,
+            format!(
+                "{}\n[[package]]\nname = \"child\"\nversion = \"0.1.0\"\n",
+                fs::read_to_string(&lock)?
+            ),
+        )?;
+        fs::write(&manifest, format!("{contents}members = [\"child\"]\n"))?;
+        assert!(!hit()?);
+        assert!(!hit()?);
+        assert!(tracked(&root, &root.join("rust-toolchain")));
+        assert!(tracked(&root, &root.join("rust-toolchain.toml")));
+        Ok(())
     }
 }

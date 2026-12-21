@@ -175,7 +175,7 @@ impl Profile {
 pub(crate) struct Project {
     pub manifest: PathBuf,
     pub root: PathBuf,
-    metadata: Option<Value>,
+    metadata: Option<std::sync::Arc<Value>>,
     _lock: fs::File,
 }
 
@@ -195,14 +195,12 @@ impl Project {
         })
     }
 
-    pub(crate) fn open_for_dev(manifest: &Path) -> io::Result<Self> {
-        let mut project = Self::open(manifest)?;
-        project.metadata = Some(cargo_metadata(&project)?);
-        Ok(project)
+    pub(crate) fn set_dev_metadata(&mut self, metadata: std::sync::Arc<Value>) {
+        self.metadata = Some(metadata);
     }
 
     pub(crate) fn dev_metadata(&self) -> &Value {
-        self.metadata.as_ref().expect("opened for dev")
+        self.metadata.as_deref().expect("set dev metadata")
     }
 
     pub(crate) fn profile(&self) -> io::Result<Profile> {
@@ -243,7 +241,7 @@ pub(crate) fn configuration(
     let manifest = &project.manifest;
     let root = &project.root;
     let queried;
-    let metadata = if let Some(metadata) = &project.metadata {
+    let metadata = if let Some(metadata) = project.metadata.as_deref() {
         metadata
     } else {
         queried = cargo_metadata(project)?;

@@ -1,0 +1,182 @@
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+struct Watch {
+    child: Child,
+    lines: Receiver<String>,
+    seen: Vec<String>,
+}
+
+fn read_output(pipe: impl Read + Send + 'static, sender: Sender<String>) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+impl Watch {
+    fn start(cli: &mut Command) -> io::Result<Self> {
+        let mut child = cli
+            .args(["dev", "--backend", "cargo", "--turbo", "--timings"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (send, lines) = mpsc::channel();
+        read_output(child.stdout.take().unwrap(), send.clone());
+        read_output(child.stderr.take().unwrap(), send);
+        Ok(Self {
+            child,
+            lines,
+            seen: Vec::new(),
+        })
+    }
+
+    fn until(&mut self, predicate: impl Fn(&str) -> bool) -> String {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "watcher stopped responding: {error}\n{}",
+                        self.seen.join("\n")
+                    )
+                });
+            self.seen.push(line.clone());
+            if predicate(&line) {
+                return line;
+            }
+        }
+    }
+
+    fn quit(&mut self) -> io::Result<()> {
+        self.child
+            .stdin
+            .take()
+            .expect("watcher stdin")
+            .write_all(b"quit\n")?;
+        let status = self.child.wait()?;
+        assert!(status.success(), "watcher exited with {status}");
+        self.seen.extend(self.lines.iter());
+        Ok(())
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn write_app(path: &Path, version: &str) -> io::Result<()> {
+    fs::write(
+        path,
+        format!(
+            r#"fn main() {{
+    println!("app={version}");
+    let probe = std::env::var_os("LINK_DEV_TEST_PROBE").unwrap();
+    for _ in 0..6000 {{
+        if std::fs::remove_file(&probe).is_ok() {{
+            println!("still-running={version}");
+        }}
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }}
+}}
+"#
+        ),
+    )
+}
+
+#[test]
+fn turbo_watch_reuses_metadata_on_edit_and_keeps_app_on_invalid_manifest() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let project = root.join("app");
+    let probe = root.join("probe");
+    let cli = |at: &Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_link-builder"));
+        cmd.current_dir(at)
+            .env("LINK_CACHE_DIR", root.join("cache"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("LINK_DEV_TEST_PROBE", &probe);
+        cmd
+    };
+    let scaffold = cli(&root)
+        .args(["new", "app", "--profile", "micro"])
+        .output()?;
+    assert!(
+        scaffold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scaffold.stderr)
+    );
+    let source = project.join("src/main.rs");
+    write_app(&source, "first")?;
+    let mut watch = Watch::start(&mut cli(&project))?;
+    let read_timing = |watch: &mut Watch, application: &str| {
+        let previous = watch.seen.len();
+        watch.until(|line| line == application);
+        let line = watch.seen[previous..]
+            .iter()
+            .find(|line| line.starts_with("link-dev-timing="))
+            .cloned()
+            .unwrap_or_else(|| watch.until(|line| line.starts_with("link-dev-timing=")));
+        let data: link::Value =
+            link::serde_json::from_str(line.strip_prefix("link-dev-timing=").unwrap()).unwrap();
+        assert_eq!(data.as_object().unwrap().len(), 11);
+        assert_eq!(data["backend"], "cargo");
+        assert_eq!(data["turbo"], true);
+        let phases = [
+            "prepare_us",
+            "verify_us",
+            "select_us",
+            "build_us",
+            "stage_us",
+            "restart_us",
+        ];
+        assert!(
+            phases
+                .iter()
+                .map(|phase| data[*phase].as_u64().unwrap())
+                .sum::<u64>()
+                <= data["total_us"].as_u64().unwrap()
+        );
+        data
+    };
+    let initial = read_timing(&mut watch, "app=first");
+    assert_eq!(initial["metadata_hit"], false);
+    assert_eq!(initial["debounce_us"], 0);
+    write_app(&source, "edited")?;
+    let edited = read_timing(&mut watch, "app=edited");
+    assert_eq!(edited["metadata_hit"], true);
+
+    let manifest = project.join("Cargo.toml");
+    let valid = fs::read_to_string(&manifest)?;
+    fs::write(manifest, format!("{valid}\n[package]\n"))?;
+    watch.until(|line| {
+        line.contains("keeping the previous application: offline Cargo metadata failed")
+    });
+    fs::write(probe, "")?;
+    watch.until(|line| line == "still-running=edited");
+    watch.quit()?;
+    assert_eq!(
+        watch
+            .seen
+            .iter()
+            .filter(|line| line.starts_with("link-dev-timing="))
+            .count(),
+        2
+    );
+    Ok(())
+}

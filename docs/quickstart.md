@@ -127,11 +127,31 @@ sandbox. Shutdown waits for any synchronous Cargo build already in progress.
 It does not track undeclared external inputs. Existing
 `dev webview`, `dev live`, and `dev modules` remain separate.
 
-If you have Forge installed, `cargo link run --forge` and
-`cargo link dev --forge` (including `--once`) explicitly select Forge for a
-debug build. They fail if Forge is unavailable or compilation requires its
-LLVM fallback; neither command silently switches back to Cargo. `--forge`
-cannot be combined with `--release`. Plain `run` and `dev` are unchanged.
+Use `--backend cargo` to explicitly select the default backend. If you have
+Forge installed, `cargo link run --backend forge` and `cargo link dev
+--backend forge` (including `--once`) select Forge for a debug build.
+`--forge` is shorthand for `--backend forge`; don't combine them. Forge
+fails if unavailable or compilation requires LLVM fallback; neither command
+silently switches back to Cargo. Forge cannot be combined with `--release`.
+
+```sh
+cargo link dev --turbo --timings
+```
+
+Interactive `dev --turbo` uses a shorter debounce and reuses one Cargo metadata
+snapshot per session for eligible single-package projects. Use the scaffold's
+empty `[workspace]` and conventional `src/main.rs`; projects with additional
+binaries, unsupported layouts, or nonregular inputs query Cargo every time.
+Changes to the manifest, lockfile, Cargo config, toolchain files, build
+script, or conventional source layout invalidate the snapshot. Every
+candidate still checks the installed pins and builds with the chosen backend.
+Turbo supports both debug backends, but not `--release`.
+
+`--timings` works with or without Turbo. It adds one `link-dev-timing={...}`
+JSON line on stderr for each successful launch, with the backend, metadata
+cache hit, and phase durations in microseconds. It emits no paths or
+application data, and failed or superseded builds do not emit timings.
+Neither `--turbo` nor `--timings` is supported by `run` or `dev --once`.
 
 ## Inspect and update
 

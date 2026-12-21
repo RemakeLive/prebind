@@ -1,3 +1,4 @@
+mod broker;
 pub(crate) mod direct;
 
 use std::ffi::OsString;
@@ -24,6 +25,7 @@ struct Options<'a> {
     once: bool,
     turbo: bool,
     timings: bool,
+    persist: Option<&'a str>,
     args: &'a [OsString],
 }
 
@@ -58,6 +60,7 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
         once: false,
         turbo: false,
         timings: false,
+        persist: None,
         args: &[],
     };
     let mut explicit = false;
@@ -96,6 +99,12 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
                 opts.timings = true;
                 rest
             }
+            [flag, name, rest @ ..] if flag == "--persist" && opts.persist.is_none() => {
+                let name = cache::word(name)?;
+                install::module_name(name)?;
+                opts.persist = Some(name);
+                rest
+            }
             [flag, path, rest @ ..]
                 if flag == "--manifest-path" && !explicit && !path.is_empty() =>
             {
@@ -124,6 +133,14 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
             "--backend rustc and auto require interactive debug dev",
         ));
     }
+    if opts.persist.is_some() {
+        if !dev || opts.once || opts.release {
+            return Err(invalid("--persist requires interactive debug dev"));
+        }
+        if !cfg!(any(target_os = "linux", windows)) {
+            return Err(invalid("--persist requires Linux or Windows"));
+        }
+    }
     Ok(opts)
 }
 
@@ -142,6 +159,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     };
     command
         .current_dir(manifest.parent().expect("manifest parent"))
+        .env_remove("LINK_DEV_PERSIST")
         .args(["--offline", "--locked", "-j2", "--manifest-path"])
         .arg(manifest);
     if opts.release {
@@ -189,19 +207,37 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
     let dirty: Arc<Mutex<Option<Change>>> = Arc::default();
     let notice = dirty.clone();
     let watch_root = root.to_path_buf();
-    let subdirectories = [root.join("src"), root.join(".cargo")];
+    let mut subdirectories = vec![
+        (root.join("src"), RecursiveMode::Recursive),
+        (root.join(".cargo"), RecursiveMode::Recursive),
+    ];
+    if opts.persist.is_some() {
+        subdirectories.push((root.join(".link"), RecursiveMode::NonRecursive));
+    }
     let watch_paths = subdirectories.clone();
+    let watch_lock = opts.persist.is_some();
     let refresh = Arc::new(AtomicBool::new(false));
     let notice_refresh = refresh.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         let relevant = event.as_ref().map_or(true, |event| {
             !event.kind.is_access()
                 && (event.need_rescan()
-                    || event.paths.iter().any(|path| tracked(&watch_root, path)))
+                    || event.paths.iter().any(|path| {
+                        tracked(&watch_root, path)
+                            || watch_lock
+                                && path.strip_prefix(&watch_root).is_ok_and(|relative| {
+                                    relative == Path::new(".link")
+                                        || relative == Path::new(".link/link.lock")
+                                })
+                    }))
         });
         if relevant {
             if event.as_ref().map_or(true, |event| {
-                event.need_rescan() || event.paths.iter().any(|path| watch_paths.contains(path))
+                event.need_rescan()
+                    || event
+                        .paths
+                        .iter()
+                        .any(|path| watch_paths.iter().any(|(watched, _)| path == watched))
             }) {
                 notice_refresh.store(true, Ordering::Release);
             }
@@ -241,6 +277,7 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
     let mut staged = None;
     let mut metadata_cache = opts.turbo.then(MetadataCache::default);
     let mut direct = direct::Session::default();
+    let mut broker = broker::Broker::default();
     loop {
         match receive.recv_timeout(tick) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -276,13 +313,18 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
             }
             match result {
                 Ok(candidate) if dirty.lock().expect("watcher notice lock").is_none() => {
-                    stop(&mut child);
-                    match Command::new(candidate.executable)
+                    let mut command = Command::new(candidate.executable);
+                    command
                         .current_dir(root)
-                        .stdin(Stdio::null())
                         .args(opts.args)
-                        .spawn()
-                    {
+                        .env_remove("LINK_DEV_PERSIST");
+                    let app = if let Some(selection) = candidate.persistence {
+                        broker.launch(root, selection, &mut command, &mut child)
+                    } else {
+                        stop(&mut child);
+                        command.stdin(Stdio::null()).spawn()
+                    };
+                    match app {
                         Ok(app) => {
                             let launched = Instant::now();
                             child = Some(app);
@@ -307,9 +349,11 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
         {
             child = None;
             staged = None;
+            broker.revoke();
         }
     }
     stop(&mut child);
+    drop(broker);
     drop(staged);
     input
         .join()
@@ -318,18 +362,16 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
 
 fn watch_subdirectories(
     watcher: &mut impl Watcher,
-    directories: &[PathBuf],
+    directories: &[(PathBuf, RecursiveMode)],
     refresh: bool,
 ) -> io::Result<()> {
-    for dir in directories {
+    for (dir, mode) in directories {
         if refresh {
             let _ = watcher.unwatch(dir);
         }
         if cache::exists(dir)? {
             cache::absolute_tree(dir, false)?;
-            watcher
-                .watch(dir, RecursiveMode::Recursive)
-                .map_err(io::Error::other)?;
+            watcher.watch(dir, *mode).map_err(io::Error::other)?;
         }
     }
     Ok(())
@@ -510,8 +552,12 @@ fn candidate(
     project.set_dev_metadata(metadata);
     let host = install::current_host()?;
     let prepared = Instant::now();
-    install::ensure_open(&project, &host)?;
+    let lock = install::ensure_open(&project, &host)?;
     let verified = Instant::now();
+    let persistence = opts
+        .persist
+        .map(|name| broker::Selection::new(&project, lock, name, &host))
+        .transpose()?;
     let metadata = project.dev_metadata();
     let default = metadata["packages"]
         .as_array()
@@ -540,6 +586,7 @@ fn candidate(
                 storage,
                 host: &host,
                 bin: &bin,
+                persistent: persistence.is_some(),
             },
             inputs,
             opts.backend,
@@ -553,7 +600,14 @@ fn candidate(
             build::Profile::OfflineDebug
         };
         (
-            build::compile(manifest, target, &host, &bin, profile)?,
+            build::compile_dev(
+                manifest,
+                target,
+                &host,
+                &bin,
+                profile,
+                persistence.is_some(),
+            )?,
             opts.backend,
         )
     };
@@ -567,6 +621,7 @@ fn candidate(
     Ok(Candidate {
         dir,
         executable: exe,
+        persistence,
         timing: Timing {
             started,
             prepared,
@@ -599,6 +654,7 @@ struct Candidate {
     dir: tempfile::TempDir,
     executable: PathBuf,
     timing: Timing,
+    persistence: Option<broker::Selection>,
 }
 
 struct Timing {
@@ -714,6 +770,10 @@ mod tests {
             (&["--backend", "rustc", "--once"], true),
             (&["--backend", "auto", "--release"], true),
             (&["--backend", "rustc", "--backend", "auto"], true),
+            (&["--persist", "sample"], false),
+            (&["--persist", "sample", "--once"], true),
+            (&["--persist", "sample", "--release"], true),
+            (&["--persist", "sample", "--persist", "other"], true),
         ] {
             assert!(parse(args, dev).is_err(), "{args:?}");
         }

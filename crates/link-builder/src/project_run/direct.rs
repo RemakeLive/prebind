@@ -35,6 +35,7 @@ const PACKAGE_ENV: &[&str] = &[
     "CARGO_PKG_VERSION_PATCH",
     "CARGO_PKG_VERSION_PRE",
     "CARGO_PRIMARY_PACKAGE",
+    "LINK_DEV_PERSIST",
 ];
 
 #[derive(Deserialize, Serialize)]
@@ -372,11 +373,19 @@ pub(super) struct Build<'a> {
     pub storage: &'a Path,
     pub host: &'a str,
     pub bin: &'a str,
+    pub persistent: bool,
 }
 
 impl Build<'_> {
     fn cargo(&self, target: &Path, profile: build::Profile<'_>) -> io::Result<PathBuf> {
-        build::compile(self.manifest, target, self.host, self.bin, profile)
+        build::compile_dev(
+            self.manifest,
+            target,
+            self.host,
+            self.bin,
+            profile,
+            self.persistent,
+        )
     }
 }
 
@@ -561,6 +570,8 @@ fn replay_flags(
             .env
             .get("CARGO_BIN_NAME")
             .is_none_or(|name| name != paths.bin)
+        || capture.env.get("LINK_DEV_PERSIST").map(String::as_str)
+            != paths.persistent.then_some("1")
     {
         return Err(reject());
     }
@@ -671,6 +682,9 @@ impl Plan {
         let mut compiler = Command::new("rustc");
         for key in PACKAGE_ENV {
             compiler.env_remove(key);
+        }
+        if paths.persistent {
+            compiler.env_remove("LINK_PACKAGED");
         }
         let status = compiler
             .current_dir(paths.manifest.parent().expect("manifest parent"))

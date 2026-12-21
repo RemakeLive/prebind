@@ -88,6 +88,7 @@ fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     let mut input = io::stdin().lock();
     frame(&mut out, 0, env!("MOCK_HELLO").as_bytes())?;
+    let mut counter = 0u64;
     loop {
         let mut header = [0; 4];
         match input.read_exact(&mut header) {
@@ -99,6 +100,14 @@ fn main() -> io::Result<()> {
         let mut body = vec![0; (size & 0x7fff_ffff) as usize];
         input.read_exact(&mut body)?;
         assert_eq!(body[..6], [0, 0, 0, 0, 0, 0x91]);
+        if &body[6..] == b"\xaa__dev_tick" {
+            counter += 1;
+            let answer = format!("{}:{counter}", std::process::id());
+            let mut reply = vec![0, 0xa0 | answer.len() as u8];
+            reply.extend_from_slice(answer.as_bytes());
+            frame(&mut out, 1 << 31, &reply)?;
+            continue;
+        }
         body[5] = 0;
         frame(&mut out, 1 << 31, &body[5..])?;
     }
@@ -835,6 +844,250 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
         .arg("install")
         .output()?);
     assert!(starts.is_file());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn micro_watch_persists_one_authenticated_provider_until_lock_changes() -> io::Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Child;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct Watch(
+        Child,
+        mpsc::Receiver<String>,
+        std::cell::RefCell<Vec<String>>,
+    );
+    impl Watch {
+        fn until(&self, prefix: &str) -> String {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let mut seen = self.2.borrow_mut();
+            if let Some(index) = seen.iter().position(|line| line.starts_with(prefix)) {
+                return seen.remove(index)[prefix.len()..].into();
+            }
+            loop {
+                let line = self
+                    .1
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|error| {
+                        panic!("waiting for {prefix}: {error}\n{}", seen.join("\n"))
+                    });
+                if let Some(value) = line.strip_prefix(prefix) {
+                    return value.into();
+                }
+                seen.push(line);
+            }
+        }
+
+        fn quit(&mut self) -> io::Result<()> {
+            self.0
+                .stdin
+                .take()
+                .expect("watcher stdin")
+                .write_all(b"quit\n")?;
+            assert!(self.0.wait()?.success());
+            Ok(())
+        }
+    }
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
+        }
+    }
+    fn output(pipe: impl Read + Send + 'static, tx: mpsc::Sender<String>) {
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    fn pid(value: &str, count: u64) -> u32 {
+        let (pid, state) = value.split_once(':').expect("pid:counter");
+        assert_eq!(state.parse::<u64>().unwrap(), count);
+        pid.parse().unwrap()
+    }
+
+    let f = Fixture::new()?;
+    let app = f.root.join("app");
+    let probe = f.root.join("probe");
+    let cargo_home = f.root.join("cargo-home");
+    fs::create_dir(&cargo_home)?;
+    let cached = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::home_dir().unwrap().join(".cargo"));
+    std::os::unix::fs::symlink(
+        cached.join("registry").canonicalize()?,
+        cargo_home.join("registry"),
+    )?;
+    ok(f.cli(&f.root)
+        .args(["new", "app", "--profile", "micro"])
+        .output()?);
+    ok(f.put().output()?);
+    ok(f.add(&app).output()?);
+    ok(f.cli(&app).arg("install").output()?);
+    let source = app.join("src/main.rs");
+    let write = |label: &str, extra: &str| {
+        fs::write(
+            &source,
+            format!(
+                r#"
+include!("../.link/modules.rs");
+fn tick() -> link::Result<String> {{ echo::with(|client| client.echo_ref("__dev_tick")) }}
+fn main() -> link::Result<()> {{
+    {extra}
+    println!("{label}={{}}", tick()?);
+    let probe = std::env::var_os("LINK_BROKER_TEST_PROBE").unwrap();
+    loop {{
+        if std::fs::remove_file(&probe).is_ok() {{
+            println!("probe={{}}", tick()?);
+        }}
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }}
+}}
+"#
+            ),
+        )
+    };
+    write(
+        "first",
+        r#"
+        let mut direct = echo::connect()?;
+        println!("direct={}", direct.echo_ref("__dev_tick")?);
+        drop(direct);
+    "#,
+    )?;
+    let mut child = f
+        .cli(&app)
+        .env("CARGO_HOME", &cargo_home)
+        .env_remove("RUSTC")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env("LINK_PACKAGED", "1")
+        .env("LINK_BROKER_TEST_PROBE", &probe)
+        .args([
+            "dev",
+            "--persist",
+            "echo",
+            "--turbo",
+            "--backend",
+            "rustc",
+            "--timings",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (tx, rx) = mpsc::channel();
+    output(child.stdout.take().unwrap(), tx.clone());
+    output(child.stderr.take().unwrap(), tx);
+    let mut watch = Watch(child, rx, Default::default());
+    let first_timing: link::Value = link::serde_json::from_str(&watch.until("link-dev-timing="))?;
+    assert_eq!(first_timing["backend"], "cargo");
+    let direct = pid(&watch.until("direct="), 1);
+    let broker = pid(&watch.until("first="), 1);
+    assert_ne!(direct, broker);
+
+    write(
+        "edited",
+        r#"
+        println!("before_reset={}", tick()?);
+        echo::reset()?;
+    "#,
+    )?;
+    let edit_timing: link::Value = link::serde_json::from_str(&watch.until("link-dev-timing="))?;
+    assert_eq!(edit_timing["backend"], "rustc");
+    assert_eq!(pid(&watch.until("before_reset="), 2), broker);
+    assert_eq!(pid(&watch.until("edited="), 3), broker);
+    fs::write(&source, "fn main(")?;
+    watch.until("LINK-E105: keeping the previous application:");
+    fs::write(&probe, "")?;
+    assert_eq!(pid(&watch.until("probe="), 4), broker);
+
+    fs::write(
+        &source,
+        r#"
+use std::io::{self, Read, Write};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixStream};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+fn main() -> io::Result<()> {
+    let mut descriptor = String::new();
+    io::stdin().read_to_string(&mut descriptor)?;
+    if std::env::args().any(|argument| argument == "--foreign") {
+        let mut stream = UnixStream::connect_addr(&SocketAddr::from_abstract_name(descriptor.as_bytes())?)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        assert_eq!(stream.read(&mut [0])?, 0);
+        return Ok(());
+    }
+    let mut fields = descriptor.lines().skip(1);
+    let name = fields.next().unwrap();
+    let token = fields.next().unwrap();
+    let connect = || -> io::Result<UnixStream> {
+        let stream = UnixStream::connect_addr(&SocketAddr::from_abstract_name(name)?)?;
+        stream.set_read_timeout(Some(Duration::from_secs(6)))?;
+        Ok(stream)
+    };
+    let mut foreign = Command::new(std::env::current_exe()?).arg("--foreign").stdin(Stdio::piped()).spawn()?;
+    foreign.stdin.take().unwrap().write_all(name.as_bytes())?;
+    assert!(foreign.wait()?.success());
+    let mut wrong = connect()?;
+    wrong.write_all(&[b'!'; 64])?;
+    assert_eq!(wrong.read(&mut [0])?, 0);
+    for prefix in [5u32, (1 << 31) | 1048576] {
+        let mut malformed = connect()?;
+        malformed.write_all(token.as_bytes())?;
+        let mut hello = [0; 4];
+        malformed.read_exact(&mut hello)?;
+        let len = u32::from_le_bytes(hello);
+        assert!((1..=1048572).contains(&len));
+        malformed.read_exact(&mut vec![0; len as usize])?;
+        malformed.write_all(&prefix.to_le_bytes())?;
+        assert_eq!(malformed.read(&mut [0])?, 0);
+    }
+    let mut partial = connect()?;
+    partial.write_all(token.as_bytes())?;
+    let mut hello = [0; 4];
+    partial.read_exact(&mut hello)?;
+    partial.read_exact(&mut vec![0; u32::from_le_bytes(hello) as usize])?;
+    partial.write_all(&[5])?;
+    println!("rejected=token,json,size; partial request left open");
+    loop { std::thread::sleep(Duration::from_secs(1)); }
+}
+"#,
+    )?;
+    watch.until("rejected=token,json,size;");
+    write("recovered", "")?;
+    assert_eq!(pid(&watch.until("recovered="), 5), broker);
+
+    let independent = Fixture::with_contract(&SOURCE.replace(r#""echo""#, r#""other""#), "1.0.0")?;
+    ok(f.cli(&app)
+        .args(["cache", "put"])
+        .arg(&independent.contract)
+        .arg(&independent.provider)
+        .arg(&independent.pin)
+        .output()?);
+    ok(f.cli(&app)
+        .args([
+            "add",
+            "other",
+            "--cached",
+            &independent.contract_pin,
+            &independent.pin,
+        ])
+        .output()?);
+    let replacement = pid(&watch.until("recovered="), 1);
+    assert_ne!(replacement, broker);
+    assert!(!Path::new(&format!("/proc/{broker}")).exists());
+    watch.quit()?;
+    assert!(!Path::new(&format!("/proc/{replacement}")).exists());
     Ok(())
 }
 

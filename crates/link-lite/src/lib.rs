@@ -38,7 +38,7 @@ use process::{Packet, Remote};
 mod installed;
 #[cfg(any(feature = "standard-hello", feature = "micro"))]
 #[doc(hidden)]
-pub use installed::installed_provider;
+pub use installed::{dev_runtime, installed_provider};
 
 mod scalars {
     include!("../../link/src/scalar_values.rs");
@@ -106,7 +106,10 @@ impl Runtime {
     /// Check the explicit executable pin, then start the process with ordinary OS permissions.
     /// The deadline covers blocking pipe writes and reads. A pin is not a sandbox.
     pub fn spawn(path: &Path, pin: &str, timeout: std::time::Duration) -> Result<Self> {
-        let mut remote = Remote::spawn(path, pin, timeout, None)?;
+        Self::from_remote(Remote::spawn(path, pin, timeout, None)?)
+    }
+
+    fn from_remote(mut remote: Remote<()>) -> Result<Self> {
         let hello = (|| {
             let Packet::Json(reply) = remote.receive()? else {
                 return Err(invalid("expected a protocol hello"));

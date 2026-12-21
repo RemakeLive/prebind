@@ -1,5 +1,34 @@
 # Supervised process sessions and method metrics
 
+## Watcher-owned dev sessions
+
+For trusted local Lite and Micro apps, `cargo link dev --persist NAME`
+keeps one installed provider process across successful debug rebuilds on
+Linux and Windows. Use an installed name or alias. The watcher verifies the
+installation on every candidate and gives each launched app a new private
+local lease over stdin. The lease accepts only the app's process ID and
+token. There is no public listener, registry, or service to start separately.
+
+Generated `with` uses the broker for the selected provider; that lease has
+one active connection. `reset` closes the cached connection, not the
+watcher's provider. Explicit `connect` always starts a fresh pinned provider,
+and unrelated providers continue using direct stdio. `--once`, release
+watching, and Standard projects do not support `--persist`. Normal runs
+and packages do not use leases.
+
+A failed edit leaves the old app and lease running. A verified generation or
+pin change replaces the provider before launching the new app. If the
+provider dies, calls fail without replay; a later successful rebuild can
+start a fresh provider. The watcher revokes the old lease on app exit or
+replacement and reaps the provider when the watch ends.
+
+Provider state can outlive an app, but client memory and handles do not
+migrate. Close resources explicitly and do not assume a handle survives a
+generation change. This is a development convenience, not a sandbox or
+isolation from code you run locally.
+
+## Standard supervisor
+
 Use `link::Supervisor` with the standard pinned process runtime when the
 application should recover **between** calls after a provider exits:
 

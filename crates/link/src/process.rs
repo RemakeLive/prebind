@@ -161,8 +161,17 @@ impl<M: Meter> Remote<M> {
             return Err(io::Error::new(ErrorKind::InvalidInput, "invalid timeout"));
         }
         let mut child = spawn_pinned(path, pin, address_space)?;
-        let mut input = child.stdin.take().expect("piped stdin");
-        let mut output = child.stdout.take().expect("piped stdout");
+        let input = child.stdin.take().expect("piped stdin");
+        let output = child.stdout.take().expect("piped stdout");
+        Self::from_io(output, input, Some(child), timeout)
+    }
+
+    pub(crate) fn from_io(
+        mut output: impl Read + Send + 'static,
+        mut input: impl Write + Send + 'static,
+        mut child: Option<Child>,
+        timeout: Duration,
+    ) -> Result<Self> {
         let (request_tx, request_rx) = mpsc::sync_channel::<Exchange<M>>(1);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
@@ -199,11 +208,13 @@ impl<M: Meter> Remote<M> {
                 }
             });
         if let Err(e) = worker {
-            reap(child, Duration::ZERO);
+            if let Some(child) = child.take() {
+                reap(child, Duration::ZERO);
+            }
             return Err(e);
         }
         Ok(Self {
-            child: Some(child),
+            child,
             requests: Some(request_tx),
             replies: reply_rx,
             timeout,

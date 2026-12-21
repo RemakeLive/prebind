@@ -2,6 +2,7 @@ use std::env;
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,6 +15,59 @@ pub const LOCK_FORMAT: u32 = 1;
 pub const MAX_INSTALLS: usize = 32;
 pub const MAX_LOCK: usize = 128 * 1024;
 pub const MAX_SOURCE: usize = 2 * MAX_FRAME;
+
+#[doc(hidden)]
+pub struct DevSession {
+    remote: crate::process::Remote<()>,
+    hello: Vec<u8>,
+}
+
+impl DevSession {
+    pub fn spawn(path: &Path, pin: &str) -> Result<Self> {
+        use crate::process::{Packet, Remote};
+        let remote = Remote::spawn(path, pin, Duration::from_secs(5), None)?;
+        let Packet::Json(hello) = remote.receive()? else {
+            return Err(invalid("expected a protocol hello"));
+        };
+        let crate::transport::Reply::Hello {
+            protocol: PROTOCOL_VERSION,
+            mut contract,
+        } = crate::serde_json::from_slice(&hello)?
+        else {
+            return Err(invalid("expected a supported protocol hello"));
+        };
+        contract.normalize()?;
+        Ok(Self { remote, hello })
+    }
+
+    pub fn hello(&self) -> &[u8] {
+        &self.hello
+    }
+
+    pub fn healthy(&mut self) -> bool {
+        self.remote
+            .child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    pub fn exchange(&mut self, request: Vec<u8>) -> Result<Vec<u8>> {
+        use crate::process::Packet;
+        match self
+            .remote
+            .exchange_reusing(Packet::Binary(request), Vec::new(), None)
+        {
+            Ok((Packet::Binary(reply), _)) => Ok(reply),
+            result => {
+                self.remote.stop(false);
+                match result {
+                    Err(error) => Err(error),
+                    Ok(_) => Err(invalid("expected a typed reply")),
+                }
+            }
+        }
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

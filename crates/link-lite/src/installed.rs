@@ -31,6 +31,110 @@ pub fn installed_provider(
     asset(&managed, Path::new(relative))
 }
 
+#[cfg(any(target_os = "linux", windows))]
+struct Lease {
+    endpoint: String,
+    token: String,
+    relative: String,
+    pin: String,
+    lock: String,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Lease {
+    fn read() -> Result<Self> {
+        use std::io::Read as _;
+        let mut text = String::new();
+        std::io::stdin()
+            .lock()
+            .take(1025)
+            .read_to_string(&mut text)?;
+        let fields: Vec<_> = text.split_terminator('\n').collect();
+        let ["link-dev-v1", endpoint, token, relative, pin, lock] = fields.as_slice() else {
+            return Err(invalid("invalid dev lease descriptor"));
+        };
+        let hex =
+            |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if text.len() > 1024
+            || !text.ends_with('\n')
+            || !endpoint.strip_prefix("link-dev-").is_some_and(hex)
+            || !hex(token)
+            || !hex(pin)
+            || !hex(lock)
+        {
+            return Err(invalid("invalid dev lease descriptor"));
+        }
+        Ok(Self {
+            endpoint: (*endpoint).into(),
+            token: (*token).into(),
+            relative: (*relative).into(),
+            pin: (*pin).into(),
+            lock: (*lock).into(),
+        })
+    }
+
+    fn connect(&self) -> Result<crate::Runtime> {
+        use std::io::Write as _;
+        use std::time::Duration;
+        let timeout = Duration::from_secs(5);
+        #[cfg(target_os = "linux")]
+        let mut stream = {
+            use std::os::linux::net::SocketAddrExt;
+            use std::os::unix::net::{SocketAddr, UnixStream};
+            let stream = UnixStream::connect_addr(&SocketAddr::from_abstract_name(
+                self.endpoint.as_bytes(),
+            )?)?;
+            stream.set_write_timeout(Some(timeout))?;
+            stream
+        };
+        #[cfg(windows)]
+        let mut stream = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(format!(r"\\.\pipe\{}", self.endpoint))?;
+        stream.write_all(self.token.as_bytes())?;
+        crate::Runtime::from_remote(crate::process::Remote::from_io(
+            stream.try_clone()?,
+            stream,
+            None,
+            timeout,
+        )?)
+    }
+}
+
+#[doc(hidden)]
+pub fn dev_runtime(
+    relative: &str,
+    pin: &str,
+    lock: &str,
+    root: &str,
+) -> Result<Option<crate::Runtime>> {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        static LEASE: std::sync::OnceLock<Result<Lease>> = std::sync::OnceLock::new();
+        let lease = LEASE
+            .get_or_init(Lease::read)
+            .as_ref()
+            .map_err(|error| std::io::Error::new(error.kind(), "invalid or missing dev lease"))?;
+        if lease.relative != relative {
+            return Ok(None);
+        }
+        let path = installed_provider(Some(root), relative, lock)?;
+        if lease.pin != pin || lease.lock != lock || digest(&path)? != pin {
+            return Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "dev lease pin mismatch",
+            ));
+        }
+        lease.connect().map(Some)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = (relative, pin, lock, root);
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
 fn asset(managed: &Path, relative: &Path) -> Result<PathBuf> {
     let mut path = managed.to_path_buf();
     if !private_dir(&fs::symlink_metadata(&path)?) {
@@ -113,7 +217,25 @@ macro_rules! __aot_session {
                     )
                 })?;
                 if session.is_none() {
-                    *session = Some(connect()?);
+                    *session = Some(
+                        match (
+                            option_env!("LINK_DEV_PERSIST"),
+                            option_env!("LINK_PACKAGED"),
+                        ) {
+                            (Some("1"), None | Some("0")) => {
+                                match $crate::dev_runtime(
+                                    $relative,
+                                    $pin,
+                                    $lock_pin,
+                                    env!("CARGO_MANIFEST_DIR"),
+                                )? {
+                                    Some(runtime) => $client::resolve(runtime)?,
+                                    None => connect()?,
+                                }
+                            }
+                            _ => connect()?,
+                        },
+                    );
                 }
                 call(session.as_mut().expect("initialized Link session"))
             })

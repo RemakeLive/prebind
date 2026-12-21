@@ -166,6 +166,17 @@ pub(crate) fn compile(
     bin: &str,
     profile: Profile<'_>,
 ) -> io::Result<PathBuf> {
+    compile_dev(manifest, target_dir, target, bin, profile, false)
+}
+
+pub(crate) fn compile_dev(
+    manifest: &Path,
+    target_dir: &Path,
+    target: &str,
+    bin: &str,
+    profile: Profile<'_>,
+    persistent: bool,
+) -> io::Result<PathBuf> {
     let directory = manifest.parent().expect("absolute manifest path");
     let (option, folder, sources) = match profile {
         Profile::Release | Profile::OfflineRelease => ("--release", "release", None),
@@ -205,6 +216,13 @@ pub(crate) fn compile(
     }
     if matches!(profile, Profile::Packaged(_)) {
         command.env("LINK_PACKAGED", "1");
+    }
+    if persistent {
+        command
+            .env("LINK_DEV_PERSIST", "1")
+            .env_remove("LINK_PACKAGED");
+    } else {
+        command.env_remove("LINK_DEV_PERSIST");
     }
     if let Profile::Capture(path) = profile {
         command

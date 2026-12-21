@@ -19,7 +19,14 @@ use types::{Context, Plan};
 
 pub use regex::wrap_regex;
 
-const MAX_ADAPTER_STRING_BYTES: usize = 64 * 1024;
+const MAX_ADAPTER_BYTES: usize = 64 * 1024;
+
+struct AdapterItem {
+    shape: Shape,
+    source_type: String,
+    converted: String,
+    byte_cost: Option<String>,
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(crate = "link::serde")]
@@ -306,7 +313,7 @@ struct Model {
     names: BTreeSet<String>,
     bodies: Vec<String>,
     resources: Vec<(Resource, String)>,
-    streams: BTreeMap<String, Primitive>,
+    streams: BTreeMap<String, String>,
     free_functions: BTreeSet<String>,
     conversion: String,
     report: Vec<Compatibility>,
@@ -549,7 +556,8 @@ impl Model {
             let ReturnType::Type(_, result) = &sig.output else {
                 return Err(invalid("expected impl Iterator<Item = T>"));
             };
-            let item = iterator_bound(module, result, std_may_be_shadowed)?;
+            let ty = iterator_bound(module, result, std_may_be_shadowed)?;
+            let item = adapter_plan(context, module, ty)?;
             owned_arguments(sig)?;
             let (params, args, _) = arguments(context, module, sig, None, false)?;
             let name: String = method
@@ -579,13 +587,18 @@ impl Model {
             )?;
             let pull =
                 format!("::std::iter::Iterator::next(self.{field}.get_mut(__wrap_id.into())?)");
-            let body = if item == Primitive::String {
+            let body = if let Some(cost) = &item.byte_cost {
+                let output = if item.converted == "__wrap_value" {
+                    "__wrap_next".into()
+                } else {
+                    format!("__wrap_next.map(|__wrap_value| {})", item.converted)
+                };
                 format!(
                     "let __wrap_next = {pull};
-                     if __wrap_next.as_ref().is_some_and(|value| value.len() > {MAX_ADAPTER_STRING_BYTES}) {{
+                     if __wrap_next.as_ref().is_some_and(|__wrap_value| {cost} > {MAX_ADAPTER_BYTES}) {{
                          return Err(::std::io::Error::other(\"stream item exceeded 64 KiB\"));
                      }}
-                     Ok(__wrap_next)"
+                     Ok({output})"
                 )
             } else {
                 format!("Ok({pull})")
@@ -593,7 +606,7 @@ impl Model {
             self.add(
                 &next,
                 vec![member("__wrap_id", Shape::Ref(id.clone()))],
-                Shape::Optional(Box::new(primitive(item))),
+                Shape::Optional(Box::new(item.shape)),
                 body,
                 Vec::new(),
             )?;
@@ -605,7 +618,7 @@ impl Model {
                 Vec::new(),
             )?;
             self.add_handle(&id_name, &id);
-            self.streams.insert(path.clone(), item);
+            self.streams.insert(path.clone(), item.source_type);
             self.resources.push((
                 Resource {
                     name: format!("{name}Stream"),
@@ -629,17 +642,23 @@ impl Model {
                 return Err(invalid("expected a final impl FnMut(T) parameter"));
             };
             parameter(&callback)?;
-            let item = callback_bound(module, &callback.ty, std_may_be_shadowed)?;
+            let ty = callback_bound(module, &callback.ty, std_may_be_shadowed)?;
+            let item = adapter_plan(context, module, ty)?;
             owned_arguments(&owned)?;
             let (params, args, _) = arguments(context, module, &owned, None, false)?;
             let separation = if args.is_empty() { "" } else { ", " };
-            let (byte_counter, check_bytes) = if item == Primitive::String {
+            let (byte_counter, check_bytes) = if let Some(cost) = &item.byte_cost {
+                let text = if item.shape == primitive(Primitive::String) {
+                    " of text"
+                } else {
+                    " of record data"
+                };
                 (
                     "let mut __wrap_bytes = 0usize;",
                     format!(
-                        "__wrap_bytes = __wrap_bytes.saturating_add(__wrap_value.len());
-                         if __wrap_bytes > {MAX_ADAPTER_STRING_BYTES} {{
-                             __wrap_error = Some(\"event adapter exceeded 64 KiB of text\");
+                        "__wrap_bytes = __wrap_bytes.saturating_add({cost});
+                         if __wrap_bytes > {MAX_ADAPTER_BYTES} {{
+                             __wrap_error = Some(\"event adapter exceeded 64 KiB{text}\");
                              return;
                          }}"
                     ),
@@ -647,23 +666,28 @@ impl Model {
             } else {
                 ("", String::new())
             };
-            let rust_item = primitive(item).rust();
+            let AdapterItem {
+                shape,
+                source_type,
+                converted,
+                ..
+            } = item;
             self.add(
                 &format!("{method}_events"),
                 params,
-                Shape::List(Box::new(primitive(item))),
+                Shape::List(Box::new(shape)),
                 format!(
                     "let mut __wrap_values = ::std::vec::Vec::new();
                  let mut __wrap_error = None;
                  {byte_counter}
-                 ::link_wrap_source::{path}({args}{separation}|__wrap_value: {rust_item}| {{
+                 ::link_wrap_source::{path}({args}{separation}|__wrap_value: {source_type}| {{
                      if __wrap_error.is_some() {{ return; }}
                      if __wrap_values.len() == 1024 {{
                          __wrap_error = Some(\"event adapter exceeded 1024 values\");
                          return;
                      }}
                      {check_bytes}
-                     __wrap_values.push(__wrap_value);
+                     __wrap_values.push({converted});
                  }});
                  if let Some(message) = __wrap_error {{
                      Err(::std::io::Error::other(message))
@@ -774,8 +798,7 @@ impl From<{name}> for ::link_resources::PoolKey {{
                     "generated resource field collision: {path}"
                 )));
             }
-            let ty = if let Some(&item) = self.streams.get(path) {
-                let item = primitive(item).rust();
+            let ty = if let Some(item) = self.streams.get(path) {
                 format!("::std::boxed::Box<dyn ::std::iter::Iterator<Item = {item}>>")
             } else {
                 format!("::link_wrap_source::{path}")
@@ -908,7 +931,7 @@ fn adapter_item(module: &Module, ty: &Type) -> io::Result<Primitive> {
         .filter(|_| path.qself.is_none())
         .map(ToString::to_string)
         .ok_or_else(unsupported)?;
-    if module.bindings.contains(&name) {
+    if module.glob || module.bindings.contains(&name) {
         return Err(unsupported());
     }
     match Primitive::parse(&name) {
@@ -928,7 +951,25 @@ fn adapter_item(module: &Module, ty: &Type) -> io::Result<Primitive> {
     }
 }
 
-fn iterator_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<Primitive> {
+fn adapter_plan(context: &mut Context<'_>, module: &Module, ty: &Type) -> io::Result<AdapterItem> {
+    if let Ok(item) = adapter_item(module, ty) {
+        let shape = primitive(item);
+        Ok(AdapterItem {
+            source_type: shape.rust(),
+            shape,
+            converted: "__wrap_value".into(),
+            byte_cost: (item == Primitive::String).then(|| "__wrap_value.len()".into()),
+        })
+    } else {
+        context.adapter_record(module, ty)
+    }
+}
+
+fn iterator_bound<'a>(
+    module: &Module,
+    ty: &'a Type,
+    std_may_be_shadowed: bool,
+) -> io::Result<&'a Type> {
     let expected = || invalid("expected unshadowed impl Iterator<Item = T>");
     let Some(PathArguments::AngleBracketed(args)) = exact_bound(
         module,
@@ -946,13 +987,17 @@ fn iterator_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::
         Some(GenericArgument::AssocType(assoc))
             if assoc.ident == "Item" && assoc.generics.is_none() =>
         {
-            adapter_item(module, &assoc.ty)
+            Ok(&assoc.ty)
         }
         _ => Err(expected()),
     }
 }
 
-fn callback_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<Primitive> {
+fn callback_bound<'a>(
+    module: &Module,
+    ty: &'a Type,
+    std_may_be_shadowed: bool,
+) -> io::Result<&'a Type> {
     if let Some(PathArguments::Parenthesized(args)) = exact_bound(
         module,
         ty,
@@ -961,7 +1006,7 @@ fn callback_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::
         std_may_be_shadowed,
     ) {
         if args.inputs.len() == 1 && matches!(args.output, ReturnType::Default) {
-            return adapter_item(module, &args.inputs[0]);
+            return Ok(&args.inputs[0]);
         }
     }
     Err(invalid(

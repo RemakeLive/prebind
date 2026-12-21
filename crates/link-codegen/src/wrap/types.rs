@@ -7,9 +7,9 @@ use syn::{GenericArgument, Path, PathArguments, ReturnType, Type};
 use crate::{invalid, Case, Definition, DefinitionKind, Payload, Primitive, Shape};
 
 use super::{
-    member, primitive,
+    adapter_item, member, primitive,
     scan::{self, Decl, Module},
-    unit, Model,
+    unit, AdapterItem, Model,
 };
 
 #[derive(Clone)]
@@ -146,6 +146,59 @@ impl<'a> Context<'a> {
     pub fn declaration(&self, name: &str) -> Option<&'a Decl> {
         let (module, leaf) = name.rsplit_once("::").unwrap_or(("", name));
         self.modules.get(module)?.types.get(leaf)
+    }
+
+    pub fn adapter_record(&mut self, module: &Module, ty: &Type) -> io::Result<AdapterItem> {
+        let expected = || invalid("expected an unshadowed scalar or a public flat record");
+        let Type::Path(ty) = ty else {
+            return Err(expected());
+        };
+        let path = self
+            .path(&ty.path, module)
+            .filter(|path| {
+                ty.qself.is_none() && !path.split("::").any(|part| part.starts_with("__wrap_"))
+            })
+            .ok_or_else(expected)?;
+        let Some(Decl::Struct(decl)) = self.declaration(&path) else {
+            return Err(expected());
+        };
+        let syn::Fields::Named(fields) = &decl.fields else {
+            return Err(expected());
+        };
+        if !(1..=16).contains(&fields.named.len()) {
+            return Err(invalid(
+                "adapter records require 1–16 public named scalar fields",
+            ));
+        }
+        let (scope, _) = path.rsplit_once("::").unwrap_or(("", &path));
+        let defined_in = &self.modules[scope];
+        let mut byte_cost = String::from("0usize");
+        for field in &fields.named {
+            let name = field.ident.as_ref().expect("named field").to_string();
+            crate::identifier(&name)?;
+            if name.starts_with("__wrap_") {
+                return Err(invalid("reserved adapter field prefix"));
+            }
+            let width = match adapter_item(defined_in, &field.ty)? {
+                Primitive::Bool | Primitive::I8 | Primitive::U8 => "1",
+                Primitive::I16 | Primitive::U16 => "2",
+                Primitive::I32 | Primitive::U32 => "4",
+                Primitive::I64 | Primitive::U64 => "8",
+                Primitive::String => {
+                    write!(byte_cost, ".saturating_add(__wrap_value.{name}.len())").unwrap();
+                    continue;
+                }
+                _ => unreachable!(),
+            };
+            write!(byte_cost, ".saturating_add({width})").unwrap();
+        }
+        let plan = self.dto(&path, 0)?;
+        Ok(AdapterItem {
+            source_type: format!("::link_wrap_source::{path}"),
+            converted: plan.convert("__wrap_value", false),
+            shape: plan.shape,
+            byte_cost: Some(byte_cost),
+        })
     }
 
     pub fn specialization(text: &str) -> io::Result<Plan> {

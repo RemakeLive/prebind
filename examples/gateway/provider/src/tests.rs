@@ -202,6 +202,221 @@ fn accept(listener: &TcpListener) -> io::Result<TcpStream> {
     }
 }
 
+fn redis_listener() -> io::Result<TcpListener> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+fn redis_adapter(listener: &TcpListener, max_ttl: u32) -> io::Result<Adapter> {
+    Adapter::new(policy(json!({
+        "redis": {"data": {"address": listener.local_addr()?.to_string(), "prefix": "scope-A", "max_ttl_seconds": max_ttl}}
+    })))
+}
+
+const REDIS_GET: &[u8] = b"*2\r\n$3\r\nGET\r\n$12\r\nscope-A:item\r\n";
+const REDIS_SET: &[u8] =
+    b"*6\r\n$3\r\nSET\r\n$12\r\nscope-A:item\r\n$5\r\n\xc3\xa9\0\r\n\r\n$2\r\nEX\r\n$2\r\n60\r\n$2\r\nNX\r\n";
+
+fn redis_request(listener: &TcpListener, expected: &[u8]) -> io::Result<TcpStream> {
+    let mut stream = accept(listener)?;
+    let mut bytes = vec![0; expected.len()];
+    stream.read_exact(&mut bytes)?;
+    assert_eq!(bytes, expected);
+    Ok(stream)
+}
+
+#[test]
+fn redis_policy_rejects_untrusted_targets_and_invalid_requests_before_connect() -> io::Result<()> {
+    for address in [
+        "localhost:6379",
+        "0.0.0.0:6379",
+        "127.0.0.2:6379",
+        "127.0.0.1:0",
+        "[::1]:0",
+        "[::1%0]:6379",
+        "[::1%1]:6379",
+        "[::ffff:127.0.0.1]:6379",
+        "[::2]:6379",
+        "redis://127.0.0.1:6379",
+    ] {
+        assert!(
+            Policy::parse(&link::serde_json::to_vec(&json!({"redis": {
+                "data": {"address": address, "prefix": "data"}
+            }}))?)
+            .is_err(),
+            "{address}"
+        );
+    }
+    for prefix in ["", "a:b", "é", "a b", "a\r\nb", &"x".repeat(33)] {
+        assert!(
+            Policy::parse(&link::serde_json::to_vec(&json!({"redis": {
+                "data": {"address": "127.0.0.1:6379", "prefix": prefix}
+            }}))?)
+            .is_err(),
+            "{prefix:?}"
+        );
+    }
+    for raw in [
+        r#"{"redis":{"data":{"address":"127.0.0.1:6379","prefix":"ok","max_ttl_seconds":86401}}}"#,
+        r#"{"redis":{"data":{"address":"127.0.0.1:6379","prefix":"ok","password":"no"}}}"#,
+        r#"{"redis":{"X":{"address":"127.0.0.1:6379","prefix":"ok"}}}"#,
+        r#"{"redis":{"data":{"address":"127.0.0.1:6379","prefix":"ok"},"data":{"address":"127.0.0.1:6379","prefix":"ok"}}}"#,
+    ] {
+        assert!(Policy::parse(raw.as_bytes()).is_err());
+    }
+    let read_only = policy(json!({"redis": {"data": {"address": "[::1]:6379", "prefix": "test"}}}));
+    assert_eq!(read_only.redis["data"].max_ttl_seconds, 0);
+    let listener = redis_listener()?;
+    let mut read_only = redis_adapter(&listener, 0)?;
+    let mut api = redis_adapter(&listener, 60)?;
+    let mut default = Adapter::new(Policy::default())?;
+    assert_eq!(
+        default
+            .redis_get("data".into(), "item".into())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        api.redis_get("missing".into(), "item".into())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    for key in ["", "a:b", "a b", "a\n", "é", &"x".repeat(129)] {
+        assert_eq!(
+            api.redis_get("data".into(), key.into()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for (read_only_ttl, ttl) in [(true, 1), (false, 0), (false, 61)] {
+        let client = if read_only_ttl {
+            &mut read_only
+        } else {
+            &mut api
+        };
+        assert_eq!(
+            client
+                .redis_put_if_absent("data".into(), "item".into(), Vec::new().into(), ttl)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+    assert_eq!(
+        api.redis_put_if_absent("data".into(), "item".into(), vec![0; 65537].into(), 60)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn redis_uses_only_exact_prefixed_commands_and_preserves_binary_values() -> io::Result<()> {
+    let listener = redis_listener()?;
+    let mut api = redis_adapter(&listener, 60)?;
+    let worker = thread::spawn(move || -> io::Result<()> {
+        for (command, response) in [
+            (REDIS_GET, &b"$-1\r\n"[..]),
+            (REDIS_SET, &b"+OK\r\n"[..]),
+            (REDIS_SET, &b"$-1\r\n"[..]),
+            (REDIS_GET, &b"$5\r\n\xc3\xa9\0\r\n\r\n"[..]),
+            (REDIS_GET, &b"$0\r\n\r\n"[..]),
+        ] {
+            let mut stream = redis_request(&listener, command)?;
+            stream.write_all(response)?;
+            assert_eq!(
+                stream.read(&mut [0])?,
+                0,
+                "each call must close its connection"
+            );
+        }
+        let large = [b"$65536\r\n".as_slice(), &vec![0xa1; 65536], b"\r\n"].concat();
+        redis_request(&listener, REDIS_GET)?.write_all(&large)?;
+        let command = b"*6\r\n$3\r\nSET\r\n$12\r\nscope-A:item\r\n$0\r\n\r\n$2\r\nEX\r\n$1\r\n1\r\n$2\r\nNX\r\n";
+        redis_request(&listener, command)?.write_all(b"+OK\r\n")
+    });
+    assert!(api.redis_get("data".into(), "item".into())?.is_none());
+    let mut put = |value: &[u8], ttl| {
+        api.redis_put_if_absent("data".into(), "item".into(), value.to_vec().into(), ttl)
+    };
+    assert!(put("é\0\r\n".as_bytes(), 60)?);
+    assert!(!put("é\0\r\n".as_bytes(), 60)?);
+    assert_eq!(
+        &api.redis_get("data".into(), "item".into())?.unwrap()[..],
+        "é\0\r\n".as_bytes()
+    );
+    assert!(api
+        .redis_get("data".into(), "item".into())?
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        &api.redis_get("data".into(), "item".into())?.unwrap()[..],
+        &[0xa1; 65536]
+    );
+    assert!(api.redis_put_if_absent("data".into(), "item".into(), Vec::new().into(), 1)?);
+    worker.join().expect("RESP fixture")
+}
+
+#[test]
+fn redis_never_retries_and_rejects_bad_or_late_replies() -> io::Result<()> {
+    let listener = redis_listener()?;
+    let observed = listener.try_clone()?;
+    let mut api = redis_adapter(&listener, 60)?;
+    let replies = [
+        &b"-ERR private server text\r\n"[..],
+        b"$-2\r\n",
+        b"$+1\r\nx\r\n",
+        b"$01\r\nx\r\n",
+        b"$65537\r\n",
+        b"$99999999999999999999999999999999999999\r\n",
+        b"$1\nx\r\n",
+        b"$1\r\nx\rx",
+        b"$4\r\nx",
+        b"",
+    ];
+    let worker = thread::spawn(move || -> io::Result<()> {
+        for reply in replies {
+            redis_request(&listener, REDIS_GET)?.write_all(reply)?;
+        }
+        redis_request(&listener, REDIS_SET)?.write_all(b":1\r\n")?;
+        let mut stream = redis_request(&listener, REDIS_GET)?;
+        stream.write_all(b"$6\r\nx")?;
+        assert_eq!(stream.read(&mut [0])?, 0);
+        Ok(())
+    });
+    for _ in replies {
+        let error = api.redis_get("data".into(), "item".into()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "invalid Gateway Redis response");
+    }
+    let error = api
+        .redis_put_if_absent(
+            "data".into(),
+            "item".into(),
+            "é\0\r\n".as_bytes().to_vec().into(),
+            60,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let started = std::time::Instant::now();
+    let error = api.redis_get("data".into(), "item".into()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() >= DEADLINE && started.elapsed() < TEST_IO);
+    worker.join().expect("RESP fixture")?;
+    assert_eq!(
+        observed.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
 fn http_server(
     reply: impl FnOnce(&mut TcpStream) -> io::Result<()> + Send + 'static,
 ) -> io::Result<(String, thread::JoinHandle<io::Result<Vec<String>>>)> {

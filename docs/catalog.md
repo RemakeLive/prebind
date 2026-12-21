@@ -237,7 +237,7 @@ before decoding. Round trips follow the configured tokenizer and need
 not preserve whitespace or normalization. Policy or initialization
 failure in either session does not disable the other.
 
-## Gateway 1.0.0
+## Gateway 1.1.0
 
 `cargo link prepare gateway` and `cargo link add gateway` select the canonical
 Gateway provider. Unlike the local Services fixtures, Gateway can contact
@@ -261,6 +261,9 @@ package do not carry the policy or database credentials.
       "url_env": "LINK_GATEWAY_DB_SALES",
       "queries": { "lookup": "SELECT title FROM widget WHERE id::text = $1" }
     }
+  },
+  "redis": {
+    "previews": { "address": "127.0.0.1:6379", "prefix": "desk", "max_ttl_seconds": 600 }
   }
 }
 ```
@@ -291,6 +294,19 @@ digits, and underscores. Missing maps grant no permissions.
   password and port; arbitrary connection options and socket overrides
   are not supported. Remote connections always verify the certificate and
   hostname (`verify-full` / `verify_identity`).
+- **Redis cache:** `redis_get(cache, key)` returns optional bytes.
+  `redis_put_if_absent(cache, key, value, ttl_seconds)` sets an expiry
+  and returns `false` if the key already exists; it never overwrites.
+  Omit `max_ttl_seconds` or set it to zero for read-only access. Writes
+  require a TTL from 1 through the configured maximum (at most 86,400
+  seconds). Keys have 1–128 ASCII letters, digits, underscores, or hyphens.
+  Each request uses `prefix:key`, with a 1–32 character prefix from the
+  same alphabet. Values may be empty and are capped at 64 KiB.
+  Use only a trusted, unauthenticated Redis service on numeric loopback
+  (`127.0.0.1:PORT` or `[::1]:PORT`). Each call uses a fresh RESP2 connection
+  with a two-second deadline and no retry. Redis TLS, arbitrary commands,
+  and event streaming are not supported. The prefix scopes Gateway requests;
+  it is not a server-side access control.
 
 HTTPS and WSS verify server certificates normally. Only explicit numeric
 loopback addresses may use plaintext. Operations have a two-second deadline.

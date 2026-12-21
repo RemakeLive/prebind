@@ -18,7 +18,7 @@ pub struct SocketId {
     pub generation: u64,
 }
 
-/// Outbound HTTP, WebSocket and database calls to destinations selected by local policy.
+/// Outbound HTTP, WebSocket, database and cache calls to destinations selected by local policy.
 #[link::library(name = "gateway", version = 1)]
 pub trait Gateway {
     fn http_request(
@@ -38,4 +38,12 @@ pub trait Gateway {
         query: String,
         parameter: String,
     ) -> Result<Vec<String>>;
+    fn redis_get(&mut self, cache: String, key: String) -> Result<Option<Bytes>>;
+    fn redis_put_if_absent(
+        &mut self,
+        cache: String,
+        key: String,
+        value: Bytes,
+        ttl_seconds: u32,
+    ) -> Result<bool>;
 }

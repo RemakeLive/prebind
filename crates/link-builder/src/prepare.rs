@@ -111,7 +111,7 @@ fn parse(bytes: &[u8]) -> io::Result<DocumentMut> {
 fn gateway() -> io::Result<link_codegen::Artifact> {
     use link_codegen::{Resource, ResourceMethod};
 
-    let mut artifact = link_codegen::export(GATEWAY, "Gateway", "1.0.0")?;
+    let mut artifact = link_codegen::export(GATEWAY, "Gateway", "1.1.0")?;
     artifact.resources.push(Resource {
         name: "WebSocket".into(),
         id: "gateway::SocketId".into(),

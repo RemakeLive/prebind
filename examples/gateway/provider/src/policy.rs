@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::Read as _;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Component, Path};
 
 use link::serde::{de, Deserialize, Deserializer};
@@ -24,6 +24,8 @@ pub(crate) struct Policy {
     pub websockets: BTreeMap<String, WebSocketEndpoint>,
     #[serde(deserialize_with = "aliases")]
     pub databases: BTreeMap<String, Database>,
+    #[serde(deserialize_with = "aliases")]
+    pub redis: BTreeMap<String, RedisCache>,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +54,16 @@ pub(crate) struct Database {
     pub url_env: String,
     #[serde(deserialize_with = "aliases")]
     pub queries: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+pub(crate) struct RedisCache {
+    #[serde(deserialize_with = "redis_address")]
+    pub address: SocketAddr,
+    pub prefix: String,
+    #[serde(default)]
+    pub max_ttl_seconds: u32,
 }
 
 impl Policy {
@@ -119,8 +131,41 @@ impl Policy {
                 return Err(invalid("invalid Gateway database policy"));
             }
         }
+        for entry in policy.redis.values() {
+            let loopback = match entry.address {
+                SocketAddr::V4(address) => *address.ip() == Ipv4Addr::LOCALHOST,
+                SocketAddr::V6(address) => {
+                    *address.ip() == Ipv6Addr::LOCALHOST
+                        && address.scope_id() == 0
+                        && address.flowinfo() == 0
+                }
+            };
+            if !loopback
+                || entry.address.port() == 0
+                || !cache_token(&entry.prefix, 32)
+                || entry.max_ttl_seconds > 86_400
+            {
+                return Err(invalid("invalid Gateway Redis cache policy"));
+            }
+        }
         Ok(policy)
     }
+}
+
+pub(crate) fn cache_token(value: &str, limit: usize) -> bool {
+    (1..=limit).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn redis_address<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<SocketAddr, D::Error> {
+    let raw = String::deserialize(d)?;
+    let invalid = || de::Error::custom("invalid Redis socket address");
+    if raw.contains('%') {
+        return Err(invalid());
+    }
+    raw.parse().map_err(|_| invalid())
 }
 
 pub(crate) fn selected<'a, V>(map: &'a BTreeMap<String, V>, name: &str) -> Result<&'a V> {

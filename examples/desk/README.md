@@ -47,7 +47,7 @@ non-symlink files at most 160 KiB and within the Studio decoder's limits.
 Add `--gateway` when creating Desk to select the Gateway provider and
 enable `--remote-png ALIAS`. The normal template has no Gateway dependency.
 Set `LINK_GATEWAY_POLICY` to an absolute path to a trusted
-[Gateway policy](../../docs/catalog.md#gateway-100) with `GET` permission
+[Gateway policy](../../docs/catalog.md#gateway-110) with `GET` permission
 for the named HTTP endpoint. Desk never accepts a URL on the command line.
 
 ```sh

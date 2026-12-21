@@ -1,11 +1,27 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
+
+fn accept(listener: &TcpListener, end: Instant) -> io::Result<TcpStream> {
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+                return Ok(stream);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < end => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
 
 #[test]
 fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
@@ -41,6 +57,10 @@ fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
     cli(&["add", "gateway"], false)?;
     cli(&["install"], false)?;
     assert!(cli(&["check"], false)?.contains("installation=verified"));
+    let info = cli(&["info", "gateway"], false)?;
+    assert!(info.contains("package_version=1.1.0"));
+    assert!(info.contains("method=redis_get"));
+    assert!(info.contains("method=redis_put_if_absent"));
     for method in [
         "gateway.ws_open",
         "gateway.ws_send",
@@ -70,14 +90,23 @@ fn main() -> link::Result<()> {
         assert!(error.to_string().contains("denied by policy"));
         assert!(api.db_query("missing".into(), "lookup".into(), "synthetic".into()).is_err());
         let reply = api.http_request("widgets".into(), "GET".into(), Default::default(), Vec::new().into());
+        let cached = api.redis_get("artifacts".into(), "item".into());
+        let value = "é\0\r\n".as_bytes();
         if std::env::var_os("LINK_GATEWAY_POLICY").is_some() {
             let reply = reply?;
             assert_eq!(reply.status, 200);
             assert_eq!(reply.content_type.as_deref(), Some("text/plain"));
             assert_eq!(&reply.body[..], b"micro");
+            assert!(cached?.is_none());
+            assert!(api.redis_put_if_absent("artifacts".into(), "item".into(), value.to_vec().into(), 60)?);
+            assert!(!api.redis_put_if_absent("artifacts".into(), "item".into(), b"other".to_vec().into(), 60)?);
+            assert_eq!(&api.redis_get("artifacts".into(), "item".into())?.unwrap()[..], value);
             println!("Gateway Micro loopback passed");
         } else {
             assert!(reply.unwrap_err().to_string().contains("denied by policy"));
+            assert!(cached.unwrap_err().to_string().contains("denied by policy"));
+            let error = api.redis_put_if_absent("artifacts".into(), "item".into(), value.to_vec().into(), 60).unwrap_err();
+            assert!(error.to_string().contains("denied by policy"));
             println!("Gateway Micro default deny passed");
         }
         Ok(())
@@ -89,25 +118,17 @@ fn main() -> link::Result<()> {
 
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
+    let redis = TcpListener::bind(("127.0.0.1", 0))?;
+    redis.set_nonblocking(true)?;
     fs::write(
         &policy,
         link::serde_json::to_vec(&link::json!({
-            "http":{"widgets":{"url":format!("http://{}/widgets?exact=1", listener.local_addr()?),"methods":["GET"]}}
+            "http":{"widgets":{"url":format!("http://{}/widgets?exact=1", listener.local_addr()?),"methods":["GET"]}},
+            "redis":{"artifacts":{"address":redis.local_addr()?.to_string(),"prefix":"desk","max_ttl_seconds":60}}
         }))?,
     )?;
     let server = thread::spawn(move || {
-        let end = Instant::now() + Duration::from_secs(30);
-        let mut stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < end => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut stream = accept(&listener, Instant::now() + Duration::from_secs(30))?;
         let mut request = BufReader::new(&mut stream);
         let mut line = String::new();
         request.read_line(&mut line)?;
@@ -120,12 +141,38 @@ fn main() -> link::Result<()> {
         }
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nmicro")
     });
+    let redis_server = thread::spawn(move || -> io::Result<()> {
+        let get = b"*2\r\n$3\r\nGET\r\n$9\r\ndesk:item\r\n";
+        let set = b"*6\r\n$3\r\nSET\r\n$9\r\ndesk:item\r\n$5\r\n\xc3\xa9\0\r\n\r\n$2\r\nEX\r\n$2\r\n60\r\n$2\r\nNX\r\n";
+        let replace = b"*6\r\n$3\r\nSET\r\n$9\r\ndesk:item\r\n$5\r\nother\r\n$2\r\nEX\r\n$2\r\n60\r\n$2\r\nNX\r\n";
+        let end = Instant::now() + Duration::from_secs(30);
+        for (command, reply) in [
+            (get.as_slice(), b"$-1\r\n".as_slice()),
+            (set.as_slice(), b"+OK\r\n".as_slice()),
+            (replace.as_slice(), b"$-1\r\n".as_slice()),
+            (get.as_slice(), b"$5\r\n\xc3\xa9\0\r\n\r\n".as_slice()),
+        ] {
+            let mut stream = accept(&redis, end)?;
+            let mut actual = vec![0; command.len()];
+            stream.read_exact(&mut actual)?;
+            assert_eq!(actual, command);
+            stream.write_all(reply)?;
+        }
+        Ok(())
+    });
     let run = std::panic::catch_unwind(|| cli(&["run"], true));
-    let served = server.join().expect("loopback HTTP server");
+    let served = server.join();
+    let redis_served = redis_server.join();
     assert!(run
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?
         .contains("Gateway Micro loopback passed"));
-    served?;
+    served.expect("loopback HTTP server")?;
+    redis_served.expect("loopback RESP server")?;
     assert!(cli(&["check"], false)?.contains("installation=verified"));
+    let lock = fs::read_to_string(app.join("Cargo.lock"))?;
+    assert!(!lock.lines().any(|line| matches!(
+        line,
+        "name = \"redis\"" | "name = \"tokio\"" | "name = \"link-gateway-provider\""
+    )));
     Ok(())
 }

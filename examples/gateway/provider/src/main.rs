@@ -3,6 +3,7 @@
 mod contract;
 mod database;
 mod policy;
+mod redis;
 #[cfg(test)]
 mod tests;
 mod web;
@@ -126,6 +127,25 @@ impl Gateway for Adapter {
             };
             pool.query(sql, parameter).await
         })
+    }
+
+    fn redis_get(&mut self, cache: String, key: String) -> Result<Option<Bytes>> {
+        let config = selected(&self.policy.redis, &cache)?;
+        deadline(&self.runtime, redis::get(config, &key))
+    }
+
+    fn redis_put_if_absent(
+        &mut self,
+        cache: String,
+        key: String,
+        value: Bytes,
+        ttl_seconds: u32,
+    ) -> Result<bool> {
+        let config = selected(&self.policy.redis, &cache)?;
+        deadline(
+            &self.runtime,
+            redis::put_if_absent(config, &key, &value, ttl_seconds),
+        )
     }
 }
 

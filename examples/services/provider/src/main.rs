@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+mod audio;
 pub mod contract;
 mod media;
 mod services;
@@ -20,6 +21,7 @@ const DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 #[derive(Default)]
 struct Adapters {
     watches: watch::Pool,
+    audio: audio::Permissions,
 }
 
 impl Services for Adapters {
@@ -65,6 +67,12 @@ impl Services for Adapters {
     fn notify_close(&mut self, id: WatchId) -> Result<()> {
         self.watches.close(id)
     }
+    fn audio_play_wav(&mut self, wav: Bytes) -> Result<()> {
+        self.audio.play(wav.0)
+    }
+    fn audio_capture_wav(&mut self, milliseconds: u32) -> Result<Bytes> {
+        self.audio.capture(milliseconds).map(Bytes)
+    }
 }
 
 fn bounded(len: usize) -> Result<()> {
@@ -86,5 +94,8 @@ fn external(error: impl std::fmt::Display) -> io::Error {
 }
 
 fn main() -> Result<()> {
-    link::serve(ServicesService(Adapters::default()))
+    link::serve(ServicesService(Adapters {
+        audio: audio::Permissions::from_env(),
+        ..Adapters::default()
+    }))
 }

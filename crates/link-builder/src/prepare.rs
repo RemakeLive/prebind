@@ -151,7 +151,7 @@ fn gateway() -> io::Result<link_codegen::Artifact> {
 fn services() -> io::Result<link_codegen::Artifact> {
     use link_codegen::{Resource, ResourceMethod};
 
-    let mut artifact = link_codegen::export(SERVICES, "Services", "1.2.0")?;
+    let mut artifact = link_codegen::export(SERVICES, "Services", "1.3.0")?;
     artifact.resources.push(Resource {
         name: "DirectoryWatch".into(),
         id: "services::WatchId".into(),

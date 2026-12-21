@@ -64,7 +64,7 @@ pipeline and return no partial output.
 `studio` remains separate, with `sqlite`, `image`, `http`, `regex`, and `wav`
 aliases. `webview` remains its own provider.
 
-## Services 1.2.0
+## Services 1.3.0
 
 `cargo link prepare services` builds a separate provider; `cargo link add
 services` selects every method. For a narrower client, prepare and add one
@@ -76,7 +76,7 @@ or more aliases, which share the same pinned process:
 | `sqlx` | Group and sum up to 1,024 integers using bound parameters and a fresh in-memory SQLite transaction |
 | `photo` | Fit PNG, JPEG, or WebP inside a box up to 256×256 and return PNG, or decode a static PNG up to 256×256 to packed RGBA8 |
 | `zipfile` | Pack and read one stored, regular ZIP32 entry with a simple ASCII name, without extracting it |
-| `audio` | Decode bounded PCM or 32-bit floating-point WAV and return its absolute sample peak, without playback |
+| `audio` | Decode bounded WAV for its absolute peak, or opt into short playback and capture |
 | `notify` | Observe a private fixture or open a nonrecursive watch on an operator-configured directory |
 
 For example, from a Micro project:
@@ -105,6 +105,25 @@ one connection and is dropped on completion or timeout. The original
 and returns `false` if it cannot observe one. On Windows use a user-private
 TEMP directory for the fixture. These are local examples, not an Internet
 echo service or a sandbox.
+
+### Opt-in local audio
+
+`audio_peak` still decodes audio without opening a device. Set
+`LINK_SERVICES_AUDIO_PLAYBACK=1` in the provider environment to allow
+`audio_play_wav`, or `LINK_SERVICES_AUDIO_CAPTURE=1` to allow
+`audio_capture_wav`. Neither flag grants the other permission. Capture
+returns data from the default input (potentially a microphone) to the
+calling app; enable it only for trusted clients.
+
+Playback accepts up to one second of stereo 48 kHz signed PCM16 WAV.
+Capture accepts 1–1000 ms and returns a stereo 48 kHz PCM16 WAV in
+memory, with no recording file. Both use the default device only and
+require a native CPAL I16 or F32 stream with those dimensions. There is
+no alternate device selection or resampling. Calls wait up to two
+seconds for completion and fail rather than returning partial captures.
+On Debian or Ubuntu, building the provider requires `libasound2-dev`;
+the app and SDK do not depend on CPAL, ALSA, or Rodio. Linux tests use
+only an isolated ALSA null device, not physical audio hardware.
 
 ### Persistent directory notifications
 

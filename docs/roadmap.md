@@ -98,7 +98,8 @@ ahead-of-time [Lite or Micro bindings](lite.md) and explicitly opt into
 application with an exact pinned inventory. The catalog includes the
 [Toolbox byte pipeline and standalone Services provider](catalog.md):
 loopback HTTP, in-memory SQL, thumbnails, stored ZIP, WAV peak analysis,
-and [policy-scoped directory notifications](catalog.md#persistent-directory-notifications). The
+and [policy-scoped directory notifications](catalog.md#persistent-directory-notifications).
+Services also offers separately authorized [short local audio playback and capture](catalog.md#opt-in-local-audio). The
 [Link Studio workbench](../examples/studio/README.md) runs the same
 image pipeline over direct Rust or pinned IPC and adds nine more tools for
 inspecting local data, contracts, live state and runtime counters.

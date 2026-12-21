@@ -39,4 +39,8 @@ pub trait Services {
     fn notify_poll(&mut self, id: WatchId) -> Result<Option<FileChange>>;
     /// Release a directory watch.
     fn notify_close(&mut self, id: WatchId) -> Result<()>;
+    /// Play a short stereo PCM16 48 kHz WAV on the operator-authorized default output.
+    fn audio_play_wav(&mut self, wav: Bytes) -> Result<()>;
+    /// Capture a short stereo PCM16 48 kHz WAV from the operator-authorized default input.
+    fn audio_capture_wav(&mut self, milliseconds: u32) -> Result<Bytes>;
 }

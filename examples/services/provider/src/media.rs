@@ -103,7 +103,7 @@ impl Write for Output {
 }
 
 pub fn peak(wav: &[u8]) -> io::Result<f32> {
-    let samples = wav_samples(wav)?;
+    let samples = wav_samples(wav)?.samples;
     let decoder = Decoder::new_wav(Cursor::new(wav.to_vec())).map_err(external)?;
     let mut peak = 0.0_f32;
     let mut count = 0;
@@ -120,7 +120,15 @@ pub fn peak(wav: &[u8]) -> io::Result<f32> {
     Ok(peak)
 }
 
-fn wav_samples(wav: &[u8]) -> io::Result<usize> {
+pub(crate) struct Wav {
+    pub encoding: u16,
+    pub bits: u16,
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub samples: usize,
+}
+
+pub(crate) fn wav_samples(wav: &[u8]) -> io::Result<Wav> {
     if !wav.starts_with(b"RIFF") || wav.get(8..12) != Some(b"WAVE") {
         return Err(invalid("expected a RIFF/WAVE stream"));
     }
@@ -164,7 +172,16 @@ fn wav_samples(wav: &[u8]) -> io::Result<usize> {
                         "unsupported WAV encoding or inconsistent sample metadata",
                     ));
                 }
-                format = Some((usize::from(frame_bytes), usize::from(bits / 8)));
+                format = Some((
+                    Wav {
+                        encoding,
+                        bits,
+                        channels,
+                        sample_rate,
+                        samples: 0,
+                    },
+                    usize::from(frame_bytes),
+                ));
             }
             b"data" if format.is_some() && data.is_none() => data = Some(size),
             b"fmt " | b"data" => {
@@ -174,9 +191,10 @@ fn wav_samples(wav: &[u8]) -> io::Result<usize> {
         }
         input = &input[8 + padded..];
     }
-    let (frame_bytes, sample_bytes) = format.ok_or_else(|| invalid("missing WAV format"))?;
+    let (mut format, frame_bytes) = format.ok_or_else(|| invalid("missing WAV format"))?;
     let data = data
         .filter(|&size| size != 0 && size % frame_bytes == 0)
         .ok_or_else(|| invalid("missing or incomplete WAV sample data"))?;
-    Ok(data / sample_bytes)
+    format.samples = data / usize::from(format.bits / 8);
+    Ok(format)
 }

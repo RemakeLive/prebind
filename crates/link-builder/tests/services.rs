@@ -22,6 +22,8 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
             .env("CARGO_NET_OFFLINE", "true")
             .env("LINK_CACHE_DIR", root.join("cache"))
             .env("CARGO_TARGET_DIR", root.join("target"))
+            .env_remove("LINK_SERVICES_AUDIO_PLAYBACK")
+            .env_remove("LINK_SERVICES_AUDIO_CAPTURE")
             .args(args);
         for key in std::env::vars_os().map(|(key, _)| key) {
             if key
@@ -60,10 +62,14 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
         false,
     )?;
     let info = cli(&["info", "photo"], false)?;
-    assert!(info.contains("package_version=1.2.0"));
+    assert!(info.contains("package_version=1.3.0"));
     assert!(info.contains("method=photo_thumbnail"));
     assert!(info.contains("method=photo_png_rgba"));
     assert!(!info.contains("method=http_local_echo"));
+    let info = cli(&["info", "audio"], false)?;
+    assert!(info.contains("method=audio_peak"));
+    assert!(info.contains("method=audio_play_wav"));
+    assert!(info.contains("method=audio_capture_wav"));
     cli(&["install"], false)?;
     for method in [
         "notify.notify_open",
@@ -126,7 +132,12 @@ fn main() -> link::Result<()> {
     assert_eq!(sqlx::with(|api| api.sqlx_group_totals(vec![-1, 4, 4]))?, 7);
     let archive = zipfile::with(|api| api.zip_pack_ref("one.txt", b"bounded"))?;
     assert_eq!(&zipfile::with(|api| api.zip_read_ref(&archive, "one.txt"))?[..], b"bounded");
-    assert!(audio::with(|api| api.audio_peak_ref(b"not WAV")).is_err());
+    audio::with(|api| {
+        assert!(api.audio_peak_ref(b"not WAV").is_err());
+        assert!(api.audio_play_wav_ref(b"not WAV").unwrap_err().to_string().contains("Services audio playback denied by policy"));
+        assert!(api.audio_capture_wav(1).unwrap_err().to_string().contains("Services audio capture denied by policy"));
+        Ok(())
+    })?;
     assert!(notify::with(|api| api.notify_roundtrip_ref(b"watched"))?);
     notify::with(|api| {
         let denied = notify::DirectoryWatch::open(api, "fixture".into()).err().expect("unconfigured alias");
@@ -141,5 +152,10 @@ fn main() -> link::Result<()> {
     assert!(cli(&["run"], false)?.contains("prepared Micro Services passed"));
     assert!(cli(&["run"], true)?.contains("prepared Micro DirectoryWatch passed"));
     assert!(cli(&["check"], false)?.contains("installation=verified"));
+    let lock = fs::read_to_string(app.join("Cargo.lock"))?;
+    assert!(!lock.lines().any(|line| matches!(
+        line,
+        "name = \"cpal\"" | "name = \"alsa\"" | "name = \"alsa-sys\"" | "name = \"rodio\""
+    )));
     Ok(())
 }

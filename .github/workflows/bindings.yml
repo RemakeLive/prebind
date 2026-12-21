@@ -16,6 +16,11 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
+      - name: Install ALSA development headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
       - name: Prepare isolated dependency graphs for offline integration tests
         shell: pwsh
         run: |

@@ -4,9 +4,10 @@ import { resolve } from "node:path";
 
 const [cli, provider, pin, matrix, ...extra] = Bun.argv.slice(2);
 if (!cli || !provider || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length ||
-    (matrix !== undefined && matrix !== "--linkers")) {
-  throw Error("usage: bun tooling/bench/iteration.ts CLI MATH_EXE SHA256 [--linkers]");
+    (matrix !== undefined && matrix !== "--linkers" && matrix !== "--codegen")) {
+  throw Error("usage: bun tooling/bench/iteration.ts CLI MATH_EXE SHA256 [--linkers|--codegen]");
 }
+const codegen = matrix === "--codegen";
 const root = process.cwd();
 const env = { ...process.env, RUSTC_WRAPPER: "", CARGO_INCREMENTAL: "1" };
 function run(cmd: string[], cwd = root, extra = {}) {
@@ -41,10 +42,14 @@ fn main() -> link::Result<()> {
 `);
 }
 edit(0);
-const rustc = run(["rustup", "which", "rustc"]).out;
-const cargo = run(["rustup", "which", "cargo"]).out;
+const which = (tool: string) => run(["rustup", "which", ...(codegen ? ["--toolchain", "nightly"] : []), tool]).out;
+const rustc = which("rustc");
+const cargo = which("cargo");
 run([cargo, "generate-lockfile", "--offline"], dir);
-const modes: Record<string, string[]> = matrix ? {
+const modes: Record<string, string[]> = codegen ? {
+  llvm: [cargo, "build"],
+  cranelift: [cargo, "build"],
+} : matrix ? {
   cargo: [cargo, "build"],
   kache: [cargo, "build"],
   lld: [cargo, "build"],
@@ -56,24 +61,26 @@ const modes: Record<string, string[]> = matrix ? {
   shared: ["forge", "build", "--no-llvm-fallback"],
 };
 const linker = { lld: "/usr/bin/ld.lld", mold: "/usr/bin/mold" };
-const kache = matrix ? Bun.which("kache") : undefined;
-if (matrix && (!kache || process.platform !== "linux")) throw Error("linker matrix requires Linux and Kache");
-const versions = matrix ? {
+const kache = matrix === "--linkers" ? Bun.which("kache") : undefined;
+if (matrix === "--linkers" && (!kache || process.platform !== "linux")) throw Error("linker matrix requires Linux and Kache");
+const versions = codegen ? { cargo: run([cargo, "-V"]).out, compiler: run([rustc, "-vV"]).out } : matrix ? {
   kache: run([kache!, "--version"]).out,
   clang: run(["/usr/bin/clang", "--version"]).out.split("\n")[0],
   lld: run([linker.lld, "--version"]).out,
   mold: run([linker.mold, "--version"]).out,
 } : undefined;
 const samples = [];
-for (let round = 0; round < Object.keys(modes).length; round++) {
+for (let round = 0; round < (codegen ? 6 : Object.keys(modes).length); round++) {
   const order = Object.entries(modes);
-  for (const [mode, cmd] of [...order.slice(round), ...order.slice(0, round)]) {
+  const offset = round % order.length;
+  for (const [mode, cmd] of [...order.slice(offset), ...order.slice(0, offset)]) {
     const target = `${dir}/${mode}-${round}`;
     const ld = mode === "lld" || mode === "mold" ? linker[mode] : undefined;
     const build = () => run([...cmd, "--locked", "--offline", "-j2"], dir, {
       CARGO_TARGET_DIR: target,
       ...(cmd[0] === cargo ? { RUSTC: rustc } : {}),
-      ...(matrix ? { RUSTC_WORKSPACE_WRAPPER: "", CARGO_ENCODED_RUSTFLAGS: ld
+      ...(codegen ? { RUSTC_WORKSPACE_WRAPPER: "", CARGO_ENCODED_RUSTFLAGS: `-Zcodegen-backend=${mode}` } :
+        matrix ? { RUSTC_WORKSPACE_WRAPPER: "", CARGO_ENCODED_RUSTFLAGS: ld
         ? `-Clinker=/usr/bin/clang\x1f-Clink-arg=--ld-path=${ld}` : "" } : {}),
       ...(mode === "kache" ? { RUSTC_WRAPPER: kache! } : {}),
     }).ms;
@@ -94,11 +101,14 @@ for (let round = 0; round < Object.keys(modes).length; round++) {
     samples.push({ mode, round, fresh, warm, edits });
   }
 }
-const median = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+function median(xs: number[]) {
+  xs.sort((a, b) => a - b);
+  return (xs[Math.floor((xs.length - 1) / 2)] + xs[Math.floor(xs.length / 2)]) / 2;
+}
 const p50 = Object.keys(modes).map(mode => {
   const rows = samples.filter(row => row.mode === mode);
   return { mode, fresh: median(rows.map(r => r.fresh)), warm: median(rows.map(r => r.warm)),
     edit: median(rows.flatMap(r => r.edits)) };
 });
-console.log(JSON.stringify({ rustc: run([rustc, "-V"]).out, forge: run(["forge", "-V"]).out, versions,
+console.log(JSON.stringify({ rustc: run([rustc, "-V"]).out, forge: codegen ? undefined : run(["forge", "-V"]).out, versions,
   pin, lock: Bun.SHA256.hash(readFileSync(`${dir}/Cargo.lock`), "hex"), unit: "ms", samples, p50 }, null, 2));

@@ -55,7 +55,32 @@ bun tooling/bench/iteration.ts "$CLI" "$MATH_EXE" "$PIN" --linkers
 ```
 
 The optional matrix requires `/usr/bin/clang`, `/usr/bin/ld.lld`,
-`/usr/bin/mold`, Kache and Forge. Cranelift was not installed separately.
+`/usr/bin/mold`, Kache and Forge. The separate Cranelift run below uses a
+different toolchain and should not be ranked against those results.
+
+## LLVM versus Cranelift
+
+Linux x86-64, `rustc 1.101.0-nightly (080cc2714 2026-10-11)` for both
+backends. Each round starts with two empty target directories and
+alternates which compiler backend goes first. The same pinned Math
+provider checks the initial result and each edited result. Medians cover
+six fresh builds, six unchanged builds and eighteen edits per backend.
+Only Cargo build time is measured, not watcher latency or execution.
+
+| Backend | Fresh (ms) | Unchanged (ms) | Edit (ms) |
+|---|---:|---:|---:|
+| LLVM | 2512.9 | 65.3 | 270.7 |
+| Cranelift | 1681.3 | 64.8 | 244.1 |
+
+Cranelift saved about 33% on the fresh build and 10% on edits here.
+The experiment does not change the stable toolchain or `auto` policy.
+With the nightly Cranelift preview component installed, run:
+
+```sh
+bun tooling/bench/iteration.ts target/release/link-builder "$MATH_EXE" "$MATH_PIN" --codegen
+```
+
+[Raw samples and compiler identity](codegen-nightly.json).
 
 The strict Forge Micro unit-test run also passed all 11 tests:
 `forge test --offline --locked --no-llvm-fallback -p link-lite --no-default-features --features micro -j2`.

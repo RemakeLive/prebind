@@ -127,3 +127,7 @@ For the trade-offs, see [deployment decisions](docs/decision.md),
 [the threat model](docs/threat-model.md) and [prior art](docs/prior-art.md).
 The original lightweight path and positional-read helpers remain available
 from the root package: `cargo run --locked --example consumer -- Cargo.toml`.
+
+## License
+
+[MIT](LICENSE). Dependencies and external engines keep their own licenses.

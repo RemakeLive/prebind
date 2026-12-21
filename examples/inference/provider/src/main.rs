@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod candle;
 mod contract;
 mod engine;
 mod onnx;
@@ -74,6 +75,7 @@ impl ModelProvider {
 struct Provider {
     model: ModelProvider,
     tokenizer: tokenizer::Session,
+    candle: candle::Session,
 }
 
 impl Inference for Provider {
@@ -92,11 +94,20 @@ impl Inference for Provider {
     fn detokenize(&mut self, ids: Vec<u32>) -> Result<String> {
         self.tokenizer.decode(&ids)
     }
+
+    fn candle_shape(&mut self) -> Result<(u32, u32)> {
+        self.candle.shape()
+    }
+
+    fn candle_predict(&mut self, input: Vec<f32>) -> Result<Vec<f32>> {
+        self.candle.predict(input)
+    }
 }
 
 fn main() -> Result<()> {
     link::serve(InferenceService(Provider {
         model: ModelProvider::Pending(Config::from_env()),
         tokenizer: tokenizer::Session::new(tokenizer::Config::from_env()),
+        candle: candle::Session::new(candle::Config::from_env()),
     }))
 }

@@ -213,7 +213,7 @@ plugins; trust the installed plugins and linked libraries as well as the
 executable. GStreamer is not bundled, is not a fallback for FFmpeg, and
 does not expose general streaming or caller-controlled pipelines.
 
-## Inference 1.1.0
+## Inference 1.2.0
 
 `cargo link prepare inference` and `cargo link add inference` select the
 canonical `inference` provider. It does not install or download a model or
@@ -253,8 +253,22 @@ special tokens. `detokenize(ids)` retains special tokens and rejects
 unknown IDs. Calls accept or return at most 4,096 IDs and 16 KiB of UTF-8
 text; detokenization also caps the combined text of the input tokens
 before decoding. Round trips follow the configured tokenizer and need
-not preserve whitespace or normalization. Policy or initialization
-failure in either session does not disable the other.
+not preserve whitespace or normalization.
+
+For a fixed CPU dense layer with ReLU, set `LINK_INFERENCE_CANDLE_MODEL`
+to a trusted absolute path to a local, nonsymlink SafeTensors file and
+`LINK_INFERENCE_CANDLE_MODEL_SHA256` to its independently authorized pin.
+The provider reads and verifies up to 8 MiB without memory mapping. It
+accepts only finite F32 `weight[out, in]` and `bias[out]` tensors: each
+dimension must be 1–16,384, with at most 1,048,576 weights. There is no
+model code execution, GPU backend, download, or Python dependency.
+`candle_shape()` returns `(input_length, output_length)`, and
+`candle_predict(input)` computes `ReLU(weight × input + bias)`. Inputs,
+preactivations, and outputs must be finite. Invalid input does not
+invalidate the session.
+
+ONNX, tokenization, and Candle use separate lazy sessions. Missing
+permission or failed initialization in one does not disable the others.
 
 ## Gateway 1.2.0
 

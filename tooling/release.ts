@@ -85,7 +85,7 @@ const bundle = join(work, "relocated");
 const bundlePin = pin(consume(app, "package", "--release", "--out", bundle));
 consume(work, "package", "verify", bundle, bundlePin);
 const lock = readFileSync(join(app, "Cargo.lock"), "utf8");
-if (/^name = "(?:tokenizers|ort(?:-sys)?|wgpu|reqwest|sqlx|rodio|alsa(?:-sys)?|cpal|redis|tokio)"\r?$/m.test(lock))
+if (/^name = "(?:tokenizers|ort(?:-sys)?|candle-core|wgpu|reqwest|sqlx|rodio|alsa(?:-sys)?|cpal|redis|tokio)"\r?$/m.test(lock))
   throw Error("provider dependencies leaked into the Micro consumer");
 const tokenizer = Buffer.from(JSON.stringify({
   version: "1.0", truncation: null, padding: null, added_tokens: [], normalizer: null,

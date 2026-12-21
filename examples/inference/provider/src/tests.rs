@@ -9,6 +9,7 @@ use ort::value::{Shape, SymbolicDimensions, TensorElementType, ValueType};
 use super::*;
 use crate::engine::Dimensions;
 
+mod candle_fixture;
 mod tokenizer_fixture;
 
 struct Fixture(PathBuf);
@@ -46,6 +47,15 @@ impl Fixture {
         let path = self.0.join("tokenizer.json");
         fs::write(&path, bytes)?;
         Ok(tokenizer::Config {
+            path: Some(path),
+            pin: Some(hash(bytes)),
+        })
+    }
+
+    fn candle(&self, bytes: &[u8]) -> Result<candle::Config> {
+        let path = self.0.join("model.safetensors");
+        fs::write(&path, bytes)?;
+        Ok(candle::Config {
             path: Some(path),
             pin: Some(hash(bytes)),
         })
@@ -166,6 +176,7 @@ fn tokenizer_is_lazy_and_independent_with_bounded_unicode_roundtrips() -> Result
     let mut provider = Provider {
         model: ModelProvider::Pending(Config::default()),
         tokenizer: tokenizer::Session::new(config),
+        candle: candle::Session::new(candle::Config::default()),
     };
     assert_eq!(
         provider
@@ -179,6 +190,10 @@ fn tokenizer_is_lazy_and_independent_with_bounded_unicode_roundtrips() -> Result
         ErrorKind::InvalidInput
     );
     assert!(matches!(provider.tokenizer, tokenizer::Session::Pending(_)));
+    assert_eq!(
+        provider.candle_shape().unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
     assert_eq!(
         provider.model_shape().unwrap_err().kind(),
         ErrorKind::PermissionDenied
@@ -216,6 +231,169 @@ fn tokenizer_is_lazy_and_independent_with_bounded_unicode_roundtrips() -> Result
         "Unknown tokenizer ID"
     );
     assert_eq!(provider.detokenize(vec![1, 2])?, "café 世界");
+    Ok(())
+}
+
+#[test]
+fn candle_is_lazy_independent_and_reuses_validated_weights_after_input_errors() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let config = fixture.candle(&candle_fixture::dense_relu())?;
+    let path = config.path.clone().unwrap();
+    let mut provider = Provider {
+        model: ModelProvider::Pending(Config::default()),
+        tokenizer: tokenizer::Session::new(tokenizer::Config::default()),
+        candle: candle::Session::new(config),
+    };
+    for input in [
+        vec![],
+        vec![f32::NAN],
+        vec![f32::INFINITY],
+        vec![0.0; MAX_ELEMENTS + 1],
+    ] {
+        assert_eq!(
+            provider.candle_predict(input).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert!(matches!(provider.candle, candle::Session::Pending(_)));
+    assert_eq!(
+        provider.model_shape().unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        provider.tokenize("foo".into()).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(matches!(provider.candle, candle::Session::Pending(_)));
+    assert_eq!(provider.candle_shape()?, (2, 3));
+    assert_eq!(provider.candle_predict(vec![2.0, 1.0])?, [0.0, 11.0, 0.0]);
+    fs::remove_file(path)?;
+    assert_eq!(
+        provider.candle_predict(vec![1.0]).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        provider
+            .candle_predict(vec![0.0, f32::NAN])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(provider.candle_predict(vec![-3.0, -2.0])?, [1.0, 0.0, 1.0]);
+    Ok(())
+}
+
+#[test]
+fn candle_rejects_untrusted_files_and_invalid_shapes_or_payloads() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut wrong = fixture.candle(b"not a model; pin must be verified first")?;
+    wrong.pin = Some("0".repeat(64));
+    let mut wrong = candle::Session::new(wrong);
+    assert_eq!(
+        wrong.shape().unwrap_err().to_string(),
+        "Candle model pin mismatch"
+    );
+    assert_eq!(
+        wrong.shape().unwrap_err().to_string(),
+        "Candle session is unavailable"
+    );
+    let invalid = candle::Config {
+        path: Some(fixture.0.join("does-not-exist")),
+        pin: Some("not-a-pin".into()),
+    };
+    assert_eq!(
+        candle::Session::new(invalid)
+            .shape()
+            .unwrap_err()
+            .to_string(),
+        "Candle requires a valid SHA-256 pin"
+    );
+    let config = fixture.candle(&[])?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(config.path.as_ref().unwrap())?
+        .set_len(8 * 1024 * 1024 + 1)?;
+    assert_eq!(
+        candle::Session::new(config)
+            .shape()
+            .unwrap_err()
+            .to_string(),
+        "Candle model exceeds 8 MiB"
+    );
+    #[cfg(unix)]
+    {
+        let mut config = fixture.candle(&candle_fixture::dense_relu())?;
+        let alias = fixture.0.join("alias.safetensors");
+        std::os::unix::fs::symlink(config.path.unwrap(), &alias)?;
+        config.path = Some(alias);
+        assert_eq!(
+            candle::Session::new(config).shape().unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
+    let wrong_shape = |shape: &str, bias: &str, dtype: &str, offsets: &str| {
+        candle_fixture::file(
+            &format!(
+                r#"{{"weight":{{"dtype":"{dtype}","shape":{shape},"data_offsets":{offsets}}},"bias":{{"dtype":"F32","shape":{bias},"data_offsets":[24,36]}}}}"#
+            ),
+            &[1.0; 9],
+        )
+    };
+    let data_nan = candle_fixture::file(
+        r#"{"weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]},"bias":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#,
+        &[1.0, f32::NAN],
+    );
+    let model = candle_fixture::dense_relu();
+    for bytes in [
+        b"not safetensors".to_vec(),
+        u64::MAX.to_le_bytes().to_vec(),
+        model[..model.len() - 1].to_vec(),
+        wrong_shape("[0,2]", "[3]", "F32", "[0,24]"),
+        wrong_shape("[3,16385]", "[3]", "F32", "[0,24]"),
+        wrong_shape("[1025,1024]", "[1025]", "F32", "[0,24]"),
+        wrong_shape("[3,2,1]", "[3]", "F32", "[0,24]"),
+        wrong_shape("[3,2]", "[1,3]", "F32", "[0,24]"),
+        wrong_shape("[3,2]", "[2]", "F32", "[0,24]"),
+        wrong_shape("[3,2]", "[3]", "I32", "[0,24]"),
+        wrong_shape("[3,2]", "[3]", "F32", "[1,25]"),
+        candle_fixture::file(
+            r#"{"weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]},"weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]},"bias":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#,
+            &[1.0; 2],
+        ),
+        candle_fixture::file(
+            r#"{"weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]},"bias":{"dtype":"F32","shape":[1],"data_offsets":[4,8]},"extra":{"dtype":"F32","shape":[1],"data_offsets":[8,12]}}"#,
+            &[1.0; 3],
+        ),
+        data_nan,
+    ] {
+        assert_eq!(
+            candle::Session::new(fixture.candle(&bytes)?)
+                .shape()
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn candle_rejects_nonfinite_preactivation_before_relu_can_discard_it() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let model = candle_fixture::file(
+        r#"{"weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]},"bias":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#,
+        &[-f32::MAX, 0.0],
+    );
+    let mut candle = candle::Session::new(fixture.candle(&model)?);
+    assert_eq!(
+        candle.predict(vec![2.0]).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(
+        candle.predict(vec![-2.0]).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(candle.predict(vec![0.0])?, [0.0]);
     Ok(())
 }
 

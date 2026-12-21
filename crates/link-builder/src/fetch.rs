@@ -29,6 +29,11 @@ struct Release {
 }
 
 pub(crate) fn selection(root: &Path, name: &str, host: &str) -> io::Result<Selection> {
+    candidate(root, name, host)?
+        .ok_or_else(|| invalid(format!("no Link.toml target {host} for {name}")))
+}
+
+pub(crate) fn candidate(root: &Path, name: &str, host: &str) -> io::Result<Option<Selection>> {
     install::module_name(name)?;
     let bytes = cache::read_bounded(&root.join("Link.toml"), link_codegen::MAX_INPUT)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| invalid(error.to_string()))?;
@@ -39,20 +44,28 @@ pub(crate) fn selection(root: &Path, name: &str, host: &str) -> io::Result<Selec
         .get("providers")
         .and_then(Item::as_table_like)
         .ok_or_else(|| invalid("expected a providers table in Link.toml"))?;
-    if spec.len() != 1 || providers.len() > link::distribution::MAX_INSTALLS {
+    if spec
+        .iter()
+        .any(|(key, _)| !matches!(key, "providers" | "aliases"))
+        || providers.len() > link::distribution::MAX_INSTALLS
+    {
         return Err(invalid("invalid Link.toml provider catalog"));
     }
-    let targets = providers
-        .get(name)
-        .and_then(Item::as_table_like)
+    let Some(entry) = providers.get(name) else {
+        return Ok(None);
+    };
+    let targets = entry
+        .as_table_like()
         .filter(|entry| entry.len() == 1)
         .and_then(|entry| entry.get("targets"))
         .and_then(Item::as_table_like)
         .ok_or_else(|| invalid(format!("no explicit Link.toml targets for {name}")))?;
-    let target = targets
-        .get(host)
-        .and_then(Item::as_table_like)
-        .ok_or_else(|| invalid(format!("no Link.toml target {host} for {name}")))?;
+    let Some(target) = targets.get(host) else {
+        return Ok(None);
+    };
+    let target = target
+        .as_table_like()
+        .ok_or_else(|| invalid("expected Link.toml target table"))?;
     let key = Key::new(
         field(target, "contract_sha256")?,
         field(target, "provider_sha256")?,
@@ -90,7 +103,7 @@ pub(crate) fn selection(root: &Path, name: &str, host: &str) -> io::Result<Selec
             ))
         }
     };
-    Ok(Selection { key, release })
+    Ok(Some(Selection { key, release }))
 }
 
 fn field<'a>(target: &'a dyn TableLike, key: &str) -> io::Result<&'a str> {

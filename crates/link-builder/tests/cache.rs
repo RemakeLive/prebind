@@ -47,6 +47,10 @@ fn main() -> io::Result<()> {
             _ => panic!("unexpected gh invocation"),
         };
     }
+    if let Some(path) = std::env::var_os("ECHO_STARTS") {
+        let mut log = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+        writeln!(log, "{}", std::process::id())?;
+    }
     let mut out = io::stdout().lock();
     let mut input = io::stdin().lock();
     frame(&mut out, 0, env!("MOCK_HELLO").as_bytes())?;
@@ -436,5 +440,156 @@ fn fetch_checks_exact_release_assets_pins_and_both_attestations_before_publish()
     assert_eq!(fs::read_to_string(&log)?, "contract.json\nprovider\n");
     ok(f.cli(&project).args(["add", "echo"]).output()?);
     ok(f.cli(&project).arg("install").output()?);
+    Ok(())
+}
+
+#[test]
+fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let project = f.project("updates")?;
+    ok(f.put().output()?);
+    ok(f.add(&project).output()?);
+    let manifest = project.join("Cargo.toml");
+    let mut metadata = fs::read_to_string(&manifest)?;
+    metadata.push_str(&format!(
+        "\n[package.metadata.link.echo.targets.other-target]\nprovider_sha256 = \"{}\"\n",
+        f.pin
+    ));
+    fs::write(&manifest, metadata)?;
+    ok(f.cli(&project).arg("install").output()?);
+    let installed = project.join(".link/link.lock");
+    let previous = fs::read(&manifest)?;
+    let generation = fs::read(&installed)?;
+    let next =
+        |source, version| -> io::Result<String> {
+            let bytes = link::serde_json::to_vec(&link_codegen::export(source, "Echo", version)?)?;
+            fs::write(&f.contract, &bytes)?;
+            ok(f.put().output()?);
+            let pin = hash(&bytes);
+            fs::write(
+                project.join("Link.toml"),
+                format!(
+            "[providers.echo.targets.{}]\ncontract_sha256 = \"{}\"\nprovider_sha256 = \"{}\"\n",
+            distribution::TARGET, pin, f.pin,
+        ),
+            )?;
+            Ok(pin)
+        };
+    assert_ne!(next(SOURCE, "1.1.0")?, f.contract_pin);
+    assert!(ok(f.cli(&project).arg("outdated").output()?).contains("1.0.0 -> 1.1.0 compatible"));
+    assert!(ok(f.cli(&project).args(["update", "echo"]).output()?).contains("preview only"));
+    assert_eq!(fs::read(&manifest)?, previous);
+    assert_eq!(fs::read(&installed)?, generation);
+    ok(f.cli(&project)
+        .args(["update", "echo", "--apply"])
+        .output()?);
+    ok(f.cli(&project).arg("check").output()?);
+    let installed_new = fs::read(&installed)?;
+    let configured_new = fs::read(&manifest)?;
+    assert_ne!(installed_new, generation);
+    assert_ne!(configured_new, previous);
+    assert!(String::from_utf8_lossy(&configured_new).contains("targets.other-target"));
+    next(SOURCE, "1.0.0")?;
+    rejected(
+        f.cli(&project)
+            .args(["update", "echo", "--apply"])
+            .output()?,
+        "downgrade",
+    );
+    let incompatible = SOURCE.replace("text: String", "text: u64");
+    next(&incompatible, "1.2.0")?;
+    rejected(
+        f.cli(&project)
+            .args(["update", "echo", "--apply"])
+            .output()?,
+        "breaking",
+    );
+    let unsupported = SOURCE.replace("\n}", "\n    fn added(&mut self) -> link::Result<()>;\n}");
+    next(&unsupported, "1.2.0")?;
+    rejected(
+        f.cli(&project)
+            .args(["update", "echo", "--apply"])
+            .output()?,
+        "added",
+    );
+    assert_eq!(fs::read(&manifest)?, configured_new);
+    assert_eq!(fs::read(&installed)?, installed_new);
+    Ok(())
+}
+
+#[test]
+fn scaffold_runs_through_external_cargo_alias_and_preserves_existing_files() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let initialized = f.root.join("initialized");
+    fs::create_dir(&initialized)?;
+    ok(f.cli(&initialized).arg("init").output()?);
+    assert!(initialized.join("Cargo.lock").is_file());
+    let project = f.root.join("standalone");
+    ok(f.cli(&f.root).arg("new").arg(&project).output()?);
+    assert!(project.join("Cargo.lock").is_file());
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let starts = f.root.join("echo-starts");
+    let command = || {
+        let mut cmd = Command::new(&cargo);
+        cmd.current_dir(&project)
+            .env("LINK_CACHE_DIR", f.cache())
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("ECHO_STARTS", &starts);
+        cmd
+    };
+    let cli = |args: &[&str]| command().args(["link"]).args(args).output();
+    assert!(ok(cli(&["run"])?).contains("Link project ready"));
+    ok(cli(&["check"])?);
+    ok(f.put().output()?);
+    ok(f.add(&project).output()?);
+    rejected(cli(&["check"])?, "installed names differ");
+    fs::write(
+        project.join("src/main.rs"),
+        r#"
+use link::prelude::*;
+link::import!();
+
+fn main() -> Result<()> {
+    echo::with(|first| {
+        assert_eq!(first.echo("first".into())?, "first");
+        assert_eq!(echo::with(|_| Ok(())).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        Ok(())
+    })?;
+    assert_eq!(echo::with(|second| second.echo("second".into()))?, "second");
+    echo::reset()?;
+    assert_eq!(echo::connect()?.echo("fresh".into())?, "fresh");
+    println!("installed project session passed");
+    Ok(())
+}
+"#,
+    )?;
+    let main = fs::read(project.join("src/main.rs"))?;
+    let build = fs::read(project.join("build.rs"))?;
+    ok(cli(&["init"])?);
+    assert_eq!(fs::read(project.join("src/main.rs"))?, main);
+    assert_eq!(fs::read(project.join("build.rs"))?, build);
+    ok(cli(&["install"])?);
+    fs::remove_file(&starts)?;
+    assert!(ok(cli(&["dev", "--once"])?).contains("installed project session passed"));
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 2);
+    rejected(
+        command()
+            .env("LINK_PACKAGED", "1")
+            .env("LINK_BINDING_DEV_ROOT", &project)
+            .args(["link", "run"])
+            .output()?,
+        "packaged Link app requires .link",
+    );
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 2);
+    ok(cli(&["doctor"])?);
+    assert!(ok(cli(&["info", "echo"])?).contains("method=echo"));
+    assert!(ok(cli(&["tree"])?).contains("echo v1"));
+    assert!(ok(cli(&["explain", "LINK-E102"])?).contains("stale"));
+    let config = project.join(".cargo/config.toml");
+    fs::write(&config, "[alias]\nlink = \"check\"\n")?;
+    let manifest = fs::read(project.join("Cargo.toml"))?;
+    rejected(f.cli(&project).arg("init").output()?, "conflicts");
+    assert_eq!(fs::read(project.join("Cargo.toml"))?, manifest);
+    assert_eq!(fs::read_to_string(config)?, "[alias]\nlink = \"check\"\n");
     Ok(())
 }

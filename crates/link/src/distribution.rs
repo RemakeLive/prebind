@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, File, Metadata};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,8 @@ pub struct Installed {
     pub source_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -94,6 +96,8 @@ impl Lock {
             ));
         }
         let mut previous = "";
+        let mut names = std::collections::BTreeSet::new();
+        let mut alias_count = 0;
         for entry in &index.entries {
             if !module_name(&entry.name)
                 || entry.name.as_str() <= previous
@@ -106,8 +110,19 @@ impl Lock {
                     .as_deref()
                     .is_some_and(|pin| !valid_pin(pin))
                 || entry.path != relative_artifact(target, &entry.name, &entry.sha256)
+                || !names.insert(entry.name.as_str())
             {
                 return Err(invalid("invalid or duplicate Link lock entry"));
+            }
+            alias_count += entry.aliases.len();
+            if alias_count > MAX_INSTALLS
+                || entry.aliases.windows(2).any(|pair| pair[0] >= pair[1])
+                || entry
+                    .aliases
+                    .iter()
+                    .any(|alias| !module_name(alias) || !names.insert(alias))
+            {
+                return Err(invalid("invalid or colliding Link provider alias"));
             }
             previous = &entry.name;
         }
@@ -257,6 +272,21 @@ pub fn installed_bindings(root: &Path) -> Result<()> {
     let root = root.canonicalize()?;
     let lock = Lock::read(&root, &target)?;
     lock.verify(&root, false)?;
+    let out = env::var_os("OUT_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| invalid("installed_bindings requires OUT_DIR"))?;
+    println!("cargo:rerun-if-env-changed=LINK_PACKAGED");
+    let packaged = env::var_os("LINK_PACKAGED").as_deref() == Some(std::ffi::OsStr::new("1"));
+    println!(
+        "cargo:rustc-env=LINK_BINDING_PACKAGED={}",
+        u8::from(packaged)
+    );
+    if !packaged {
+        println!(
+            "cargo:rustc-env=LINK_BINDING_DEV_ROOT={}",
+            directive_path(&root)?
+        );
+    }
     cargo_path("rerun-if-changed", &root.join(".link/link.lock"))?;
     let dir = root.join(".link").join(lock.bindings());
     cargo_path("rerun-if-changed", &dir.join("mod.rs"))?;
@@ -264,6 +294,7 @@ pub fn installed_bindings(root: &Path) -> Result<()> {
         "cargo:rustc-env=LINK_BINDING_GENERATION={}",
         lock.generation
     );
+    let mut modules = String::new();
     for entry in lock.index.entries {
         let path = dir.join(format!("{}.rs", entry.name));
         cargo_path("rerun-if-changed", &path)?;
@@ -277,11 +308,54 @@ pub fn installed_bindings(root: &Path) -> Result<()> {
                 &dir.join(format!("{}.portable.json", entry.name)),
             )?;
         }
-        // The validated module name is also the compile-time selector.
-        let text = directive_path(&path)?;
-        println!("cargo:rustc-env=LINK_BINDING_{}={text}", entry.name);
+        let validated_api = entry.api.as_str();
+        if !validated_api.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            || !validated_api
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err(invalid("invalid Link binding API identifier"));
+        }
+        let wrapper = out.join(format!("link-{}.rs", entry.name));
+        fs::write(
+            &wrapper,
+            format!(
+                "include!({:?});\n::link::__installed_session!({validated_api}Client);\n",
+                directive_path(&path)?,
+            ),
+        )?;
+        let name = &entry.name;
+        let wrapper = directive_path(&wrapper)?;
+        println!("cargo:rustc-env=LINK_BINDING_{name}={wrapper}");
+        modules.push_str(&format!("pub mod {name} {{ include!({wrapper:?}); }}\n"));
+        for alias in entry.aliases {
+            modules.push_str(&format!("pub use self::{name} as {alias};\n"));
+        }
     }
+    let root_module = out.join("link-modules.rs");
+    fs::write(&root_module, modules)?;
+    println!(
+        "cargo:rustc-env=LINK_BINDING_MODULES={}",
+        directive_path(&root_module)?
+    );
     Ok(())
+}
+
+#[doc(hidden)]
+pub fn application_registry(dev_root: Option<&str>, generation: &str) -> Result<crate::Registry> {
+    let executable = env::current_exe()?;
+    let parent = executable
+        .parent()
+        .ok_or_else(|| invalid("executable has no parent"))?;
+    match fs::symlink_metadata(parent.join(".link")) {
+        Ok(_) => crate::Registry::installed_for(parent, generation),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let root = dev_root
+                .ok_or_else(|| invalid("packaged Link app requires .link beside the executable"))?;
+            crate::Registry::installed_for(Path::new(root), generation)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn cargo_path(key: &str, path: &Path) -> Result<()> {

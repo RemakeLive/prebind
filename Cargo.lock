@@ -341,6 +341,7 @@ dependencies = [
  "link-codegen",
  "link-live",
  "notify",
+ "semver",
  "sha2",
  "syn 2.0.119",
  "tempfile",

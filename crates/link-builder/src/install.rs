@@ -26,24 +26,33 @@ struct Provider {
     contract: Option<PathBuf>,
     contract_sha256: Option<String>,
     methods: Option<Vec<String>>,
+    #[serde(default)]
+    aliases: Vec<String>,
     targets: BTreeMap<String, Target>,
 }
 
 #[derive(Deserialize)]
 #[serde(crate = "link::serde", untagged, deny_unknown_fields)]
 enum Target {
-    Local { path: PathBuf, sha256: String },
-    Cached { provider_sha256: String },
+    Local {
+        path: PathBuf,
+        sha256: String,
+    },
+    Cached {
+        provider_sha256: String,
+        contract_sha256: Option<String>,
+    },
 }
 
-struct Configured {
-    name: String,
-    version: u32,
-    api: String,
+pub(crate) struct Configured {
+    pub name: String,
+    pub version: u32,
+    pub api: String,
     source: PathBuf,
-    pin: String,
-    named: Option<Named>,
-    cached: Option<Key>,
+    pub pin: String,
+    pub named: Option<Named>,
+    pub cached: Option<Key>,
+    pub aliases: Vec<String>,
 }
 
 pub(crate) struct Named {
@@ -135,7 +144,7 @@ impl Project {
     }
 }
 
-fn configuration(
+pub(crate) fn configuration(
     project: &Project,
     host: &str,
     cache: &mut Option<Cache>,
@@ -182,13 +191,24 @@ fn configuration(
     if providers.len() > MAX_INSTALLS {
         return Err(invalid("expected at most 32 Link providers"));
     }
+    let mut names: std::collections::BTreeSet<_> = providers.keys().cloned().collect();
     let mut configured = Vec::new();
-    for (name, provider) in providers {
+    for (name, mut provider) in providers {
         module_name(&name)?;
         if provider.version == 0 {
             return Err(invalid("provider version must be positive"));
         }
         import::ident(&provider.api)?;
+        provider.aliases.sort_unstable();
+        for alias in &provider.aliases {
+            module_name(alias)?;
+            if !names.insert(alias.clone()) {
+                return Err(invalid("duplicate provider name or alias"));
+            }
+        }
+        if names.len() > 2 * MAX_INSTALLS {
+            return Err(invalid("too many provider aliases"));
+        }
         let target = provider
             .targets
             .get(host)
@@ -211,15 +231,18 @@ fn configuration(
                 let (source, pin) = verify_provider(&root.join(path), sha256, &name)?;
                 (source, pin, named, None)
             }
-            Target::Cached { provider_sha256 } => {
+            Target::Cached {
+                provider_sha256,
+                contract_sha256,
+            } => {
                 if provider.contract.is_some() {
                     return Err(invalid(
                         "cached providers cannot also use local contract paths",
                     ));
                 }
-                let contract = provider
-                    .contract_sha256
+                let contract = contract_sha256
                     .as_deref()
+                    .or(provider.contract_sha256.as_deref())
                     .ok_or_else(|| invalid("cached provider has no contract SHA-256"))?;
                 let key = Key::new(contract, provider_sha256)?;
                 if cache.is_none() {
@@ -255,6 +278,7 @@ fn configuration(
             pin,
             named,
             cached,
+            aliases: provider.aliases,
         });
     }
     Ok(Some(configured))
@@ -263,15 +287,19 @@ fn configuration(
 pub fn install(manifest: &Path) -> io::Result<()> {
     let host = current_host()?;
     let project = Project::open(manifest)?;
+    install_open(&project, &host)
+}
+
+pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
     let mut cache = None;
-    let configured = configuration(&project, &host, &mut cache)?
+    let configured = configuration(project, host, &mut cache)?
         .ok_or_else(|| invalid("no package.metadata.link table configured"))?;
     let root = &project.root;
     let managed = private_tree(root, Path::new(".link"))?;
     let lock_path = managed.join("link.lock");
     let old = match fs::symlink_metadata(&lock_path) {
         Ok(_) => {
-            let lock = Lock::read(root, &host)?;
+            let lock = Lock::read(root, host)?;
             lock.verify(root, true)?;
             Some(lock)
         }
@@ -289,7 +317,7 @@ pub fn install(manifest: &Path) -> io::Result<()> {
                 .expect("open cache")
                 .claim(key, &project.manifest)?;
         }
-        let relative = distribution::relative_artifact(&host, &provider.name, &provider.pin);
+        let relative = distribution::relative_artifact(host, &provider.name, &provider.pin);
         let path = managed.join(&relative);
         private_tree(
             &managed,
@@ -335,6 +363,7 @@ pub fn install(manifest: &Path) -> io::Result<()> {
             source_sha256: hash(&source),
             contract_sha256: provider.named.as_ref().map(|named| named.sha256.clone()),
             name: name.clone(),
+            aliases: provider.aliases,
         });
         files.push((format!("{name}.json"), schema));
         files.push((format!("{name}.rs"), source));
@@ -345,7 +374,7 @@ pub fn install(manifest: &Path) -> io::Result<()> {
     let lock = Lock::new(Index {
         format: LOCK_FORMAT,
         protocol: PROTOCOL_VERSION,
-        target: host.clone(),
+        target: host.into(),
         root_sha256: hash(modules.as_bytes()),
         entries,
     })?;
@@ -354,7 +383,7 @@ pub fn install(manifest: &Path) -> io::Result<()> {
     for (name, body) in files {
         write_immutable(&dir.join(name), &body)?;
     }
-    lock.validate(&host)?;
+    lock.validate(host)?;
     lock.verify(root, true)?;
     let mut body = serde_json::to_vec_pretty(&lock)?;
     body.push(b'\n');
@@ -389,8 +418,45 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
         .unwrap_or_else(|| "unavailable".into());
     println!("host={host}\nprotocol={PROTOCOL_VERSION}\nbun={bun}");
     let project = Project::open(manifest)?;
+    let lock = check_open(&project, &host)?;
+    if let Some(lock) = lock {
+        println!("installation=verified\ngeneration={}", lock.generation);
+    } else {
+        println!("installation=not configured");
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct Stale(String);
+
+impl std::fmt::Display for Stale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Stale {}
+
+fn stale(message: impl Into<String>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, Stale(message.into()))
+}
+
+pub(crate) fn ensure(manifest: &Path) -> io::Result<()> {
+    let host = current_host()?;
+    let project = Project::open(manifest)?;
+    match check_open(&project, &host) {
+        Ok(_) => Ok(()),
+        Err(error) if error.get_ref().is_some_and(|detail| detail.is::<Stale>()) => {
+            install_open(&project, &host)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Lock>> {
     let mut cache = None;
-    let configured = configuration(&project, &host, &mut cache)?;
+    let configured = configuration(project, host, &mut cache)?;
     let root = &project.root;
     let Some(configured) = configured else {
         match fs::symlink_metadata(root.join(".link/link.lock")) {
@@ -402,33 +468,38 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        println!("installation=not configured");
-        return Ok(());
+        return Ok(None);
     };
-    let lock = Lock::read(root, &host)?;
+    if !cache::exists(&root.join(".link/link.lock"))? {
+        return Err(stale(
+            "NotFound: no Link installation; run cargo link install",
+        ));
+    }
+    let lock = Lock::read(root, host)?;
+    let contracts = lock.verify(root, true)?;
     if lock.index.entries.len() != configured.len() {
-        return Err(invalid("installed names differ from package metadata"));
+        return Err(stale("installed names differ from package metadata"));
     }
     for (entry, provider) in lock.index.entries.iter().zip(&configured) {
         if entry.name != provider.name
             || entry.version != provider.version
             || entry.api != provider.api
             || entry.sha256 != provider.pin
+            || entry.aliases != provider.aliases
             || entry.contract_sha256.as_deref()
                 != provider.named.as_ref().map(|named| named.sha256.as_str())
         {
-            return Err(invalid(format!("stale installation for {}", provider.name)));
+            return Err(stale(format!("stale installation for {}", provider.name)));
         }
     }
-    for ((contract, entry), provider) in lock
-        .verify(root, true)?
+    for ((contract, entry), provider) in contracts
         .into_iter()
         .zip(&lock.index.entries)
         .zip(configured)
     {
         let source = if let Some(named) = provider.named {
             if named.artifact.contract()? != contract {
-                return Err(invalid(format!(
+                return Err(stale(format!(
                     "installed wire schema differs from portable contract for {}",
                     entry.name
                 )));
@@ -438,14 +509,13 @@ pub fn doctor(manifest: &Path) -> io::Result<()> {
             import::generate(contract, &entry.api)?
         };
         if hash(source.as_bytes()) != entry.source_sha256 {
-            return Err(invalid(format!(
+            return Err(stale(format!(
                 "generated bindings are stale for {}",
                 entry.name
             )));
         }
     }
-    println!("installation=verified\ngeneration={}", lock.generation);
-    Ok(())
+    Ok(Some(lock))
 }
 
 pub(crate) fn current_host() -> io::Result<String> {

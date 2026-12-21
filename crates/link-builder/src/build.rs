@@ -151,6 +151,8 @@ pub(crate) fn run(options: Options<'_>) -> io::Result<()> {
 
 pub(crate) enum Profile<'a> {
     Release,
+    OfflineRelease,
+    OfflineDebug,
     Watch(&'a [PathBuf]),
 }
 
@@ -163,7 +165,8 @@ pub(crate) fn compile(
 ) -> io::Result<PathBuf> {
     let directory = manifest.parent().expect("absolute manifest path");
     let (option, folder, sources) = match profile {
-        Profile::Release => ("--release", "release", None),
+        Profile::Release | Profile::OfflineRelease => ("--release", "release", None),
+        Profile::OfflineDebug => ("--offline", "debug", None),
         Profile::Watch(sources) => ("--offline", "debug", Some(sources)),
     };
     let suffix = if target.contains("-windows-") {
@@ -181,11 +184,15 @@ pub(crate) fn compile(
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let mut child = tool("cargo", "CARGO")
+    let mut command = tool("cargo", "CARGO");
+    command.arg("build");
+    if matches!(profile, Profile::OfflineRelease) {
+        command.arg("--offline");
+    }
+    let mut child = command
         .current_dir(directory)
         .env("CARGO_TARGET_DIR", target_dir)
         .args([
-            "build",
             "--locked",
             option,
             "-j2",
@@ -197,6 +204,7 @@ pub(crate) fn compile(
             "--manifest-path",
         ])
         .arg(manifest)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
     let reported = artifact(
@@ -239,7 +247,11 @@ fn binary(target: &Value) -> bool {
         .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
 }
 
-fn select_bin<'a>(metadata: &'a Value, manifest: &Path, name: Option<&str>) -> io::Result<&'a str> {
+pub(crate) fn select_bin<'a>(
+    metadata: &'a Value,
+    manifest: &Path,
+    name: Option<&str>,
+) -> io::Result<&'a str> {
     let mut matching = metadata["packages"]
         .as_array()
         .into_iter()

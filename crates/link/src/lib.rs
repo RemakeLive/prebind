@@ -72,17 +72,84 @@ pub use serde_json::{self, json, Value};
 /// Version of the subprocess framing and handshake protocol.
 pub const PROTOCOL_VERSION: u32 = transport::PROTOCOL;
 
-/// Include a provider module selected by [`installed_bindings`] in the build script.
+/// Common types and macros for Rust Link applications.
+pub mod prelude {
+    #[cfg(all(feature = "distribution", feature = "macros"))]
+    pub use crate::import;
+    pub use crate::{Bytes, Date, Duration, Outcome, Result, Timestamp, Uuid};
+}
+
+/// Include one installed provider, or all provider modules and aliases with no arguments.
 #[cfg(all(feature = "distribution", feature = "macros"))]
 #[macro_export]
 macro_rules! import {
+    () => {
+        include!(env!("LINK_BINDING_MODULES"));
+    };
     ($name:ident) => {
         pub mod $name {
             include!(env!(concat!("LINK_BINDING_", stringify!($name))));
-            /// Open the same installed generation used to compile these bindings.
-            pub fn installed(root: &::std::path::Path) -> $crate::Result<$crate::Registry> {
-                $crate::Registry::installed_for(root, env!("LINK_BINDING_GENERATION"))
-            }
+        }
+    };
+}
+
+#[doc(hidden)]
+#[cfg(all(feature = "distribution", feature = "macros"))]
+#[macro_export]
+macro_rules! __installed_session {
+    ($client:ident) => {
+        ::std::thread_local! {
+            static __LINK_SESSION: ::std::cell::RefCell<::std::option::Option<$client>> =
+                const { ::std::cell::RefCell::new(None) };
+        }
+
+        /// Open the same installed generation used to compile these bindings.
+        pub fn installed(root: &::std::path::Path) -> $crate::Result<$crate::Registry> {
+            $crate::Registry::installed_for(root, env!("LINK_BINDING_GENERATION"))
+        }
+
+        /// Launch a new, independently owned provider session.
+        pub fn connect() -> $crate::Result<$client> {
+            let dev_root = if env!("LINK_BINDING_PACKAGED") == "1" {
+                None
+            } else {
+                option_env!("LINK_BINDING_DEV_ROOT")
+            };
+            $crate::distribution::application_registry(dev_root, env!("LINK_BINDING_GENERATION"))?
+                .resolve(::std::time::Duration::from_secs(5))
+        }
+
+        /// Use the lazily initialized session on this thread, without retrying calls.
+        pub fn with<R>(call: impl FnOnce(&mut $client) -> $crate::Result<R>) -> $crate::Result<R> {
+            __LINK_SESSION.with(|cell| {
+                let mut session = cell.try_borrow_mut().map_err(|_| {
+                    ::std::io::Error::new(
+                        ::std::io::ErrorKind::WouldBlock,
+                        "Link session is already in use on this thread",
+                    )
+                })?;
+                if session.is_none() {
+                    *session = Some(connect()?);
+                }
+                call(session.as_mut().expect("initialized Link session"))
+            })
+        }
+
+        /// Close this thread's cached session; the next `with` starts a new one.
+        pub fn reset() -> $crate::Result<()> {
+            __LINK_SESSION.with(|cell| {
+                let old = cell
+                    .try_borrow_mut()
+                    .map_err(|_| {
+                        ::std::io::Error::new(
+                            ::std::io::ErrorKind::WouldBlock,
+                            "Link session is already in use on this thread",
+                        )
+                    })?
+                    .take();
+                drop(old);
+                Ok(())
+            })
         }
     };
 }

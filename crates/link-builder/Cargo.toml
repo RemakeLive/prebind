@@ -9,6 +9,7 @@ link = { path = "../link", default-features = false, features = ["distribution"]
 link-codegen = { path = "../link-codegen" }
 link-live = { path = "../link-live" }
 notify = "=8.2.2"
+semver = "=1.0.28"
 sha2 = "=0.10.9"
 syn = { version = "=2.0.119", features = ["full"] }
 tempfile = "=3.27.0"

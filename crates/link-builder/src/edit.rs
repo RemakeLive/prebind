@@ -21,7 +21,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
     let [name, options @ ..] = args else {
         return Err(usage());
     };
-    let name = checked_name(name)?;
+    let requested = checked_name(name)?;
     let mut options_map = BTreeMap::new();
     let mut cached = None;
     let mut options = options;
@@ -60,6 +60,21 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         .remove("--manifest-path")
         .map_or(Path::new("Cargo.toml"), Path::new);
     let project = Project::open(manifest)?;
+    let prefix = if options_map.is_empty() && cached.is_none() {
+        crate::prepare::aliased(&project.root, requested)?
+    } else {
+        None
+    };
+    let name = if prefix.is_some() {
+        "studio"
+    } else {
+        requested
+    };
+    if prefix.is_some() && methods.is_some() {
+        return Err(invalid(
+            "prepared aliases select their own methods; use the canonical provider for --methods",
+        ));
+    }
     let mut manifest = Manifest::read(&project.manifest)?;
     let mut target = Table::new();
     let (named, contract_path, cache) = if options_map.is_empty() {
@@ -93,6 +108,17 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
             "portable contract name does not match requested provider",
         ));
     }
+    if let Some(prefix) = prefix {
+        methods = Some(
+            named
+                .artifact
+                .methods
+                .iter()
+                .filter(|method| method.name.starts_with(prefix))
+                .map(|method| method.name.as_str())
+                .collect(),
+        );
+    }
     if let Some(names) = &mut methods {
         named.artifact.select_methods(names)?;
         names.sort_unstable();
@@ -102,12 +128,37 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
     let link = link_item(&mut manifest.document, true)?
         .as_table_like_mut()
         .expect("checked table");
+    if link.contains_key(requested) && requested != name {
+        return Err(invalid("prepared alias collides with an existing provider"));
+    }
+    for (other, entry) in link.iter() {
+        if entry
+            .get("aliases")
+            .and_then(Item::as_array)
+            .is_some_and(|aliases| {
+                aliases.iter().any(|alias| {
+                    alias.as_str() == Some(name)
+                        || (other != name && alias.as_str() == Some(requested))
+                })
+            })
+        {
+            return Err(invalid("provider name collides with a configured alias"));
+        }
+    }
     if let Some(entry) = link.get_mut(name) {
         let entry = entry
             .as_table_like_mut()
             .ok_or_else(|| invalid("existing provider entry is not a table"))?;
-        let same_contract = entry
-            .get("contract_sha256")
+        let override_contract = if prefix.is_some() {
+            entry
+                .get("targets")
+                .and_then(|targets| targets.get(&host))
+                .and_then(|target| target.get("contract_sha256"))
+        } else {
+            None
+        };
+        let same_contract = override_contract
+            .or_else(|| entry.get("contract_sha256"))
             .and_then(Item::as_str)
             .is_some_and(|pin| pin.eq_ignore_ascii_case(&named.sha256))
             && match (contract_path.as_ref(), entry.get("contract")) {
@@ -136,22 +187,86 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         if entry.get("version").and_then(Item::as_integer) != Some(version)
             || entry.get("api").and_then(Item::as_str) != Some(api)
             || !same_contract
-            || !same_methods
+            || (prefix.is_none() && !same_methods)
         {
             return Err(invalid(
                 "existing provider metadata differs; remove it explicitly before replacing",
             ));
         }
-        let targets = child(entry, "targets", false)?
-            .as_table_like_mut()
-            .expect("checked table");
-        if targets.contains_key(&host) {
+        let targets = entry
+            .get("targets")
+            .and_then(Item::as_table_like)
+            .ok_or_else(|| invalid("expected a targets table"))?;
+        if prefix.is_some() {
+            let pin = cache
+                .as_ref()
+                .expect("prepared cache entry")
+                .1
+                .provider
+                .as_str();
+            if targets
+                .get(&host)
+                .and_then(|target| target.get("provider_sha256"))
+                .and_then(Item::as_str)
+                != Some(pin)
+            {
+                return Err(invalid(
+                    "prepared alias requires the same configured Studio pin for this host",
+                ));
+            }
+            let aliases = entry
+                .get("aliases")
+                .map(Item::as_array)
+                .map(|array| array.ok_or_else(|| invalid("expected a provider aliases array")))
+                .transpose()?;
+            let mut aliases = aliases
+                .into_iter()
+                .flatten()
+                .map(|alias| {
+                    alias
+                        .as_str()
+                        .ok_or_else(|| invalid("expected a provider alias name"))
+                })
+                .collect::<io::Result<std::collections::BTreeSet<_>>>()?;
+            if !aliases.insert(requested) {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "provider alias is already configured",
+                ));
+            }
+            let aliases = aliases.into_iter().collect::<toml_edit::Array>();
+            if let Some(old) = old_methods {
+                let old = old
+                    .as_array()
+                    .ok_or_else(|| invalid("expected a provider methods array"))?;
+                let mut union = old
+                    .iter()
+                    .map(|name| {
+                        name.as_str()
+                            .ok_or_else(|| invalid("expected a method name"))
+                    })
+                    .collect::<io::Result<std::collections::BTreeSet<_>>>()?;
+                union.extend(methods.as_ref().expect("alias method list").iter().copied());
+                named
+                    .artifact
+                    .select_methods(&union.iter().copied().collect::<Vec<_>>())?;
+                entry.insert(
+                    "methods",
+                    value(union.into_iter().collect::<toml_edit::Array>()),
+                );
+            }
+            entry.insert("aliases", value(aliases));
+        } else if targets.contains_key(&host) {
             return Err(io::Error::new(
                 ErrorKind::AlreadyExists,
                 format!("target {host} is already configured for {name}"),
             ));
+        } else {
+            child(entry, "targets", false)?
+                .as_table_like_mut()
+                .expect("checked table")
+                .insert(&host, Item::Table(target));
         }
-        targets.insert(&host, Item::Table(target));
     } else {
         if link.len() >= MAX_INSTALLS {
             return Err(invalid("expected at most 32 Link providers"));
@@ -172,6 +287,12 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
                 value(methods.into_iter().collect::<toml_edit::Array>()),
             );
         }
+        if prefix.is_some() {
+            entry.insert(
+                "aliases",
+                value([requested].into_iter().collect::<toml_edit::Array>()),
+            );
+        }
         entry.insert("targets", Item::Table(targets));
         link.insert(name, Item::Table(entry));
     }
@@ -187,7 +308,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         }
         return Err(error);
     }
-    println!("configured={name}\ntarget={host}");
+    println!("configured={requested}\ntarget={host}");
     Ok(())
 }
 
@@ -225,7 +346,10 @@ pub(crate) fn remove(name: &OsStr, path: &Path) -> io::Result<()> {
         {
             Some(pin) => {
                 let contract = entry
-                    .get("contract_sha256")
+                    .get("targets")
+                    .and_then(|targets| targets.get(&host))
+                    .and_then(|target| target.get("contract_sha256"))
+                    .or_else(|| entry.get("contract_sha256"))
                     .and_then(Item::as_str)
                     .ok_or_else(|| invalid("cached provider has no contract SHA-256"))?;
                 Some((Cache::open(&host)?, Key::new(contract, pin)?))
@@ -263,7 +387,11 @@ fn manifest_path<'a>(root: &Path, path: &'a Path) -> io::Result<&'a str> {
         .ok_or_else(|| invalid("asset path must be UTF-8"))
 }
 
-fn child<'a>(table: &'a mut dyn TableLike, name: &str, create: bool) -> io::Result<&'a mut Item> {
+pub(crate) fn child<'a>(
+    table: &'a mut dyn TableLike,
+    name: &str,
+    create: bool,
+) -> io::Result<&'a mut Item> {
     if create && !table.contains_key(name) {
         let mut entry = Table::new();
         entry.set_implicit(true);
@@ -275,7 +403,7 @@ fn child<'a>(table: &'a mut dyn TableLike, name: &str, create: bool) -> io::Resu
         .ok_or_else(|| invalid(format!("expected a {name} table")))
 }
 
-fn link_item(document: &mut DocumentMut, create: bool) -> io::Result<&mut Item> {
+pub(crate) fn link_item(document: &mut DocumentMut, create: bool) -> io::Result<&mut Item> {
     let package = child(document.as_table_mut(), "package", false)?
         .as_table_like_mut()
         .expect("checked table");
@@ -285,14 +413,14 @@ fn link_item(document: &mut DocumentMut, create: bool) -> io::Result<&mut Item> 
     child(metadata, "link", create)
 }
 
-struct Manifest {
-    path: PathBuf,
-    original: Vec<u8>,
-    document: DocumentMut,
+pub(crate) struct Manifest {
+    pub path: PathBuf,
+    pub original: Vec<u8>,
+    pub document: DocumentMut,
 }
 
 impl Manifest {
-    fn read(path: &Path) -> io::Result<Self> {
+    pub fn read(path: &Path) -> io::Result<Self> {
         if path.file_name() != Some(OsStr::new("Cargo.toml")) {
             return Err(invalid("expected an explicit Cargo.toml manifest"));
         }
@@ -309,31 +437,35 @@ impl Manifest {
         })
     }
 
-    fn save(self) -> io::Result<()> {
-        let content = self.document.to_string();
-        if content.len() > MAX_MANIFEST {
-            return Err(invalid("manifest exceeds 1 MiB"));
-        }
-        let permissions = fs::metadata(&self.path)?.permissions();
-        if permissions.readonly() {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                "manifest is read-only",
-            ));
-        }
-        let mut file =
-            tempfile::NamedTempFile::new_in(self.path.parent().expect("manifest parent"))?;
-        file.write_all(content.as_bytes())?;
-        file.as_file().set_permissions(permissions)?;
-        file.as_file().sync_all()?;
-        if build::regular_file(&self.path)? != self.path
-            || read_manifest(&self.path)? != self.original
-        {
-            return Err(invalid("manifest changed during editing"));
-        }
-        file.persist(&self.path).map_err(|error| error.error)?;
-        Ok(())
+    pub fn save(self) -> io::Result<()> {
+        replace(
+            &self.path,
+            &self.original,
+            self.document.to_string().as_bytes(),
+        )
     }
+}
+
+pub(crate) fn replace(path: &Path, original: &[u8], content: &[u8]) -> io::Result<()> {
+    if content.len() > MAX_MANIFEST {
+        return Err(invalid("manifest exceeds 1 MiB"));
+    }
+    let permissions = fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "manifest is read-only",
+        ));
+    }
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("manifest parent"))?;
+    file.write_all(content)?;
+    file.as_file().set_permissions(permissions)?;
+    file.as_file().sync_all()?;
+    if read_manifest(&build::regular_file(path)?)? != original {
+        return Err(invalid("manifest changed during editing"));
+    }
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn read_manifest(path: &Path) -> io::Result<Vec<u8>> {

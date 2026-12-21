@@ -9,6 +9,10 @@ mod import;
 mod install;
 mod modules_dev;
 mod portable;
+mod prepare;
+mod project_info;
+mod project_run;
+mod scaffold;
 
 use std::env;
 use std::fs::File;
@@ -18,9 +22,63 @@ use std::time::Duration;
 
 use link::{Contract, Runtime, MAX_FRAME};
 
-fn main() -> io::Result<()> {
+fn main() -> std::process::ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    match args.as_slice() {
+    let args = if args.first().is_some_and(|word| word == "link") {
+        &args[1..]
+    } else {
+        &args[..]
+    };
+    if let Err(error) = run(args) {
+        let code = if error.kind() == ErrorKind::InvalidInput {
+            "LINK-E100"
+        } else {
+            match args.first().and_then(|word| word.to_str()) {
+                Some("new" | "init") => "LINK-E101",
+                Some("check" | "doctor" | "install") => "LINK-E102",
+                Some("run") => "LINK-E103",
+                Some("update" | "outdated") => "LINK-E104",
+                Some("dev") => "LINK-E105",
+                Some("prepare") => "LINK-E106",
+                Some("add" | "remove") => "LINK-E107",
+                _ => "LINK-E199",
+            }
+        };
+        if error.kind() == ErrorKind::NotFound {
+            eprintln!("{code}: NotFound: {error}");
+        } else {
+            eprintln!("{code}: {error}");
+        }
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}
+
+fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
+    match args {
+        [cmd, path] if cmd == "new" => scaffold::new(Path::new(path)),
+        [cmd, args @ ..] if cmd == "init" => scaffold::init(install::manifest(args)?),
+        [cmd, args @ ..] if cmd == "run" => project_run::run(args),
+        [cmd, args @ ..] if cmd == "check" => project_info::check(install::manifest(args)?),
+        [cmd, args @ ..] if cmd == "tree" || cmd == "outdated" => {
+            project_info::list(cache::word(cmd)?, install::manifest(args)?, None)
+        }
+        [cmd, name, args @ ..] if cmd == "info" => {
+            project_info::list("info", install::manifest(args)?, Some(name))
+        }
+        [cmd, name, args @ ..] if cmd == "update" => {
+            let (flags, apply) = match args {
+                [flag, rest @ ..] if flag == "--apply" => (rest, true),
+                [rest @ .., flag] if flag == "--apply" => (rest, true),
+                _ => (args, false),
+            };
+            project_info::update(name, install::manifest(flags)?, apply)
+        }
+        [cmd, name, args @ ..] if cmd == "prepare" => {
+            prepare::run(cache::word(name)?, install::manifest(args)?)
+        }
+        [cmd, code] if cmd == "explain" => explain(cache::word(code)?),
         [cmd, args @ ..] if cmd == "build" => build::run(build::parse(args)?),
         [cmd, args @ ..] if cmd == "install" => install::install(install::manifest(args)?),
         [cmd, args @ ..] if cmd == "cache" => cache::run(args),
@@ -29,7 +87,17 @@ fn main() -> io::Result<()> {
         [cmd, name, args @ ..] if cmd == "remove" => edit::remove(name, install::manifest(args)?),
         [cmd, args @ ..] if cmd == "doctor" => install::doctor(install::manifest(args)?),
         [cmd, mode, args @ ..] if cmd == "dev" && mode == "modules" => modules_dev::run(args),
-        [cmd, args @ ..] if cmd == "dev" => bun_script(args, false),
+        [cmd, mode] if cmd == "dev" && (mode == "webview" || mode == "live") => {
+            bun_script(&args[1..], false)
+        }
+        [cmd]
+            if cmd == "dev"
+                && build::workspace()
+                    .is_ok_and(|root| env::current_dir().ok().as_ref() == Some(&root)) =>
+        {
+            bun_script(&[], false)
+        }
+        [cmd, args @ ..] if cmd == "dev" => project_run::dev(args),
         [cmd, args @ ..] if cmd == "bench" && bench::handles(args) => bench::run(args),
         [cmd, args @ ..] if cmd == "bench" => bun_script(args, true),
         [cmd, args @ ..]
@@ -80,6 +148,23 @@ fn main() -> io::Result<()> {
     }
 }
 
+fn explain(code: &str) -> io::Result<()> {
+    let help = match code {
+        "LINK-E100" => "Invalid command arguments. Match the command usage and provide required paths and options.",
+        "LINK-E101" => "Project setup failed. Use a standalone Cargo package with no conflicting Link dependency or Cargo alias.",
+        "LINK-E102" => "Installation is missing, stale, or invalid. Check pins and project metadata, then run cargo link install and rebuild.",
+        "LINK-E103" => "The project did not run. Check cargo link check and the offline Cargo diagnostics.",
+        "LINK-E104" => "Provider update was unavailable or rejected. Check trusted Link.toml pins, cache content, and contract compatibility.",
+        "LINK-E105" => "Project watch, build, or launch failed. Fix the reported configuration or source problem and retry.",
+        "LINK-E106" => "Provider preparation failed. Check the supported names and install the trusted checkout's local build dependencies.",
+        "LINK-E107" => "Provider metadata could not be edited. Check the explicit catalog or cache pins and any conflicting provider entry.",
+        "LINK-E199" => "A Link command failed. Read the included diagnostic and verify its inputs.",
+        _ => return Err(invalid("unknown Link diagnostic code")),
+    };
+    println!("{code}: {help}");
+    Ok(())
+}
+
 fn bun_script(args: &[std::ffi::OsString], bench: bool) -> io::Result<()> {
     let option = match args {
         [] => {
@@ -128,5 +213,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: cargo link build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]")
+        "usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME | explain LINK-EXXX | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]")
 }

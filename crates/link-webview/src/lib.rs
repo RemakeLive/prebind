@@ -5,18 +5,13 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::time::Duration;
 
-use link::{data, library, Result, Runtime};
+use link::{Result, Runtime};
+
+mod desktop;
+pub use desktop::*;
 
 pub const MAX_HTML_BYTES: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
-
-#[data]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WindowOptions {
-    pub title: String,
-    pub width: u32,
-    pub height: u32,
-}
 
 impl WindowOptions {
     /// Validate reasonable window dimensions and a short native window title.
@@ -34,29 +29,6 @@ impl WindowOptions {
         }
         Ok(())
     }
-}
-
-#[data]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WindowId {
-    pub value: u64,
-}
-
-#[data]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Snapshot {
-    pub pid: u32,
-    pub revision: u64,
-    pub replies: u64,
-    pub closed: bool,
-}
-
-#[library(name = "webview", version = 1)]
-pub trait Desktop {
-    fn open(&mut self, options: WindowOptions) -> Result<WindowId>;
-    fn render(&mut self, id: WindowId, html: String, revision: u64) -> Result<Snapshot>;
-    fn status(&mut self, id: WindowId) -> Result<Snapshot>;
-    fn close(&mut self, id: WindowId) -> Result<()>;
 }
 
 pub struct WebViewBuilder(WindowOptions);

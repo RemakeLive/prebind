@@ -25,14 +25,51 @@ Set `max_restarts` to zero for explicit recovery only. `health()` only
 checks whether the current child is alive. `restart()` explicitly bypasses
 the breaker, replaces the child, and resets the budget on success.
 
-A failure during a call is returned as-is. The closure and its requests are
-never replayed, and an ordinary application error does not restart a live
-child. A new successful handshake advances the generation. Session handles,
+With `with`, a failure during a call is returned as-is. The closure and its
+requests are never replayed, and an ordinary application error does not
+restart a live child. A new successful handshake advances the generation. Session handles,
 method IDs from a previous binding, and provider state should not be reused
 across generations. Explicitly decide how to rebuild lost state; a call that
 lost its connection may already have committed its side effects. The
 supervisor does not sandbox the provider, discover alternate pins, or
 provide exactly-once execution.
+
+## Caller-driven probes and retry
+
+If the provider advertises a reviewed `ping` method with no arguments and a
+unit result, call it on your own timer or when a request needs a liveness
+check:
+
+```rust
+fn probe_on_tick(supervisor: &mut link::Supervisor) -> std::io::Result<()> {
+    supervisor.heartbeat("ping")
+}
+```
+
+Unlike `health()`, `heartbeat` checks whether the child can answer a request,
+subject to the normal call deadline. It never starts a child, retries, or
+schedules a probe on its own. The signature does not guarantee that a
+method is safe to call; only probe a method you explicitly trust.
+
+For a stateless, repeatable operation, opt into `with_idempotent_retry`:
+
+```rust
+fn fetch_status(supervisor: &mut link::Supervisor) -> std::io::Result<link::Value> {
+    supervisor.with_idempotent_retry(|runtime, _generation| {
+        runtime.call("status", link::json!({}))
+    })
+}
+```
+
+This assumes `status` is a reviewed read-only call. If the closure returns
+a connection error and the child is no longer running, the supervisor can
+restart it and invoke the closure once more, subject to its normal restart
+budget. If the pin check or breaker blocks recovery, there is no second
+invocation. Do not reuse handles or method IDs from a previous session, or
+perform side effects outside the operation. A lost reply does not prove
+that the provider never executed the first call.
+
+## Metrics
 
 Call `runtime.observe()` to opt into metrics. Keep the returned handle to
 read `snapshot()` for aggregate counts and framed IPC bytes, `methods()`

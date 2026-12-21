@@ -150,12 +150,22 @@ fn failed_pin_check_consumes_budget_and_explicit_restart_rechecks_contract() -> 
     let unexpected =
         |_: &mut link::Runtime, _| -> io::Result<()> { panic!("pin failure invoked operation") };
     assert_eq!(
-        supervisor.with(unexpected).unwrap_err().kind(),
+        supervisor
+            .with_idempotent_retry(unexpected)
+            .unwrap_err()
+            .kind(),
         ErrorKind::PermissionDenied
     );
     assert_eq!(supervisor.generation(), 1);
     assert_eq!(
-        supervisor.with(unexpected).unwrap_err().kind(),
+        supervisor.heartbeat("ping").unwrap_err().kind(),
+        ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        supervisor
+            .with_idempotent_retry(unexpected)
+            .unwrap_err()
+            .kind(),
         ErrorKind::WouldBlock
     );
     assert_eq!(
@@ -165,6 +175,136 @@ fn failed_pin_check_consumes_budget_and_explicit_restart_rechecks_contract() -> 
     copy(tmp.path())?;
     supervisor.restart()?;
     assert_eq!(supervisor.generation(), 2);
+    Ok(())
+}
+
+#[test]
+fn heartbeat_validates_the_method_and_never_restarts_after_timeout() -> io::Result<()> {
+    let source = fixture();
+    let mut supervisor = Supervisor::spawn(
+        source,
+        &link::digest(source)?,
+        contract(),
+        Duration::from_millis(900),
+        RestartPolicy {
+            max_restarts: 1,
+            cooldown: Duration::from_secs(60),
+        },
+    )?;
+    let metrics = supervisor.with(|runtime, _| Ok(runtime.observe()))?;
+    for method in ["increment", "missing"] {
+        assert_eq!(
+            supervisor.heartbeat(method).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert!(metrics.methods().is_empty());
+    supervisor.heartbeat("ping")?;
+    assert_eq!(metrics.methods()["ping"].completed, 1);
+    assert_eq!(
+        supervisor.heartbeat("stall").unwrap_err().kind(),
+        ErrorKind::TimedOut
+    );
+    assert_eq!(metrics.methods()["stall"].failed, 1);
+    assert!(!supervisor.health());
+    assert_eq!(
+        supervisor.heartbeat("ping").unwrap_err().kind(),
+        ErrorKind::BrokenPipe
+    );
+    assert_eq!(supervisor.generation(), 1);
+    supervisor.with(|runtime, generation| {
+        assert_eq!(generation, 2);
+        runtime.call("ping", json!({})).map(|_| ())
+    })?;
+    assert!(supervisor.health());
+    Ok(())
+}
+
+#[test]
+fn idempotent_retry_recovers_one_lost_call_but_not_a_live_provider_error() -> io::Result<()> {
+    let source = fixture();
+    let mut supervisor = Supervisor::spawn(
+        source,
+        &link::digest(source)?,
+        contract(),
+        TIMEOUT,
+        RestartPolicy {
+            max_restarts: 1,
+            cooldown: Duration::from_secs(60),
+        },
+    )?;
+    let mut generations = Vec::new();
+    assert_eq!(
+        supervisor.with_idempotent_retry(|runtime, generation| {
+            generations.push(generation);
+            let method = if generation == 1 { "terminate" } else { "ping" };
+            runtime.call(method, json!({})).map(|_| generation)
+        })?,
+        2
+    );
+    assert_eq!(generations, [1, 2]);
+    let error = supervisor
+        .with_idempotent_retry(|runtime, generation| {
+            generations.push(generation);
+            runtime.call("ordinary_error", json!({}))
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), "ordinary fixture error");
+    assert_eq!(generations, [1, 2, 2]);
+    let error = supervisor
+        .with_idempotent_retry(|_, generation| -> io::Result<()> {
+            generations.push(generation);
+            Err(ErrorKind::ConnectionReset.into())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionReset);
+    assert_eq!(generations, [1, 2, 2, 2]);
+    supervisor.heartbeat("ping")?;
+    Ok(())
+}
+
+#[test]
+fn idempotent_retry_is_bounded_and_cannot_bypass_the_breaker() -> io::Result<()> {
+    let source = fixture();
+    let mut supervisor = Supervisor::spawn(
+        source,
+        &link::digest(source)?,
+        contract(),
+        TIMEOUT,
+        RestartPolicy {
+            max_restarts: 2,
+            cooldown: Duration::from_secs(60),
+        },
+    )?;
+    let mut generations = Vec::new();
+    let mut terminate = |runtime: &mut link::Runtime, generation| {
+        generations.push(generation);
+        runtime.call("terminate", json!({}))
+    };
+    assert_eq!(
+        supervisor
+            .with_idempotent_retry(&mut terminate)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::UnexpectedEof
+    );
+    assert_eq!(supervisor.generation(), 2);
+    assert_eq!(
+        supervisor
+            .with_idempotent_retry(terminate)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::WouldBlock
+    );
+    assert_eq!(supervisor.generation(), 3);
+    assert_eq!(generations, [1, 2, 3]);
+    assert_eq!(
+        supervisor
+            .with_idempotent_retry(|_, _| -> io::Result<()> { panic!("breaker invoked operation") })
+            .unwrap_err()
+            .kind(),
+        ErrorKind::WouldBlock
+    );
     Ok(())
 }
 

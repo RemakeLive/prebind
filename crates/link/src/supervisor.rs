@@ -2,7 +2,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::{Contract, Runtime};
+use crate::{Contract, Runtime, Type};
 
 /// Limits automatic restart attempts after the pinned provider stops.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +62,57 @@ impl Supervisor {
             .as_mut()
             .and_then(Runtime::provider_pid)
             .is_some()
+    }
+
+    /// Call a trusted, explicitly chosen zero-argument Unit method on the current session.
+    /// Uses the regular call deadline, without restarting the provider or retrying the call.
+    pub fn heartbeat(&mut self, method: &str) -> io::Result<()> {
+        let runtime = self.runtime.as_mut().ok_or(ErrorKind::BrokenPipe)?;
+        if !runtime
+            .contract()
+            .method(method)
+            .is_some_and(|method| method.params.is_empty() && method.output == Type::Unit)
+        {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "heartbeat requires an advertised method with no parameters and a Unit result",
+            ));
+        }
+        runtime.call(method, crate::json!({})).map(|_| ())
+    }
+
+    /// Retry the operation once if it returned a connection error and the provider is no
+    /// longer running, subject to the automatic restart policy.
+    ///
+    /// Use only stateless, repeatable operations. Do not perform side effects outside
+    /// the operation or reuse handles from a previous session.
+    pub fn with_idempotent_retry<T>(
+        &mut self,
+        mut operation: impl FnMut(&mut Runtime, u64) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut invoked = false;
+        let result = self.with(|runtime, generation| {
+            invoked = true;
+            operation(runtime, generation)
+        });
+        if invoked
+            && self.policy.max_restarts > 0
+            && result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::TimedOut
+                        | ErrorKind::ConnectionAborted
+                )
+            })
+            && !self.health()
+        {
+            self.with(operation)
+        } else {
+            result
+        }
     }
 
     /// Token for the last successful session. Do not reuse handles across generations.

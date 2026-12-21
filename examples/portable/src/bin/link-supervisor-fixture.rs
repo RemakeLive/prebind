@@ -4,6 +4,8 @@
 pub trait Fixture {
     fn increment(&mut self, amount: u32) -> link::Result<u32>;
     fn ordinary_error(&mut self) -> link::Result<()>;
+    fn ping(&mut self) -> link::Result<()>;
+    fn stall(&mut self) -> link::Result<()>;
     fn terminate(&mut self) -> link::Result<()>;
 }
 
@@ -16,6 +18,13 @@ impl Fixture for Provider {
     }
     fn ordinary_error(&mut self) -> link::Result<()> {
         Err(std::io::Error::other("ordinary fixture error"))
+    }
+    fn ping(&mut self) -> link::Result<()> {
+        Ok(())
+    }
+    fn stall(&mut self) -> link::Result<()> {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        Ok(())
     }
     fn terminate(&mut self) -> link::Result<()> {
         std::process::exit(9)

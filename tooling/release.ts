@@ -39,6 +39,7 @@ const catalogPin = pin(run(project, [cli, "catalog", "export", join(work, "catal
 const installed = join(work, "sdk", "bin", `cargo-link${ext}`);
 const app = join(work, "desktop");
 const consume = (cwd: string, ...args: string[]) => run(cwd, [installed, "link", ...args], "consumer-cache");
+const smokePassed = "Generated pipeline, pinned tokenization and Candle, and GStreamer, OpenCV, PDFium, audio, and Redis default denial passed";
 consume(work, "new", app, "--profile", "micro", "--lean");
 consume(app, "catalog", "import", join(work, "catalog"), catalogPin);
 for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx", "localnet", "inference", "media", "gateway", "audio"]) consume(app, "add", name);
@@ -55,11 +56,15 @@ const source = example.replace("use link::prelude::*;\n\nlink::import!();",
         let ids = api.tokenize("café 世界".into())?;
         assert_eq!(ids, [1, 2]);
         assert_eq!(api.detokenize(ids)?, "café 世界");
+        assert_eq!(api.candle_shape()?, (2, 3));
+        assert_eq!(api.candle_predict(vec![2.0, 1.0])?, [0.0, 11.0, 0.0]);
         Ok(())
     })?;
     media::with(|api| {
         let denied = api.media_gst_pcm_to_flac(vec![0; 2].into(), 8000, 1).unwrap_err();
         assert!(denied.to_string().contains("Media GStreamer access denied"));
+        assert!(api.media_opencv_canny_ref(&[0; 4], 1, 1, 20, 100).unwrap_err().to_string().contains("Media OpenCV access denied"));
+        assert!(api.media_pdf_page_count_ref(b"%PDF-1.4").unwrap_err().to_string().contains("Media PDFium access denied"));
         Ok(())
     })?;
     audio::with(|api| {
@@ -72,7 +77,7 @@ const source = example.replace("use link::prelude::*;\n\nlink::import!();",
         assert!(api.redis_subscribe("fixture".into()).unwrap_err().to_string().contains("denied by policy"));
         Ok(())
     })?;
-    println!("Generated pipeline, pinned tokenization and GStreamer, audio, and Redis default denial passed; generation={}", proof::GENERATION);
+    println!("${smokePassed}; generation={}", proof::GENERATION);
     let db =`);
 if (!source.includes("proof::run") || !source.includes("mod proof;")) throw Error("desktop template drift");
 writeFileSync(join(app, "src/main.rs"), source);
@@ -85,7 +90,7 @@ const bundle = join(work, "relocated");
 const bundlePin = pin(consume(app, "package", "--release", "--out", bundle));
 consume(work, "package", "verify", bundle, bundlePin);
 const lock = readFileSync(join(app, "Cargo.lock"), "utf8");
-if (/^name = "(?:tokenizers|ort(?:-sys)?|candle-core|wgpu|reqwest|sqlx|rodio|alsa(?:-sys)?|cpal|redis|tokio|pdfium-render)"\r?$/m.test(lock))
+if (/^name = "(?:tokenizers|ort(?:-sys)?|candle-core|safetensors|wgpu|reqwest|sqlx|rodio|alsa(?:-sys)?|cpal|redis|tokio|pdfium-render|opencv)"\r?$/m.test(lock))
   throw Error("provider dependencies leaked into the Micro consumer");
 const tokenizer = Buffer.from(JSON.stringify({
   version: "1.0", truncation: null, padding: null, added_tokens: [], normalizer: null,
@@ -94,13 +99,27 @@ const tokenizer = Buffer.from(JSON.stringify({
 }), "utf8");
 const tokenizerPath = join(work, "tokenizer.json");
 writeFileSync(tokenizerPath, tokenizer, { mode: 0o600 });
+const candleHeader = Buffer.from(JSON.stringify({
+  weight: { dtype: "F32", shape: [3, 2], data_offsets: [0, 24] },
+  bias: { dtype: "F32", shape: [3], data_offsets: [24, 36] },
+}), "utf8");
+const headerBytes = Math.ceil(candleHeader.length / 8) * 8;
+const weightsAndBias = [1, -2, 3, 4, -1, 0, 0, 1, -2];
+const candle = Buffer.alloc(8 + headerBytes + weightsAndBias.length * 4, 0x20);
+candle.writeBigUInt64LE(BigInt(headerBytes));
+candleHeader.copy(candle, 8);
+weightsAndBias.forEach((value, i) => candle.writeFloatLE(value, 8 + headerBytes + 4 * i));
+const candlePath = join(work, "candle.safetensors");
+writeFileSync(candlePath, candle, { mode: 0o600 });
 const smokeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !/^LINK_(?:MEDIA|INFERENCE|SERVICES_AUDIO|GATEWAY)_/i.test(key)));
 smokeEnv.LINK_INFERENCE_TOKENIZER = tokenizerPath;
 smokeEnv.LINK_INFERENCE_TOKENIZER_SHA256 = new Bun.CryptoHasher("sha256").update(tokenizer).digest("hex");
+smokeEnv.LINK_INFERENCE_CANDLE_MODEL = candlePath;
+smokeEnv.LINK_INFERENCE_CANDLE_MODEL_SHA256 = new Bun.CryptoHasher("sha256").update(candle).digest("hex");
 const message = run(work, [join(bundle, `desktop${ext}`)], "empty-cache", smokeEnv);
 if (!message.includes("WebView, SQLite, image and shared Studio session passed")) throw Error("desktop smoke failed");
-if (!message.includes("Generated pipeline, pinned tokenization and GStreamer, audio, and Redis default denial passed"))
+if (!message.includes(smokePassed))
   throw Error("typed pipeline or provider-policy smoke failed");
 
 const index = JSON.parse(readFileSync(join(work, "catalog/catalog.json"), "utf8"));

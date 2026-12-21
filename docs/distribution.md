@@ -130,15 +130,17 @@ current bindings. Rejected rollbacks do not change installed pins.
 
 The manual [native distribution workflow](../.github/workflows/provider-release.yml)
 assembles and smoke-tests assets on Linux under Xvfb and on Windows. The
-exported SDK scaffolds a Micro consumer with `--lean`, builds it offline, and verifies its relocated
-package. The smoke exercises WebView, SQLite, image handling, a generated
-Toolbox → Services → Toolbox pipeline, and a Unicode round trip with a
-separately pinned synthetic tokenizer. It checks default denial for
-GStreamer, audio playback and capture, and Redis cache reads and
-subscriptions. It needs no external media engine, ONNX model, audio
-device, or Redis service. The tokenizer fixture is not included in the
-package or release, and the consumer lockfile is checked for provider
-dependencies such as Tokenizers, ONNX Runtime, CPAL, and Tokio.
+exported SDK scaffolds a Micro consumer with `--lean`, builds it offline,
+and verifies its relocated package. The smoke exercises WebView, SQLite,
+image handling, a generated Toolbox → Services → Toolbox pipeline, a
+Unicode tokenizer round trip, and Candle CPU inference. It uses separately
+pinned synthetic fixtures for the tokenizer and Candle model. It also
+checks default denial for GStreamer, OpenCV, PDFium, audio playback and
+capture, and Redis cache reads and subscriptions. It needs no external
+media engine, ONNX model, audio device, or Redis service. The package and
+release contain neither the synthetic fixtures nor the OpenCV helper.
+The consumer lockfile is checked for provider dependencies such as Candle,
+SafeTensors, Tokenizers, OpenCV, PDFium, CPAL, and Tokio.
 
 The workflow attests the assets and creates a **draft only** when dispatched for a
 reviewed, existing `v*` tag with `draft=true`. For local Linux assembly,

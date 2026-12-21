@@ -10,6 +10,9 @@ use crate::process::{self, Remote};
 use crate::transport::{self, Packet, Reply, Request, PROTOCOL};
 use crate::{Contract, Result, RuntimeMetrics, Service, Value};
 
+#[cfg(all(windows, feature = "windows-isolation"))]
+mod windows;
+
 /// A synchronous, single-request client. A remote transport is closed on protocol
 /// failure or timeout; a provider's ordinary per-call errors keep it usable.
 pub struct Runtime {
@@ -18,6 +21,8 @@ pub struct Runtime {
     request: Vec<u8>,
     reply: Vec<u8>,
     metrics: Option<RuntimeMetrics>,
+    #[cfg(all(windows, feature = "windows-isolation"))]
+    isolation: Option<Box<windows::Isolation>>,
 }
 
 enum Backend {
@@ -38,6 +43,8 @@ impl Runtime {
             request: Vec::new(),
             reply: Vec::new(),
             metrics: None,
+            #[cfg(all(windows, feature = "windows-isolation"))]
+            isolation: None,
         }
     }
 
@@ -60,12 +67,19 @@ impl Runtime {
         Self::spawn_with_limit(path, pin, timeout, None)
     }
 
-    /// Start a pinned provider in Linux namespaces using `/usr/bin/bwrap`.
+    /// Start a pinned provider with OS isolation; never falls back to direct execution.
+    ///
+    /// On Linux this uses `/usr/bin/bwrap` with no resource quotas.
     /// The provider gets an empty environment, no host network, read-only
     /// system libraries and `/usr`, a minimal `/dev`, and a private `/tmp`.
     /// Keep the pinned executable in a trusted location between verification
-    /// and launch. No resource quotas are set. Never falls back to direct
-    /// execution; returns `Unsupported` on non-Linux targets.
+    /// and launch.
+    ///
+    /// With the `windows-isolation` feature on Windows, a staged copy of the
+    /// executable runs in a capability-free AppContainer with an empty
+    /// environment and a kill-on-close job limited to one process and
+    /// 512 MiB of process commit. Use a standalone `.exe` needing no adjacent DLLs.
+    /// Other targets and Windows builds without the feature return `Unsupported`.
     pub fn spawn_isolated(path: &Path, pin: &str, timeout: Duration) -> Result<Self> {
         #[cfg(target_os = "linux")]
         {
@@ -114,7 +128,17 @@ impl Runtime {
                 )
             })
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(windows, feature = "windows-isolation"))]
+        {
+            process::check_timeout(timeout)?;
+            let path = process::verified_path(path, pin)?;
+            let (isolation, output, input) = windows::launch(&path, pin)?;
+            let remote = Remote::from_io(output, input, None, timeout)?;
+            let mut runtime = Self::from_remote(remote)?;
+            runtime.isolation = Some(Box::new(isolation));
+            Ok(runtime)
+        }
+        #[cfg(not(any(target_os = "linux", all(windows, feature = "windows-isolation"))))]
         {
             let _ = (path, pin, timeout);
             Err(ErrorKind::Unsupported.into())
@@ -170,8 +194,17 @@ impl Runtime {
     }
 
     /// OS child process ID if a standard process provider has not exited.
-    /// For isolated sessions this is the Bubblewrap launcher PID.
+    /// For isolated sessions this is the Bubblewrap launcher PID on Linux
+    /// and the AppContainer provider PID on Windows.
     pub fn provider_pid(&mut self) -> Option<u32> {
+        #[cfg(all(windows, feature = "windows-isolation"))]
+        if let Some(isolation) = &self.isolation {
+            let pid = isolation.pid();
+            if pid.is_none() {
+                self.isolation = None;
+            }
+            return pid;
+        }
         match &mut self.backend {
             Backend::Remote(remote) => {
                 let child = remote.child.as_mut()?;
@@ -327,7 +360,13 @@ impl Runtime {
             Ok(value) => value,
             Err(error) => {
                 match &mut self.backend {
-                    Backend::Remote(remote) => remote.stop(false),
+                    Backend::Remote(remote) => {
+                        remote.stop(false);
+                        #[cfg(all(windows, feature = "windows-isolation"))]
+                        {
+                            self.isolation = None;
+                        }
+                    }
                     Backend::Binary(_) => self.backend = Backend::Closed,
                     #[cfg(feature = "mux")]
                     Backend::Multiplexed(_) => self.backend = Backend::Closed,
@@ -408,6 +447,10 @@ impl Runtime {
                     Ok(value) => value,
                     Err(e) => {
                         remote.stop(false);
+                        #[cfg(all(windows, feature = "windows-isolation"))]
+                        {
+                            self.isolation = None;
+                        }
                         Err(e)
                     }
                 };

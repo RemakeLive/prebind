@@ -170,9 +170,13 @@ fn main() -> io::Result<()> {{
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(windows, feature = "windows-isolation"))]
+#[path = "isolation/windows.rs"]
+mod windows;
+
+#[cfg(not(any(target_os = "linux", all(windows, feature = "windows-isolation"))))]
 #[test]
-fn spawn_isolated_is_unsupported_off_linux() {
+fn spawn_isolated_is_unsupported_without_platform_support() {
     match link::Runtime::spawn_isolated(
         std::path::Path::new("unused"),
         "",

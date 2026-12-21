@@ -95,7 +95,6 @@ still uses the ordinary framed stdin/stdout protocol and call deadlines.
 The sandbox requires Linux namespace support and permission to create the
 namespaces. If Bubblewrap is missing, setup fails, or the provider cannot
 start inside it, the call fails without falling back to direct execution.
-Other platforms, including Windows, return `Unsupported`.
 
 The provider starts in a private `/tmp` with an empty environment, a
 minimal `/dev`, and no access to the host network, including host loopback.
@@ -107,6 +106,33 @@ outside the mounted paths. It does not impose resource quotas or replace
 trust in the host kernel, Bubblewrap, or system files. As with a normal
 pin, keep the executable in a trusted location between verification and
 launch.
+
+## Windows process isolation
+
+`Runtime::spawn_isolated(exe, pin, timeout)` also works with the Standard
+SDK's opt-in `windows-isolation` feature on Windows 10 / Server 2016 or
+newer. Link verifies the pin, stages only the executable in a private
+directory under the caller's trusted `LOCALAPPDATA`, checks the copied bytes,
+and grants a new AppContainer read and execute access to those staged paths
+only. The original executable, its directory, and other host paths do not
+receive access grants. Use a standalone `.exe` with no adjacent DLLs or
+resources.
+
+The process starts with an empty environment, private stdin/stdout, no
+inherited stderr, and no AppContainer network or device capabilities. A
+kill-on-close job permits one process and caps its committed memory at
+512 MiB. Dropping the runtime or closing its transport on a handshake or
+call failure terminates the job. The stage and owned profile are cleaned
+up after the process exits. Setup or launch errors never fall back to
+direct execution.
+
+This is a standard AppContainer, not a Less Privileged AppContainer:
+Windows resources already accessible to all application packages can
+remain visible. Do not configure loopback exemptions or rely on it for
+desktop providers or host integrations. This is not a separate user
+account or a substitute for trusting Windows and the host configuration.
+Without the opt-in feature on Windows, and on targets other than Windows
+and Linux, the call returns `Unsupported`.
 
 ## Caller-driven probes and retry
 

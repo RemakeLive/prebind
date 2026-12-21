@@ -24,6 +24,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - run: cargo test --workspace --locked -j2 -- --test-threads=1
+      - if: runner.os == 'Windows'
+        run: cargo test -p link --locked --features windows-isolation --test isolation
       - run: cargo test --locked -j2 -p link-lite --no-default-features --features micro
       - run: cargo test --offline --locked -j2 -p link-lite --no-default-features --features micro,fast-pin
       - run: cargo test --offline --locked -j2 --manifest-path examples/services/provider/Cargo.toml

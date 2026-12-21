@@ -2310,7 +2310,11 @@ fn scaffold_runs_through_nested_cargo_alias_with_spaces_in_project_path() -> io:
     assert!(project.join("Cargo.lock").is_file());
     let config = project.join(".cargo/config.toml");
     let before = fs::read_to_string(&config)?;
-    assert!(before.contains("link = \"run --offline --locked -j2 -p link-builder --manifest-path "));
+    let alias = before.parse::<toml_edit::DocumentMut>().unwrap()["alias"]["link"]
+        .as_str()
+        .expect("link alias")
+        .to_owned();
+    assert!(alias.starts_with("run --offline --locked -j2 -p link-builder --manifest-path "));
     ok(cli(&project, &["init"])?);
     assert_eq!(fs::read_to_string(&config)?, before);
     rejected(cli(&project, &["check"])?, "no Link installation");

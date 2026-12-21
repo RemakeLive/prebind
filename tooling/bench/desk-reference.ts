@@ -1,11 +1,13 @@
-// Matched non-GUI Desk workload. Bun hosts the Node-API reference, not Node.js.
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+// Matched non-GUI Desk workload comparing native Rust, Node-API under Bun and Node.js, and Link Micro.
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 const [sdk, catalog, pin, ...extra] = Bun.argv.slice(2);
 if (process.platform !== "linux" || !sdk || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length)
   throw Error("Linux: bun tooling/bench/desk-reference.ts SDK CATALOG INDEX_SHA256");
+const node = Bun.which("node");
+if (!node) throw Error("node executable not found on PATH");
 const dir = mkdtempSync(resolve(tmpdir(), "desk-reference-"));
 const cli = resolve(sdk, "bin/cargo-link");
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", CARGO_INCREMENTAL: "1",
@@ -17,6 +19,7 @@ function run(cwd: string, ...args: string[]) {
   if (!p.success) throw Error(`${args[0]} ${p.stderr.toString().slice(-2500)}`);
   return { ms, text: p.stdout.toString().trim() };
 }
+try {
 const cargo = run(dir, "rustup", "which", "cargo").text;
 env.RUSTC = run(dir, "rustup", "which", "rustc").text;
 const engines = `rusqlite = { version = "=0.41.1", features = ["bundled"] }
@@ -48,22 +51,26 @@ fn resize(width: u32) -> Vec<u8> {
         Ok(png.0)
     }).unwrap()
 }`;
-const modes = ["native", "napi", "micro"] as const;
+const modes = ["native", "napi", "node", "micro", "micro-lean"] as const;
 type Mode = typeof modes[number];
-const build = (mode: Mode) => run(`${dir}/${mode}`, cargo, "build", "--offline", "--locked",
-  "-j2", "--target-dir", `${dir}/${mode}/target`, ...(mode === "napi" ? ["--release"] : [])).ms;
+const isJs = (mode: Mode) => mode === "napi" || mode === "node";
+const isMicro = (mode: Mode) => mode === "micro" || mode === "micro-lean";
+const modeDir = (mode: Mode) => `${dir}/${mode === "node" ? "napi" : mode}`;
+const build = (mode: Mode) => run(modeDir(mode), cargo, "build", "--offline", "--locked",
+  "-j2", "--target-dir", `${modeDir(mode)}/target`, ...(mode === "napi" ? ["--release"] : [])).ms;
 function edit(mode: Mode, width: number) {
-  const path = `${dir}/${mode}`;
-  if (mode === "napi") {
+  const path = modeDir(mode);
+  if (isJs(mode)) {
     writeFileSync(`${path}/index.cjs`, `require('node:fs').writeFileSync('out.png', require('./engine.node').proof(${width}));`);
   } else {
-    writeFileSync(`${path}/src/main.rs`, `${mode === "micro" ? micro : native}
+    writeFileSync(`${path}/src/main.rs`, `${isMicro(mode) ? micro : native}
 fn main() { std::fs::write("out.png", resize(${width})).unwrap(); }`);
   }
 }
 function execute(mode: Mode, width: number) {
-  const path = `${dir}/${mode}`;
+  const path = modeDir(mode);
   const ms = mode === "napi" ? run(path, process.execPath, "index.cjs").ms :
+    mode === "node" ? run(path, node!, "index.cjs").ms :
     run(path, `${path}/target/debug/${mode}`).ms;
   const png = readFileSync(`${path}/out.png`);
   if (png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== 72) throw Error("unexpected PNG dimensions");
@@ -71,9 +78,14 @@ function execute(mode: Mode, width: number) {
 }
 const initial = [];
 for (const mode of modes) {
-  const path = `${dir}/${mode}`;
-  if (mode === "micro") {
-    run(dir, cli, "link", "new", path, "--profile", "micro");
+  if (mode === "node") {
+    edit(mode, 96);
+    initial.push({ mode, buildMs: 0, ...execute(mode, 96) });
+    continue;
+  }
+  const path = modeDir(mode);
+  if (isMicro(mode)) {
+    run(dir, cli, "link", "new", path, "--profile", "micro", ...(mode === "micro-lean" ? ["--lean"] : []));
     run(path, cli, "link", "catalog", "import", resolve(catalog), pin);
     run(path, cli, "link", "add", "sqlite", "image");
     run(path, cli, "link", "install");
@@ -101,23 +113,33 @@ pub fn proof(width: u32) -> napi::bindgen_prelude::Buffer { resize(width).into()
   }
   copyFileSync("examples/resources/fixtures/sample.png", `${path}/src/sample.png`);
   edit(mode, 96);
-  if (mode !== "micro") run(path, cargo, "generate-lockfile", "--offline");
+  if (!isMicro(mode)) run(path, cargo, "generate-lockfile", "--offline");
   const buildMs = build(mode);
   if (mode === "napi") copyFileSync(`${path}/target/release/libengine.so`, `${path}/engine.node`);
   initial.push({ mode, buildMs, ...execute(mode, 96) });
 }
 if (new Set(initial.map(r => r.sha256)).size !== 1) throw Error("initial PNG mismatch");
 const rounds = [];
-for (let i = 0; i < 9; i++) {
+for (let i = 0; i < 10; i++) {
   const width = 97 + i;
   const samples = [];
-  for (const mode of [...modes.slice(i % 3), ...modes.slice(0, i % 3)]) {
+  for (const mode of [...modes.slice(i % modes.length), ...modes.slice(0, i % modes.length)]) {
     edit(mode, width);
-    const buildMs = mode === "napi" ? 0 : build(mode);
+    const buildMs = isJs(mode) ? 0 : build(mode);
     const { ms, sha256 } = execute(mode, width);
     samples.push({ mode, buildMs, runMs: ms, combinedMs: buildMs + ms, sha256 });
   }
   if (new Set(samples.map(r => r.sha256)).size !== 1) throw Error(`PNG mismatch at ${width}`);
   rounds.push({ width, samples });
 }
-console.log(JSON.stringify({ pin, bun: Bun.version, rustc: run(dir, env.RUSTC, "-V").text, initial, rounds }, null, 2));
+console.log(JSON.stringify({
+  pin,
+  bun: Bun.version,
+  node: run(dir, node, "--version").text,
+  rustc: run(dir, env.RUSTC, "-V").text,
+  initial,
+  rounds,
+}, null, 2));
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

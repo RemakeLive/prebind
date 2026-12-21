@@ -111,3 +111,32 @@ calculated from paired sums, not from column medians.
 Micro cut first consumer build time but **did not** match JS-only iteration
 latency, or beat direct Rust at build plus launch. These are single-machine
 measurements, not a performance gate. [Raw results](desk-reference.json).
+
+### Follow-up: Node.js v26.15.0 and Micro Lean
+
+Linux x86-64, Rust 1.100.1, Bun 1.4.4, **Node.js v26.15.0**, and the
+`2490f92` reviewed-plans SDK with the Candle/Vision release catalog.
+Ten rotated edit rounds (widths 97–106) plus the initial round (width 96)
+verified identical PNG SHA-256 bytes across all five modes. Node.js loaded
+the exact same prebuilt release Node-API addon as Bun. Micro Lean used
+`--profile micro --lean` (which omits dev debug info and sets
+`hmac-sha256` to `opt-level = 3`); the plain Micro row used
+`CARGO_PROFILE_DEV_DEBUG=0` without that package override.
+
+| Variant | Initial build (ms) | Median edit build (ms) | Median launch to exit (ms) | Median combined (ms) |
+|---|---:|---:|---:|---:|
+| Direct Rust | 19946 | 319.3 | 10.8 | 331.6 |
+| Bun 1.4.4 + prebuilt Node-API | 106976 | 0 | 21.5 | 21.5 |
+| Node.js v26.15.0 + prebuilt Node-API | (shared) | 0 | 56.0 | 56.0 |
+| Micro | 3833 | 257.1 | 248.5 | 509.1 |
+| Micro Lean | 2588 | 253.5 | 53.6 | 307.9 |
+
+With `hmac-sha256` optimized, Micro Lean's combined edit-build plus launch
+time beat direct Rust (307.9 vs 331.6 ms) and its launch-to-exit time
+(53.6 ms, including provider verification, spawn, and IPC) beat Node.js
+loading the prebuilt addon (56.0 ms). Neither Rust mode matched JS-only
+edit-to-result latency because JS skips compilation. As before, the
+Studio provider was precompiled and the Node-API addon was built once in
+release mode, so initial build times represent different work. These are
+single-machine measurements, not a performance gate or a full GUI Desk
+benchmark. [Raw results](desk-reference-node.json).

@@ -1,7 +1,8 @@
 # Link Desk
 
 Link Desk is a native PNG inspector built from an independent Link Micro
-SDK and a pinned provider catalog. It displays an embedded or local PNG,
+SDK and a pinned provider catalog. It displays an embedded or local PNG
+(or an opt-in Gateway PNG),
 resizes it through Studio, checks a gzip round trip through Toolbox and a
 loopback echo through Services, then shows the six latest resize results
 from SQLite. The WebView loads no external URLs.
@@ -41,6 +42,28 @@ and byte counts, not paths or pixels. Omit `--history` for an isolated
 session or `--png` for the embedded image. Local PNGs must be regular,
 non-symlink files at most 160 KiB and within the Studio decoder's limits.
 
+## Optional Gateway source
+
+Add `--gateway` when creating Desk to select the Gateway provider and
+enable `--remote-png ALIAS`. The normal template has no Gateway dependency.
+Set `LINK_GATEWAY_POLICY` to an absolute path to a trusted
+[Gateway policy](../../docs/catalog.md#gateway-100) with `GET` permission
+for the named HTTP endpoint. Desk never accepts a URL on the command line.
+
+```sh
+bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk --gateway
+cd /path/to/new/desk
+LINK_GATEWAY_POLICY=/path/to/policy.json cargo link run -- --remote-png widgets
+# Or pass the same environment and arguments to the packaged executable.
+```
+
+With this option Desk fetches once at startup, accepts only HTTP 200 with
+`image/png` and a valid PNG at most 160 KiB, and shows the fetch time and
+byte count. It does not follow redirects. `--remote-png` and `--png` are
+mutually exclusive. No remote alias, URL, or pixels are stored in history,
+and the WebView still loads no external URLs. Without `--remote-png`, Desk
+makes no Gateway request, even when a policy is set.
+
 For a bounded native smoke, including a real button event and checks of the
 resulting PNG dimensions, gzip, echo, and SQL row:
 
@@ -50,6 +73,8 @@ xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 cargo link dev --once --
 cargo link package --release
 # From the template checkout, verify two persistent runs and session isolation:
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/smoke.ts /path/to/packaged/desk
+# For the Gateway build, exercise the single fetch and rejection cases on loopback:
+xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/gateway-smoke.ts /path/to/packaged/desk
 ```
 
 Xvfb is for headless Linux; a normal desktop does not need it. On Linux the

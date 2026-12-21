@@ -30,6 +30,18 @@ indexed SDK source and CLI files without launching the exported CLI.
 It proves the files match the reviewed index, not that they are safe to
 execute.
 
+To verify and install in one step on Linux or Windows, use that same
+trusted CLI and a new versioned directory under an existing parent:
+
+```sh
+cargo link sdk install /path/to/extracted-sdk INDEX_SHA256 /path/to/link-sdk-v1
+```
+
+Installation stages only the authenticated SDK files, checks them again,
+and publishes the directory without replacing any existing installation.
+It is offline, does not launch the input executable, and does not change
+`PATH`. Keep the independent index pin for later verification.
+
 The export contains no compiler, providers, or Cargo registry cache.
 If the recipient machine already has the required dependencies cached,
 `cargo link new` and `cargo link run` work offline. For initial setup on a
@@ -44,7 +56,8 @@ cargo fetch --manifest-path /path/to/new-link-sdk/crates/link/Cargo.toml
 
 Use that cache for subsequent offline commands, or provision it separately
 on the offline recipient machine. Once the SDK is trusted and the cache is
-ready, add the SDK's `bin` directory to `PATH`:
+ready, add the SDK's `bin` directory to `PATH` (using the chosen install
+directory instead of `new-link-sdk`, if installed):
 
 ```sh
 export PATH="/path/to/new-link-sdk/bin:$PATH"

@@ -126,10 +126,10 @@ pinned catalog. It does not make the experimental backends release defaults.
 
 | Phase | Available to try | Remaining acceptance work |
 | --- | --- | --- |
-| P4: Turbo | [Instrumented watcher](quickstart.md), explicit Cargo or Forge, session metadata reuse, [SQLite edit measurements](../results/sdk/turbo.md) and [Kache, LLD, and Mold comparisons](../results/sdk/iteration.md) | Persistent provider handoff, guarded direct rustc plans, comparison with Cranelift; measure sub-200 ms watcher edits without weakening checks. |
-| P5: Wrap | [Source adapters](wrap.md) with selected positive feature gates and opt-in named Tokio async functions | Rustdoc JSON, broader cfg resolution, stream adapters, typed multi-provider pipeline planning. |
-| P6: Distribution | [Pinned, attested GitHub catalog fetch](distribution.md#fetch-a-catalog-from-a-github-release) and multiple names in one manifest edit | Remote registry policy and updates, permission-scoped network, storage and media services. |
-| P7: Link Desk | [Independent Micro desktop template](../examples/desk/README.md) with local PNG input and opt-in saved history | More workflows, matched native and Node baselines, installers and published releases. |
+| P4: Turbo | [Instrumented watcher](quickstart.md), Cargo/Forge and guarded direct `rustc`, session metadata reuse, and one optional persistent provider per Lite/Micro watcher. See [direct replay and binding-scale measurements](../results/sdk/direct-and-scale.md), [SQLite edit measurements](../results/sdk/turbo.md), and [Kache, LLD, and Mold comparisons](../results/sdk/iteration.md). | Compare with Cranelift; demonstrate sub-200 ms watcher edits without weakening checks. |
+| P5: Wrap | [Source adapters](wrap.md) for selected positive feature gates, opt-in Tokio async, `u32` streams and callbacks. Rustdoc JSON is inventory-only; it does not drive code generation. | Broader cfg and adapter shapes, typed multi-provider pipeline planning. |
+| P6: Distribution | [Pinned, attested GitHub catalog fetch and offline SDK install](distribution.md), multi-name edits, [policy-scoped Gateway](catalog.md#gateway-100), and [Linux-only Standard runtime isolation](runtime.md#linux-process-isolation). | Registry policy and updates, broader storage and media workflows, isolation outside Linux. |
+| P7: Link Desk | [Independent Micro desktop template](../examples/desk/README.md) with local or opt-in Gateway PNGs and saved history. The [measured subset](../results/sdk/direct-and-scale.md#desk-operation-native-rust-node-api-hosted-by-bun-and-micro) includes a Node-API addon hosted by Bun, not the Node.js runtime. | More workflows, matched full-app baselines including Node.js, and published releases. |
 
 ## Future: First additional language
 

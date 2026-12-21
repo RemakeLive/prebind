@@ -16,30 +16,48 @@ const SIZES: [(&str, u32, u32); 3] = [("Small", 16, 12), ("Medium", 96, 72), ("L
 #[derive(Default)]
 struct Options {
     png: Option<PathBuf>,
+    remote_png: Option<String>,
     history: Option<PathBuf>,
     smoke: bool,
 }
 
 impl Options {
     fn parse() -> link::Result<Self> {
-        let usage = || input("usage: desk [--png FILE] [--history DIRECTORY] [--smoke]");
+        let usage = || {
+            input("usage: desk [--png FILE | --remote-png ALIAS] [--history DIRECTORY] [--smoke]")
+        };
         let mut args = std::env::args_os().skip(1);
         let mut opts = Self::default();
         while let Some(arg) = args.next() {
-            let destination = match arg.to_str() {
-                Some("--png") if opts.png.is_none() => &mut opts.png,
-                Some("--history") if opts.history.is_none() => &mut opts.history,
-                Some("--smoke") if !opts.smoke => {
-                    opts.smoke = true;
-                    continue;
-                }
-                _ => return Err(usage()),
-            };
+            if arg == "--smoke" && !opts.smoke {
+                opts.smoke = true;
+                continue;
+            }
             let value = args
                 .next()
                 .filter(|value| !value.is_empty() && !value.to_string_lossy().starts_with("--"))
                 .ok_or_else(usage)?;
-            *destination = Some(PathBuf::from(value));
+            match arg.to_str() {
+                Some("--png") if opts.png.is_none() && opts.remote_png.is_none() => {
+                    opts.png = Some(PathBuf::from(value));
+                }
+                Some("--history") if opts.history.is_none() => {
+                    opts.history = Some(PathBuf::from(value))
+                }
+                Some("--remote-png") if opts.remote_png.is_none() && opts.png.is_none() => {
+                    let alias = value.into_string().map_err(|_| usage())?;
+                    if alias.len() > 64
+                        || !alias.starts_with(|c: char| c.is_ascii_lowercase())
+                        || !alias
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    {
+                        return Err(input("expected a lowercase Gateway policy alias"));
+                    }
+                    opts.remote_png = Some(alias);
+                }
+                _ => return Err(usage()),
+            }
         }
         Ok(opts)
     }
@@ -92,6 +110,49 @@ fn read_png(path: &Path) -> link::Result<Vec<u8>> {
     Ok(png)
 }
 
+#[allow(unexpected_cfgs)]
+fn fetch_png(alias: &str) -> link::Result<(Vec<u8>, u128)> {
+    #[cfg(feature = "gateway")]
+    {
+        let started = Instant::now();
+        let reply = gateway::with(|api| {
+            api.http_request(
+                alias.into(),
+                "GET".into(),
+                Default::default(),
+                Vec::new().into(),
+            )
+        })?;
+        let elapsed = started.elapsed().as_millis();
+        if reply.status != 200 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!("expected HTTP 200 from Gateway, got {}", reply.status),
+            ));
+        }
+        if !reply
+            .content_type
+            .as_deref()
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("image/png"))
+        {
+            return Err(input("expected image/png from Gateway"));
+        }
+        if reply.body.len() > MAX_PNG {
+            return Err(input("PNG input exceeds 160 KiB"));
+        }
+        if !reply.body.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err(input("invalid PNG signature from Gateway"));
+        }
+        Ok((reply.body.into(), elapsed))
+    }
+    #[cfg(not(feature = "gateway"))]
+    {
+        let _ = alias;
+        Err(input("--remote-png requires a Gateway-enabled Desk build"))
+    }
+}
+
 fn database_path(history: Option<&Path>, png: Option<&Path>) -> link::Result<String> {
     let Some(directory) = history else {
         return Ok(":memory:".into());
@@ -129,6 +190,7 @@ struct Preview {
     height: u32,
     bytes: usize,
     gzip: Option<usize>,
+    fetch_ms: Option<u128>,
     base64: String,
 }
 
@@ -144,6 +206,7 @@ fn preview(png: &[u8], gzip: Option<usize>) -> link::Result<Preview> {
         height: u32::from_be_bytes(png[20..24].try_into().unwrap()),
         bytes: png.len(),
         gzip,
+        fetch_ms: None,
         base64: base64::with(|api| api.base64_encode_ref(png))?,
     })
 }
@@ -245,11 +308,27 @@ fn page(
     } else {
         "Original PNG"
     };
-    let source_name = if opts.png.is_some() {
+    let source_name = if original.fetch_ms.is_some() {
+        "Gateway PNG"
+    } else if opts.png.is_some() {
         "Local PNG"
     } else {
         "sample.png"
     };
+    let (fetch, footer) = original.fetch_ms.map_or_else(
+        || {
+            (
+                String::new(),
+                "LOCAL SESSION &nbsp;·&nbsp; NO EXTERNAL REQUESTS",
+            )
+        },
+        |ms| {
+            (
+                format!("<dt>Gateway fetch</dt><dd>{ms} ms · {source_bytes} B</dd>"),
+                "GATEWAY SOURCE &nbsp;·&nbsp; WEBVIEW STAYS LOCAL",
+            )
+        },
+    );
     let history_name = if opts.history.is_some() {
         "Saved history"
     } else {
@@ -262,9 +341,9 @@ fn page(
 <p class="intro">One PNG, three print sizes. Follow the proof from pixels to bytes.</p>
 <div class="layout"><section aria-label="Current image"><div class="frame"><div class="stage"><img src="data:image/png;base64,{pixels}" alt="PNG under inspection, {w} by {h} pixels"></div><div class="caption"><strong>{source_name}</strong><span class="meta">{w} × {h} PX</span></div></div>
 <fieldset><legend class="meta">CHOOSE A PROOF SIZE</legend><div class="controls">{controls}</div></fieldset></section>
-<aside><section><p class="meta accent">01 / DETAILS</p><h2>Image record</h2><dl><dt>Original PNG</dt><dd>{source_w} × {source_h} · {source_bytes} B</dd><dt>Current PNG</dt><dd>{bytes} B</dd><dt>Gzip</dt><dd>{gzip}</dd></dl><p class="status" role="status">{status}</p></section>
+<aside><section><p class="meta accent">01 / DETAILS</p><h2>Image record</h2><dl><dt>Original PNG</dt><dd>{source_w} × {source_h} · {source_bytes} B</dd>{fetch}<dt>Current PNG</dt><dd>{bytes} B</dd><dt>Gzip</dt><dd>{gzip}</dd></dl><p class="status" role="status">{status}</p></section>
 <section><p class="meta accent">02 / SQLITE</p><h2>{history_name}</h2><table><thead><tr><th>Size</th><th>Pixels</th><th>PNG / gzip B</th></tr></thead><tbody>{rows}</tbody></table></section></aside></div>
-<footer class="meta"><span>LOCAL SESSION &nbsp;·&nbsp; NO EXTERNAL REQUESTS</span><span id="connection">CONNECTING…</span></footer></main><script>{BRIDGE}</script></body></html>"#
+<footer class="meta"><span>{footer}</span><span id="connection">CONNECTING…</span></footer></main><script>{BRIDGE}</script></body></html>"#
     )
 }
 
@@ -394,6 +473,9 @@ fn inspect(
         Ok(None) => Ok(()),
         Ok(Some(count)) => {
             view.close(id)?;
+            if let Some(ms) = original.fetch_ms {
+                println!("fetch_ms={ms} fetch_bytes={}", original.bytes);
+            }
             println!(
                 "Link Desk smoke passed: WebView resize, 96x72 PNG, gzip, loopback, SQLite history; history_before={} history_after={count}",
                 initial_history.len()
@@ -410,7 +492,12 @@ fn inspect(
 fn main() -> link::Result<()> {
     let opts = Options::parse()?;
     let local = opts.png.as_deref().map(read_png).transpose()?;
-    let source = local.as_deref().unwrap_or(SOURCE);
+    let remote = opts.remote_png.as_deref().map(fetch_png).transpose()?;
+    let source = remote
+        .as_ref()
+        .map(|(png, _)| png.as_slice())
+        .or(local.as_deref())
+        .unwrap_or(SOURCE);
     image::with(|api| {
         image::Image::load(api, source.to_vec().into())
             .map_err(|error| {
@@ -418,7 +505,8 @@ fn main() -> link::Result<()> {
             })?
             .close()
     })?;
-    let original = preview(source, None)?;
+    let mut original = preview(source, None)?;
+    original.fetch_ms = remote.as_ref().map(|(_, ms)| *ms);
     let path = database_path(opts.history.as_deref(), opts.png.as_deref())?;
     let db = sqlite::with(|api| api.db_open(path))?;
     let result = (|| {

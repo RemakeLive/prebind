@@ -667,9 +667,10 @@ fn catalog_fetch_verifies_exact_assets_and_attestations_before_import() -> io::R
 }
 
 #[test]
-fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Result<()> {
+fn exported_and_installed_sdk_scaffold_without_checkout_paths() -> io::Result<()> {
     let f = Fixture::new()?;
     let sdk = f.root.join("sdk");
+    let installed = f.root.join("sdk-1.0.0");
     rejected(
         f.cli(&f.root).args(["sdk", "export", ""]).output()?,
         "usage:",
@@ -686,12 +687,26 @@ fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Res
             .arg(pin)
             .output()
     };
+    let install = |pin: &str| {
+        f.cli(&f.root)
+            .args(["sdk", "install"])
+            .arg(&sdk)
+            .arg(pin)
+            .arg(&installed)
+            .output()
+    };
     assert!(ok(verify(pin)?).contains("sdk=verified"));
     rejected(verify(&"0".repeat(64))?, "SDK index SHA-256 mismatch");
+    for bad in ["not-a-pin", &"0".repeat(64)] {
+        rejected(install(bad)?, "SDK index SHA-256 mismatch");
+        assert!(!installed.exists());
+    }
     let index = sdk.join("sdk.json");
     let inventory = fs::read(&index)?;
     fs::write(&index, b"not JSON")?;
     rejected(verify(pin)?, "SDK index SHA-256 mismatch");
+    rejected(install(pin)?, "SDK index SHA-256 mismatch");
+    assert!(!installed.exists());
     fs::write(&index, &inventory)?;
     assert!(sdk.join("crates/link/build.rs").is_file());
     rejected(
@@ -705,31 +720,42 @@ fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Res
     fs::rename(&cli, &backup)?;
     fs::write(&cli, b"not the trusted CLI")?;
     rejected(verify(pin)?, "SDK files differ");
+    rejected(install(pin)?, "SDK files differ");
+    assert!(!installed.exists());
     fs::remove_file(&cli)?;
     fs::rename(&backup, &cli)?;
     let build_script = sdk.join("crates/link/build.rs");
     let original_script = fs::read(&build_script)?;
     fs::write(&build_script, b"fn main() {}")?;
     rejected(verify(pin)?, "SDK files differ");
+    rejected(install(pin)?, "SDK files differ");
+    assert!(!installed.exists());
     fs::write(&build_script, original_script)?;
     assert!(ok(verify(pin)?).contains("sdk=verified"));
-    let command = |path: &Path| {
-        let mut command = Command::new(&cli);
+    fs::write(sdk.join("unindexed.txt"), "do not install")?;
+    assert!(ok(install(pin)?).contains(&format!("index_sha256={pin}")));
+    assert_eq!(inventory, fs::read(installed.join("sdk.json"))?);
+    assert!(!installed.join("unindexed.txt").exists());
+    rejected(install(pin)?, "already exists");
+    assert_eq!(inventory, fs::read(installed.join("sdk.json"))?);
+    let command = |exe: &Path, path: &Path| {
+        let mut command = Command::new(exe);
         command
             .current_dir(path)
             .env("CARGO_NET_OFFLINE", "true")
             .env("LINK_CACHE_DIR", f.cache());
         command
     };
-    for profile in ["standard", "micro"] {
+    for (profile, source) in [("standard", &sdk), ("micro", &installed)] {
+        let exe = source.join("bin").join(cli.file_name().unwrap());
         let path = f.root.join(profile);
-        ok(command(&f.root)
+        ok(command(&exe, &f.root)
             .args(["link", "new"])
             .arg(&path)
             .args(["--profile", profile])
             .output()?);
         let manifest = fs::read_to_string(path.join("Cargo.toml"))?;
-        assert!(manifest.contains(&sdk.file_name().unwrap().to_string_lossy().to_string()));
+        assert!(manifest.contains(&source.file_name().unwrap().to_string_lossy().to_string()));
         assert!(!manifest.contains(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .ancestors()
@@ -742,7 +768,7 @@ fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Res
         let inherited = env::var_os("PATH").unwrap_or_default();
         let dirs = env::split_paths(&inherited);
         let paths =
-            env::join_paths(std::iter::once(cli.parent().unwrap().to_path_buf()).chain(dirs))
+            env::join_paths(std::iter::once(exe.parent().unwrap().to_path_buf()).chain(dirs))
                 .unwrap();
         assert!(ok(
             Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
@@ -757,14 +783,16 @@ fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Res
         let config = path.join(".cargo/config.toml");
         fs::create_dir(path.join(".cargo"))?;
         fs::write(&config, "[alias]\nlocal = \"check\"\n")?;
-        ok(command(&path).arg("init").output()?);
+        ok(command(&exe, &path).arg("init").output()?);
         assert_eq!(fs::read_to_string(&config)?, "[alias]\nlocal = \"check\"\n");
         fs::write(&config, "[alias]\nlink = \"check\"\n")?;
-        rejected(command(&path).arg("init").output()?, "conflicts");
+        rejected(command(&exe, &path).arg("init").output()?, "conflicts");
     }
     fs::remove_file(build_script)?;
     rejected(
-        command(&f.root).args(["new", "broken-sdk"]).output()?,
+        command(&cli, &f.root)
+            .args(["new", "broken-sdk"])
+            .output()?,
         "build.rs",
     );
     assert!(!f.root.join("broken-sdk").exists());

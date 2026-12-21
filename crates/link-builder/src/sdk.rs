@@ -54,11 +54,20 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
             println!("sdk=verified\ntarget={TARGET}");
             Ok(())
         }
+        [cmd, input, pin, output]
+            if cmd == "install" && !input.is_empty() && !output.is_empty() =>
+        {
+            install(Path::new(input), cache::word(pin)?, Path::new(output))
+        }
         _ => Err(usage()),
     }
 }
 
-fn verify_inventory(root: &Path, exe: &Path, pin: Option<&str>) -> io::Result<()> {
+fn verify_inventory(
+    root: &Path,
+    exe: &Path,
+    pin: Option<&str>,
+) -> io::Result<(Inventory, Vec<u8>)> {
     let raw = cache::read_bounded(&root.join(INVENTORY), MAX_SOURCE)?;
     if pin.is_some_and(|pin| !valid_pin(pin) || !hash(&raw).eq_ignore_ascii_case(pin)) {
         return Err(invalid("SDK index SHA-256 mismatch"));
@@ -70,10 +79,10 @@ fn verify_inventory(root: &Path, exe: &Path, pin: Option<&str>) -> io::Result<()
     if expected.files != inventory(root, exe)?.files {
         return Err(invalid("Link SDK files differ from sdk.json"));
     }
-    Ok(())
+    Ok((expected, raw))
 }
 
-fn export(output: &Path) -> io::Result<()> {
+fn new_destination(output: &Path) -> io::Result<PathBuf> {
     let destination = package::absolute_destination(&std::env::current_dir()?.join(output))?;
     if cache::exists(&destination)? {
         return Err(io::Error::new(
@@ -81,15 +90,30 @@ fn export(output: &Path) -> io::Result<()> {
             "SDK output already exists",
         ));
     }
+    Ok(destination)
+}
+
+fn stage(destination: &Path) -> io::Result<tempfile::TempDir> {
+    cache::private_temp(
+        destination.parent().expect("absolute destination"),
+        ".link-sdk-",
+    )
+}
+
+fn publish(stage: &Path, destination: &Path, body: &[u8]) -> io::Result<()> {
+    package::publish(stage, destination)?;
+    println!("sdk={}\nindex_sha256={}", destination.display(), hash(body));
+    Ok(())
+}
+
+fn export(output: &Path) -> io::Result<()> {
+    let destination = new_destination(output)?;
     let root = match installed_root()? {
         Some(root) => root,
         None => build::workspace()?,
     };
     let exe = build::regular_file(&std::env::current_exe()?)?;
-    let stage = cache::private_temp(
-        destination.parent().expect("absolute destination"),
-        ".link-sdk-",
-    )?;
+    let stage = stage(&destination)?;
     let bin = stage.path().join(executable_name());
     fs::create_dir(bin.parent().expect("bin parent"))?;
     if fs::metadata(&exe)?.len() > cache::MAX_EXE {
@@ -104,13 +128,35 @@ fn export(output: &Path) -> io::Result<()> {
     let index = inventory(stage.path(), &bin)?;
     let body = link::serde_json::to_vec_pretty(&index)?;
     scaffold::create(&stage.path().join(INVENTORY), &body)?;
-    package::publish(stage.path(), &destination)?;
-    println!(
-        "sdk={}\nindex_sha256={}",
-        destination.display(),
-        hash(&body)
-    );
-    Ok(())
+    publish(stage.path(), &destination, &body)
+}
+
+fn install(input: &Path, pin: &str, output: &Path) -> io::Result<()> {
+    let root = cache::absolute_tree(&std::env::current_dir()?.join(input), false)?;
+    let destination = new_destination(output)?;
+    let executable = executable_name();
+    let (index, body) = verify_inventory(&root, &root.join(&executable), Some(pin))?;
+    let stage = stage(&destination)?;
+    for (path, digest) in index.files {
+        let destination = stage.path().join(&path);
+        fs::create_dir_all(destination.parent().expect("inventory file parent"))?;
+        if path == executable {
+            let source = build::regular_file(&root.join(&path))?;
+            if fs::metadata(&source)?.len() > cache::MAX_EXE {
+                return Err(invalid("SDK executable exceeds 128 MiB"));
+            }
+            build::copy_pinned(&source, &destination, &digest)?;
+        } else {
+            let source = read_source(&root, &path)?;
+            if hash(&source) != digest {
+                return Err(invalid("SDK source digest mismatch while staging"));
+            }
+            scaffold::create(&destination, &source)?;
+        }
+    }
+    scaffold::create(&stage.path().join(INVENTORY), &body)?;
+    verify_inventory(stage.path(), &stage.path().join(&executable), Some(pin))?;
+    publish(stage.path(), &destination, &body)
 }
 
 fn inventory(root: &Path, exe: &Path) -> io::Result<Inventory> {

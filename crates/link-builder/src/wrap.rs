@@ -20,6 +20,7 @@ struct Options<'a> {
     out: Option<&'a Path>,
     features: Option<&'a str>,
     specialize: BTreeMap<String, String>,
+    async_functions: BTreeSet<String>,
 }
 
 impl<'a> Options<'a> {
@@ -34,6 +35,7 @@ impl<'a> Options<'a> {
             out: None,
             features: None,
             specialize: BTreeMap::new(),
+            async_functions: BTreeSet::new(),
         };
         while let [flag, arg, remainder @ ..] = rest {
             if arg.is_empty() {
@@ -65,6 +67,15 @@ impl<'a> Options<'a> {
                         return Err(options_error());
                     }
                 }
+                Some("--async") if values.async_functions.len() < 64 => {
+                    let path = cache::word(arg)?;
+                    if path.trim().is_empty()
+                        || path.len() > 256
+                        || !values.async_functions.insert(path.to_owned())
+                    {
+                        return Err(options_error());
+                    }
+                }
                 _ => return Err(options_error()),
             }
             rest = remainder;
@@ -77,7 +88,7 @@ impl<'a> Options<'a> {
 }
 
 fn options_error() -> io::Error {
-    invalid("expected wrap CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--out NEW_DIR] [--features a,b for explicit local manifests] [--specialize function=TYPE]")
+    invalid("expected wrap CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--out NEW_DIR] [--features a,b] [--async module::function (explicit local manifests only)] [--specialize function=TYPE]")
 }
 
 fn feature_names(features: &str) -> io::Result<BTreeSet<&str>> {
@@ -105,7 +116,10 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     let local = requested
         .file_name()
         .is_some_and(|name| name == "Cargo.toml");
-    if (!local && (!build::label(args.requested) || args.features.is_some()))
+    if (!local
+        && (!build::label(args.requested)
+            || args.features.is_some()
+            || !args.async_functions.is_empty()))
         || (local && args.manifest.is_some())
     {
         return Err(options_error());
@@ -141,13 +155,14 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         }
         link_codegen::wrap_regex(&package.root, &package.library, package.version)?
     } else if local {
-        link_codegen::wrap_rust_with_features(
+        link_codegen::wrap_rust_with_async(
             &package.root,
             &package.library,
             package.name,
             package.version,
             &args.specialize,
             &package.features,
+            &args.async_functions,
         )?
     } else {
         link_codegen::wrap_rust(
@@ -162,7 +177,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     let out = cwd.join(args.out.unwrap_or(&default));
     let parent = cache::absolute_tree(out.parent().ok_or_else(options_error)?, false)?;
     let out = parent.join(out.file_name().ok_or_else(options_error)?);
-    let files = files(&checkout, &package, wrapped)?;
+    let files = files(&checkout, &package, wrapped, &args.async_functions)?;
     let directory = fs::DirBuilder::new();
     #[cfg(unix)]
     let directory = {
@@ -374,6 +389,7 @@ fn files(
     checkout: &Path,
     package: &Package<'_>,
     mut wrapped: Wrapped,
+    async_functions: &BTreeSet<String>,
 ) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
     let name = format!("{}-link", package.name);
     let path = |path: &Path| {
@@ -421,6 +437,23 @@ fn files(
     catalog["source"]["name"] = value(package.name);
     catalog["source"]["version"] = value(package.version);
     catalog["source"]["features"] = value(features.into_iter().collect::<Array>());
+    if !async_functions.is_empty() {
+        let mut tokio = InlineTable::new();
+        tokio.insert("package", "tokio".into());
+        tokio.insert("version", "=1.54.2".into());
+        tokio.insert("default-features", false.into());
+        tokio.insert(
+            "features",
+            ["rt", "time", "net"].into_iter().collect::<Array>().into(),
+        );
+        cargo["dependencies"]["link_wrap_tokio"] = value(tokio);
+        catalog["source"]["async"] = value(
+            async_functions
+                .iter()
+                .map(String::as_str)
+                .collect::<Array>(),
+        );
+    }
     catalog["source"]["identity"] = value(
         package
             .registry

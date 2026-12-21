@@ -41,7 +41,15 @@ pub fn wrap_rust(
     version: &str,
     specializations: &BTreeMap<String, String>,
 ) -> io::Result<Wrapped> {
-    wrap(package, root, name, version, specializations, None)
+    wrap(
+        package,
+        root,
+        name,
+        version,
+        specializations,
+        None,
+        &BTreeSet::new(),
+    )
 }
 
 /// Inspect a local library with its resolved Cargo features, without executing source.
@@ -53,6 +61,36 @@ pub fn wrap_rust_with_features(
     specializations: &BTreeMap<String, String>,
     features: &[&str],
 ) -> io::Result<Wrapped> {
+    wrap_rust_with_async(
+        package,
+        root,
+        name,
+        version,
+        specializations,
+        features,
+        &BTreeSet::new(),
+    )
+}
+
+/// Inspect a local library and explicitly adapt selected async free functions with Tokio.
+pub fn wrap_rust_with_async(
+    package: &Path,
+    root: &Path,
+    name: &str,
+    version: &str,
+    specializations: &BTreeMap<String, String>,
+    features: &[&str],
+    async_functions: &BTreeSet<String>,
+) -> io::Result<Wrapped> {
+    if async_functions.len() > 64
+        || async_functions
+            .iter()
+            .any(|path| path.is_empty() || path.len() > 256)
+    {
+        return Err(invalid(
+            "expected at most 64 named async functions (up to 256 bytes each)",
+        ));
+    }
     wrap(
         package,
         root,
@@ -60,6 +98,7 @@ pub fn wrap_rust_with_features(
         version,
         specializations,
         Some(features),
+        async_functions,
     )
 }
 
@@ -70,12 +109,14 @@ fn wrap(
     version: &str,
     specializations: &BTreeMap<String, String>,
     features: Option<&[&str]>,
+    async_functions: &BTreeSet<String>,
 ) -> io::Result<Wrapped> {
     let scan = Scan::read(package, root, features)?;
     let mut model = Model::new(name, version);
     model.report = scan.reports;
     let mut context = Context::new(name, &scan.modules);
     let mut used = BTreeSet::new();
+    let mut matched_async = BTreeSet::new();
     let mut resources = BTreeMap::<String, Vec<(&Module, &syn::ImplItemFn)>>::new();
     for module in scan.modules.values() {
         for item in &module.items {
@@ -84,12 +125,19 @@ fn wrap(
                     let name = function.sig.ident.to_string();
                     let path = module.qualified(&name);
                     let specialize = specializations.get(&path).map(String::as_str);
+                    let adapt_async = async_functions.contains(&path);
                     if specialize.is_some() {
                         used.insert(path.clone());
                     }
-                    let result = model.function(&mut context, module, function, specialize);
-                    if let (Some(_), Err(error)) = (specialize, &result) {
-                        return Err(invalid(format!("{path}: {error}")));
+                    if adapt_async {
+                        matched_async.insert(path.clone());
+                    }
+                    let result =
+                        model.function(&mut context, module, function, specialize, adapt_async);
+                    if specialize.is_some() || adapt_async {
+                        if let Err(error) = &result {
+                            return Err(invalid(format!("{path}: {error}")));
+                        }
                     }
                     model.record(path, result)?;
                 }
@@ -181,6 +229,11 @@ fn wrap(
             "specialization did not match a public function: {unused}"
         )));
     }
+    if let Some(unmatched) = async_functions.difference(&matched_async).next() {
+        return Err(invalid(format!(
+            "async selection did not match a supported public free function: {unmatched}"
+        )));
+    }
     context.finish(&mut model);
     model.finish()
 }
@@ -261,9 +314,18 @@ impl Model {
         module: &Module,
         function: &syn::ItemFn,
         specialize: Option<&str>,
+        adapt_async: bool,
     ) -> io::Result<()> {
         let sig = &function.sig;
-        safe(sig)?;
+        if adapt_async {
+            let mut checked = sig.clone();
+            if checked.asyncness.take().is_none() {
+                return Err(invalid("expected an async free function"));
+            }
+            safe(&checked)?;
+        } else {
+            safe(sig)?;
+        }
         let specialization =
             match (
                 sig.generics.params.len(),
@@ -302,6 +364,15 @@ impl Model {
             .map_or(String::new(), |(_, _, ty)| format!("::<{ty}>"));
         let path = module.qualified(&sig.ident.to_string());
         let call = format!("::link_wrap_source::{path}{generics}({args})");
+        let call = if adapt_async {
+            format!(
+                "::link_wrap_tokio::runtime::Builder::new_current_thread().enable_all().build()?\
+                 .block_on(async {{ ::link_wrap_tokio::time::timeout(::std::time::Duration::from_secs(2), {call}).await }})\
+                 .map_err(|_| ::std::io::Error::new(::std::io::ErrorKind::TimedOut, \"async adapter deadline exceeded\"))?"
+            )
+        } else {
+            call
+        };
         let body = returned(&output, &call);
         self.add(
             &path.replace("::", "_"),

@@ -143,6 +143,123 @@ fn consumer(
 }
 
 #[test]
+fn explicit_tokio_async_adapters_work_with_both_pinned_clients() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let source = root.join("async-source");
+    fs::create_dir_all(source.join("src"))?;
+    let manifest = source.join("Cargo.toml");
+    fs::write(&manifest, "[package]\nname = \"async-source\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[workspace]\n")?;
+    fs::write(
+        source.join("src/lib.rs"),
+        r#"
+pub fn sync() -> u32 { 7 }
+pub async fn add(left: u32, right: u32) -> u32 { std::future::ready(left + right).await }
+pub async unsafe fn unsafe_async() -> u32 { 7 }
+pub async fn opaque() -> impl Iterator<Item = u32> { 0..3 }
+#[cfg(any())]
+pub async fn conditional() -> u32 { 7 }
+pub mod ops {
+    pub enum Problem { Zero }
+    pub async fn checked(value: u32) -> Result<u32, Problem> {
+        if value == 0 { Err(Problem::Zero) } else { Ok(value + 1) }
+    }
+    pub async fn wait() -> u32 { std::future::pending::<u32>().await }
+}
+"#,
+    )?;
+    generate(&source)?;
+    let wrap = |output: &Path, selections: &[&str]| {
+        let mut cli = Command::new(CLI);
+        cli.current_dir(&root)
+            .arg("wrap")
+            .arg(&manifest)
+            .arg("--out")
+            .arg(output);
+        for function in selections {
+            cli.args(["--async", function]);
+        }
+        command(&mut cli)
+    };
+    let default = root.join("default");
+    ok(wrap(&default, &[])?);
+    let plain: link::Value =
+        link::serde_json::from_slice(&fs::read(default.join("contract.json"))?)?;
+    let plain = plain["methods"].as_array().unwrap();
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0]["name"], "sync");
+    assert!(!fs::read_to_string(default.join("Cargo.toml"))?.contains("link_wrap_tokio"));
+    let bad = root.join("bad");
+    for (names, reason) in [
+        (&["add", "add"][..], "expected wrap"),
+        (&[""], "expected wrap"),
+        (&["missing"], "did not match"),
+        (&["sync"], "expected an async free function"),
+        (&["unsafe_async"], "unsafe"),
+        (&["opaque"], "opaque"),
+        (&["conditional"], "did not match"),
+    ] {
+        let result = wrap(&bad, names)?;
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(reason),
+            "{names:?}: {stderr}"
+        );
+        assert!(!bad.exists());
+    }
+    let long = "x".repeat(257);
+    assert!(!wrap(&bad, &[&long])?.status.success());
+    let excessive: Vec<_> = (0..65).map(|i| format!("f{i}")).collect();
+    let excessive: Vec<_> = excessive.iter().map(String::as_str).collect();
+    let rejected = wrap(&bad, &excessive)?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("expected wrap"));
+    assert!(!bad.exists());
+    let by_name = command(
+        Command::new(CLI)
+            .current_dir(&source)
+            .args(["wrap", "async-source", "--async", "add", "--out"])
+            .arg(&bad),
+    )?;
+    assert!(!by_name.status.success());
+    assert!(!bad.exists());
+
+    let wrapper = root.join("selected");
+    ok(wrap(&wrapper, &["ops::wait", "add", "ops::checked"])?);
+    let cargo = fs::read_to_string(wrapper.join("Cargo.toml"))?;
+    assert!(cargo.contains(r#"link_wrap_tokio = { package = "tokio", version = "=1.54.2", default-features = false, features = ["rt", "time", "net"] }"#));
+    assert!(fs::read_to_string(wrapper.join("Link.toml"))?
+        .contains(r#"async = ["add", "ops::checked", "ops::wait"]"#));
+    for client in ["client.rs", "client-lite.rs"] {
+        assert!(!fs::read_to_string(wrapper.join(client))?.contains("tokio"));
+    }
+    let target = root.join("build");
+    let provider = build(&wrapper, &target, "async-source-link")?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    for (name, lite) in [("standard", false), ("lite", true)] {
+        consumer(
+            checkout,
+            &root.join(name),
+            &target,
+            &wrapper,
+            &provider,
+            lite,
+            r#"
+            assert_eq!(api.add(19, 23)?, 42);
+            assert!(matches!(api.ops_checked(0)?, Err(Problem::Zero)));
+            assert_eq!(api.ops_wait().unwrap_err().to_string(), "async adapter deadline exceeded");
+            assert_eq!(api.ops_checked(41)?.unwrap(), 42);
+            assert_eq!(api.sync()?, 7);
+        "#,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let temp = temp.path().canonicalize()?;

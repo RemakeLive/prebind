@@ -35,6 +35,22 @@ resolved feature set. Disabled functions are skipped; mixed predicates,
 `cfg_attr`, and conditional modules, types, and methods remain unsupported.
 It does not expand macros or evaluate any other conditional attributes.
 
+For an explicit local manifest, opt into public async free functions by
+name (repeat `--async` for each, up to 64):
+
+```sh
+cargo link wrap /absolute/path/source/Cargo.toml --async fetch --async math::add
+```
+
+The generated provider uses a new current-thread Tokio runtime per selected
+call. Clients still make ordinary synchronous Link calls and acquire no
+Tokio dependency from wrapping. The provider's two-second timeout is
+cooperative: it can drop a yielding future, but it cannot interrupt
+blocking work or undo effects already committed. The adapter introduces no
+implicit concurrency, and a client deadline may expire independently.
+Unselected async functions are skipped; a bad explicit selection fails
+generation rather than silently dropping a requested call.
+
 Public nongeneric aliases over supported owned types retain their names in
 generated bindings. An explicit rename such as
 `pub use crate::model::Record as Entry;` is supported when the target is a
@@ -88,8 +104,8 @@ exporting Rust's borrowed match type.
 The generic analyzer follows only explicitly declared `pub mod` files
 within the package, not arbitrary files or symlinks. Conditional items,
 other reexports, unresolved imports, custom attributes, unknown macros,
-private fields, recursive DTOs, unsafe functions, async, opaque
-iterators, unsupported borrows and unspecialized generics need manual
+private fields, recursive DTOs, unsafe functions, unselected async functions,
+opaque iterators, unsupported borrows and unspecialized generics need manual
 adapters. Its compatibility report describes what was skipped or could
 not be lowered. Known Regex projections are versioned exceptions, not a
 general reexport or lifetime resolver. Name collisions fail the command

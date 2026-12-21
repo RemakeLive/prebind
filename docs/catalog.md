@@ -339,6 +339,22 @@ Gateway test offline, then stops the container. The test checks exact bound
 strings (including quotes and Unicode), rejected query shapes and row limits,
 and continued use of the session after rejection.
 
+The default Redis tests use synthetic loopback fixtures. To test with a
+trusted local `redis-server`, supply its absolute, nonsymlink executable
+path and an independently authorized SHA-256 pin:
+
+```sh
+LINK_TEST_REDIS_SERVER=/absolute/path/to/redis-server \
+LINK_TEST_REDIS_SERVER_SHA256=AUTHORIZED_SHA256 \
+cargo test --offline --locked --manifest-path examples/gateway/provider/Cargo.toml \
+  pinned_local_redis_cache_and_events -- --ignored
+```
+
+The opt-in test starts and stops its own Redis child on an ephemeral
+loopback port with persistence disabled. It checks expiry, writes that
+do not overwrite existing keys, and delivery to two subscribers. It does
+not download Redis or connect to a configured server.
+
 ## Limits and trust
 
 - Toolbox engines build in `examples/toolbox/provider`, not in the SDK or

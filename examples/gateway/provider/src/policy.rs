@@ -197,7 +197,7 @@ pub(crate) fn selected<'a, V>(map: &'a BTreeMap<String, V>, name: &str) -> Resul
     map.get(name).ok_or_else(denied)
 }
 
-fn symlink(info: &Metadata) -> bool {
+pub(crate) fn symlink(info: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

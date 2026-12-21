@@ -13,6 +13,8 @@ use crate::database::Destination;
 use crate::policy::{Engine, Policy};
 use crate::{Adapter, DEADLINE};
 
+mod redis_local;
+
 const TEST_IO: Duration = Duration::from_secs(5);
 
 fn policy(value: link::Value) -> Policy {

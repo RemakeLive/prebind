@@ -129,8 +129,16 @@ compatible in both directions: rollback cannot remove methods used by the
 current bindings. Rejected rollbacks do not change installed pins.
 
 The manual [native distribution workflow](../.github/workflows/provider-release.yml)
-assembles and smoke-tests assets on Linux under Xvfb and on Windows. It
-attests the assets and creates a **draft only** when dispatched for a
+assembles and smoke-tests assets on Linux under Xvfb and on Windows. The
+exported SDK builds a Micro consumer offline and verifies its relocated
+package. The smoke exercises WebView, SQLite, image handling, a generated
+Toolbox → Services → Toolbox pipeline, and a Unicode round trip with a
+separately pinned synthetic tokenizer. It also checks default GStreamer
+denial without requiring an external media engine or ONNX model. The
+tokenizer fixture is not included in the package or release, and provider
+dependencies such as Tokenizers and ONNX Runtime stay out of the consumer.
+
+The workflow attests the assets and creates a **draft only** when dispatched for a
 reviewed, existing `v*` tag with `draft=true`. For local Linux assembly,
 run `xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun tooling/release.ts target/release/link-builder NEW_OUTPUT_DIR`
 from the checkout. The [release assembler](../tooling/release.ts) packages

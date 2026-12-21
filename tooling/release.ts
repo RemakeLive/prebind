@@ -7,9 +7,9 @@ const cli = resolve(Bun.argv[2]);
 const work = mkdtempSync(join(root, "target", "release-stage-"));
 const assets = join(work, "assets");
 const ext = process.platform === "win32" ? ".exe" : "";
-function run(cwd: string, cmd: string[], cache = "producer-cache") {
+function run(cwd: string, cmd: string[], cache = "producer-cache", env = process.env) {
   const result = Bun.spawnSync(cmd, {
-    cwd, env: { ...process.env, CARGO_NET_OFFLINE: "true", LINK_CACHE_DIR: join(work, cache) },
+    cwd, env: { ...env, CARGO_NET_OFFLINE: "true", LINK_CACHE_DIR: join(work, cache) },
     stderr: "inherit", maxBuffer: 4 << 20,
   });
   if (!result.success) throw Error(`release step failed: ${cmd[0]} ${cmd[1]}`);
@@ -41,26 +41,57 @@ const app = join(work, "desktop");
 const consume = (cwd: string, ...args: string[]) => run(cwd, [installed, "link", ...args], "consumer-cache");
 consume(work, "new", app, "--profile", "micro");
 consume(app, "catalog", "import", join(work, "catalog"), catalogPin);
-for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx"]) consume(app, "add", name);
+for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx", "localnet", "inference", "media"]) consume(app, "add", name);
 const example = readFileSync("docs/desktop-example.rs", "utf8").replace(/\r\n/g, "\n");
 const source = example.replace("use link::prelude::*;\n\nlink::import!();",
-  'use link::Result;\ninclude!("../.link/modules.rs");')
+  'use link::Result;\ninclude!("../.link/modules.rs");\nmod proof;')
   .replace("let db =", `assert_eq!(sqlx::with(|s| s.sqlx_group_totals(vec![20, 22]))?, 42);
     toolbox::with(|t| {
         assert_eq!(t.hex_encode(vec![0xab].into())?, "ab");
         Ok(())
     })?;
+    assert_eq!(proof::run("6869".into())?, "aGk=");
+    inference::with(|api| {
+        let ids = api.tokenize("café 世界".into())?;
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(api.detokenize(ids)?, "café 世界");
+        Ok(())
+    })?;
+    media::with(|api| {
+        let denied = api.media_gst_pcm_to_flac(vec![0; 2].into(), 8000, 1).unwrap_err();
+        assert!(denied.to_string().contains("Media GStreamer access denied"));
+        Ok(())
+    })?;
+    println!("Generated pipeline, pinned tokenization and GStreamer default denial passed; generation={}", proof::GENERATION);
     let db =`);
-if (!source.includes("toolbox::with") || !source.includes("modules.rs")) throw Error("desktop template drift");
+if (!source.includes("proof::run") || !source.includes("mod proof;")) throw Error("desktop template drift");
 writeFileSync(join(app, "src/main.rs"), source);
 copyFileSync("examples/resources/fixtures/sample.png", join(app, "src/sample.png"));
 consume(app, "install");
 consume(app, "check");
+const proof = consume(app, "pipeline", "generate", "toolbox.hex_decode", "services.http_local_echo", "toolbox.base64_encode");
+writeFileSync(join(app, "src/proof.rs"), proof);
 const bundle = join(work, "relocated");
 const bundlePin = pin(consume(app, "package", "--release", "--out", bundle));
 consume(work, "package", "verify", bundle, bundlePin);
-const message = run(work, [join(bundle, `desktop${ext}`)], "empty-cache");
+const lock = readFileSync(join(app, "Cargo.lock"), "utf8");
+if (/^name = "(?:tokenizers|ort(?:-sys)?|wgpu|reqwest|sqlx)"\r?$/m.test(lock))
+  throw Error("provider dependencies leaked into the Micro consumer");
+const tokenizer = Buffer.from(JSON.stringify({
+  version: "1.0", truncation: null, padding: null, added_tokens: [], normalizer: null,
+  pre_tokenizer: { type: "WhitespaceSplit" }, post_processor: null, decoder: null,
+  model: { type: "WordLevel", unk_token: "[UNK]", vocab: { "[UNK]": 0, "café": 1, "世界": 2 } },
+}), "utf8");
+const tokenizerPath = join(work, "tokenizer.json");
+writeFileSync(tokenizerPath, tokenizer, { mode: 0o600 });
+const smokeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  !/^LINK_(?:MEDIA|INFERENCE)_/i.test(key)));
+smokeEnv.LINK_INFERENCE_TOKENIZER = tokenizerPath;
+smokeEnv.LINK_INFERENCE_TOKENIZER_SHA256 = new Bun.CryptoHasher("sha256").update(tokenizer).digest("hex");
+const message = run(work, [join(bundle, `desktop${ext}`)], "empty-cache", smokeEnv);
 if (!message.includes("WebView, SQLite, image and shared Studio session passed")) throw Error("desktop smoke failed");
+if (!message.includes("Generated pipeline, pinned tokenization and GStreamer default denial passed"))
+  throw Error("typed pipeline or provider-policy smoke failed");
 
 const index = JSON.parse(readFileSync(join(work, "catalog/catalog.json"), "utf8"));
 if (index.target !== target || index.providers.length !== 8 || Object.keys(index.aliases).length !== 32)

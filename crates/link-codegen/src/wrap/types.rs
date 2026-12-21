@@ -149,16 +149,10 @@ impl<'a> Context<'a> {
     }
 
     pub fn adapter_record(&mut self, module: &Module, ty: &Type) -> io::Result<AdapterItem> {
-        let mut byte_cost = String::from("0usize");
         let mut remaining = 32;
-        let path = self.adapter_fields(
-            module,
-            ty,
-            "__wrap_value",
-            &mut Vec::new(),
-            &mut remaining,
-            &mut byte_cost,
-        )?;
+        let mut ancestors = Vec::new();
+        let (path, byte_cost) =
+            self.adapter_cost(module, ty, "__wrap_value", &mut ancestors, &mut remaining)?;
         let plan = self.dto(&path, 0)?;
         Ok(AdapterItem {
             source_type: format!("::link_wrap_source::{path}"),
@@ -168,17 +162,19 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn adapter_fields(
+    fn adapter_cost(
         &self,
         module: &Module,
         ty: &Type,
         access: &str,
         ancestors: &mut Vec<String>,
         remaining: &mut usize,
-        cost: &mut String,
-    ) -> io::Result<String> {
-        let expected =
-            || invalid("expected an unshadowed scalar, Vec<u8>, or a directly named public record");
+    ) -> io::Result<(String, String)> {
+        let expected = || {
+            invalid(
+                "expected an unshadowed scalar, Vec<u8>, or a directly named public record or enum",
+            )
+        };
         let Type::Path(ty) = ty else {
             return Err(expected());
         };
@@ -196,40 +192,115 @@ impl<'a> Context<'a> {
         if ancestors.len() >= 4 {
             return Err(invalid("adapter records exceed 4 record levels"));
         }
-        let Some(Decl::Struct(decl)) = self.declaration(&path) else {
-            return Err(expected());
-        };
-        let syn::Fields::Named(fields) = &decl.fields else {
-            return Err(expected());
-        };
-        if !(1..=16).contains(&fields.named.len()) {
-            return Err(invalid("adapter records require 1–16 public named fields"));
-        }
-        *remaining = remaining
-            .checked_sub(fields.named.len())
-            .ok_or_else(|| invalid("adapter records exceed 32 expanded fields"))?;
         let (scope, _) = path.rsplit_once("::").unwrap_or(("", &path));
         let defined_in = &self.modules[scope];
-        ancestors.push(path.clone());
-        for field in &fields.named {
-            if !scan::public(&field.vis) {
-                return Err(invalid("DTO field is private"));
+        match self.declaration(&path) {
+            Some(Decl::Struct(decl)) => {
+                let syn::Fields::Named(fields) = &decl.fields else {
+                    return Err(expected());
+                };
+                if !(1..=16).contains(&fields.named.len()) {
+                    return Err(invalid("adapter records require 1–16 public named fields"));
+                }
+                *remaining = remaining
+                    .checked_sub(fields.named.len())
+                    .ok_or_else(|| invalid("adapter records exceed 32 expanded fields"))?;
+                ancestors.push(path.clone());
+                let mut cost = String::from("0usize");
+                for field in &fields.named {
+                    if !scan::public(&field.vis) {
+                        return Err(invalid("DTO field is private"));
+                    }
+                    let name = field.ident.as_ref().expect("named field").to_string();
+                    crate::identifier(&name)?;
+                    if name.starts_with("__wrap_") {
+                        return Err(invalid("reserved adapter field prefix"));
+                    }
+                    let term = self.adapter_field_cost(
+                        defined_in,
+                        &field.ty,
+                        &format!("{access}.{name}"),
+                        ancestors,
+                        remaining,
+                    )?;
+                    write!(cost, ".saturating_add({term})").unwrap();
+                }
+                ancestors.pop();
+                Ok((path, cost))
             }
-            let name = field.ident.as_ref().expect("named field").to_string();
-            crate::identifier(&name)?;
-            if name.starts_with("__wrap_") {
-                return Err(invalid("reserved adapter field prefix"));
+            Some(Decl::Enum(decl)) => {
+                if decl.variants.is_empty() || decl.variants.len() > 16 {
+                    return Err(invalid("adapter enums require 1–16 public variants"));
+                }
+                let fields: usize = decl.variants.iter().map(|case| case.fields.len()).sum();
+                *remaining = remaining
+                    .checked_sub(fields.max(1))
+                    .ok_or_else(|| invalid("adapter records exceed 32 expanded fields"))?;
+                ancestors.push(path.clone());
+                let mut arms = String::new();
+                for case in &decl.variants {
+                    if case.discriminant.is_some() {
+                        return Err(invalid("explicit enum discriminants are unsupported"));
+                    }
+                    let label = case.ident.to_string();
+                    crate::identifier(&label)?;
+                    if label.starts_with("__wrap_") {
+                        return Err(invalid("reserved adapter field prefix"));
+                    }
+                    let mut bindings = Vec::new();
+                    let mut terms = String::new();
+                    for (i, field) in case.fields.iter().enumerate() {
+                        let binding = format!("__wrap_case{i}");
+                        if let Some(name) = &field.ident {
+                            bindings.push(format!("{name}: {binding}"));
+                        } else {
+                            bindings.push(binding.clone());
+                        }
+                        let term = self.adapter_field_cost(
+                            defined_in, &field.ty, &binding, ancestors, remaining,
+                        )?;
+                        write!(terms, ".saturating_add({term})").unwrap();
+                    }
+                    let pattern = match &case.fields {
+                        syn::Fields::Unit => format!("::link_wrap_source::{path}::{label}"),
+                        syn::Fields::Unnamed(_) => {
+                            format!(
+                                "::link_wrap_source::{path}::{label}({})",
+                                bindings.join(",")
+                            )
+                        }
+                        syn::Fields::Named(_) => format!(
+                            "::link_wrap_source::{path}::{label} {{ {} }}",
+                            bindings.join(",")
+                        ),
+                    };
+                    let cost = if case.fields.is_empty() {
+                        "0usize".into()
+                    } else {
+                        format!("0usize{terms}")
+                    };
+                    write!(arms, "{pattern} => {cost},").unwrap();
+                }
+                ancestors.pop();
+                Ok((path, format!("match &{access} {{ {arms} }}")))
             }
-            let access = format!("{access}.{name}");
-            let scalar = adapter_item(defined_in, &field.ty);
-            if matches!(scalar, Ok(Primitive::String)) || adapter_bytes(defined_in, &field.ty) {
-                write!(cost, ".saturating_add({access}.len())").unwrap();
-                continue;
-            }
-            let Ok(scalar) = scalar else {
-                self.adapter_fields(defined_in, &field.ty, &access, ancestors, remaining, cost)?;
-                continue;
-            };
+            _ => Err(expected()),
+        }
+    }
+
+    fn adapter_field_cost(
+        &self,
+        module: &Module,
+        ty: &Type,
+        access: &str,
+        ancestors: &mut Vec<String>,
+        remaining: &mut usize,
+    ) -> io::Result<String> {
+        let scalar = adapter_item(module, ty);
+        if matches!(scalar, Ok(Primitive::String)) || adapter_bytes(module, ty) {
+            return Ok(format!("{access}.len()"));
+        }
+        if let Ok(scalar) = scalar {
             let width = match scalar {
                 Primitive::Bool | Primitive::I8 | Primitive::U8 => "1",
                 Primitive::I16 | Primitive::U16 => "2",
@@ -237,10 +308,10 @@ impl<'a> Context<'a> {
                 Primitive::I64 | Primitive::U64 => "8",
                 _ => unreachable!(),
             };
-            write!(cost, ".saturating_add({width})").unwrap();
+            return Ok(width.into());
         }
-        ancestors.pop();
-        Ok(path)
+        self.adapter_cost(module, ty, access, ancestors, remaining)
+            .map(|(_, cost)| cost)
     }
 
     pub fn specialization(text: &str) -> io::Result<Plan> {
@@ -828,6 +899,91 @@ mod tests {
                 .insert(item.ident.to_string(), Decl::Struct(item));
         }
         BTreeMap::from([(String::new(), module)])
+    }
+
+    fn mixed_module(
+        records: impl IntoIterator<Item = syn::ItemStruct>,
+        enums: impl IntoIterator<Item = syn::ItemEnum>,
+    ) -> BTreeMap<String, Module> {
+        let mut modules = record_module(records);
+        let module = modules.get_mut("").expect("root module");
+        for item in enums {
+            module
+                .types
+                .insert(item.ident.to_string(), Decl::Enum(item));
+        }
+        modules
+    }
+
+    #[test]
+    fn adapter_enums_build_variant_costs_and_reject_unsupported_shapes() -> io::Result<()> {
+        let modules = mixed_module(
+            [syn::parse_quote!(
+                pub struct Detail {
+                    pub label: String,
+                }
+            )],
+            [
+                syn::parse_quote!(
+                    pub enum Phase {
+                        Idle,
+                        Ticks(u32),
+                        Notice {
+                            text: String,
+                            payload: Vec<u8>,
+                            detail: Detail,
+                        },
+                    }
+                ),
+                syn::parse_quote!(
+                    pub enum Numbered {
+                        First = 1,
+                        Second,
+                    }
+                ),
+                syn::parse_quote!(
+                    pub enum Empty {}
+                ),
+                syn::parse_quote!(
+                    pub enum Boxed {
+                        Nested(Box<Phase>),
+                    }
+                ),
+                syn::parse_quote!(
+                    pub enum Cycle {
+                        Next(Cycle),
+                    }
+                ),
+            ],
+        );
+        let mut context = Context::new("test", &modules);
+        let adapter = context.adapter_record(&modules[""], &syn::parse_quote!(Phase))?;
+        let cost = adapter.byte_cost.unwrap();
+        assert!(cost.starts_with("match &__wrap_value {"));
+        assert!(cost.contains("::link_wrap_source::Phase::Idle => 0usize"));
+        assert!(cost.contains(
+            "::link_wrap_source::Phase::Ticks(__wrap_case0) => 0usize.saturating_add(4),"
+        ));
+        assert!(cost.contains("text: __wrap_case0"));
+        assert!(cost.contains("__wrap_case0.len()"));
+        assert!(cost.contains("__wrap_case1.len()"));
+        assert!(cost.contains("__wrap_case2.label.len()"));
+        for (invalid, expected) in [
+            ("Numbered", "explicit enum discriminants are unsupported"),
+            ("Empty", "adapter enums require 1–16 public variants"),
+            (
+                "Boxed",
+                "expected an unshadowed scalar, Vec<u8>, or a directly named public record or enum",
+            ),
+            ("Cycle", "recursive adapter record"),
+        ] {
+            let ty = syn::parse_str::<syn::Type>(invalid).expect("fixture type");
+            let Err(error) = context.adapter_record(&modules[""], &ty) else {
+                panic!("{invalid} was accepted as an adapter item");
+            };
+            assert_eq!(error.to_string(), expected, "{invalid}");
+        }
+        Ok(())
     }
 
     #[test]

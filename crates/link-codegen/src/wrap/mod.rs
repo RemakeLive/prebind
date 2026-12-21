@@ -608,7 +608,7 @@ impl Model {
                 };
                 format!(
                     "let __wrap_next = {pull};
-                     if __wrap_next.as_ref().is_some_and(|__wrap_value| {cost} > {MAX_ADAPTER_BYTES}) {{
+                     if __wrap_next.as_ref().is_some_and(|__wrap_value| ({cost}) > {MAX_ADAPTER_BYTES}) {{
                          return Err(::std::io::Error::other(\"stream item exceeded 64 KiB\"));
                      }}
                      Ok({output})"

@@ -252,6 +252,34 @@ fn main() -> link::Result<()> {
         assert_eq!(blobs.len(), 2);
         assert_eq!(&blobs[0][..], &[0, 255].repeat(16384));
         assert_eq!(&blobs[1][..], &[255, 0].repeat(16384));
+        let mut phases = stream_source::PhasesStream::open(api)?;
+        assert!(matches!(phases.next()?.unwrap(), stream_source::Phase::Idle));
+        let working = phases.next()?.unwrap();
+        assert!(matches!(working, stream_source::Phase::Working(7)));
+        match phases.next()?.unwrap() {
+            stream_source::Phase::Notice { text, payload, done } => {
+                assert_eq!(text.len(), 65533);
+                assert_eq!(&payload[..], &[0, 255]);
+                assert!(done);
+            }
+            _ => panic!("expected Notice phase"),
+        }
+        assert_eq!(phases.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+        assert!(matches!(phases.next()?.unwrap(), stream_source::Phase::Working(9)));
+        assert!(phases.next()?.is_none());
+        phases.close()?;
+        let notices = api.callbacks_phase_notices_events(2, 32765)?;
+        assert_eq!(notices.len(), 2);
+        match &notices[0] {
+            stream_source::Phase::Notice { text, payload, done } => {
+                assert_eq!(text.len(), 32765);
+                assert_eq!(&payload[..], &[0, 255]);
+                assert!(*done);
+            }
+            _ => panic!("expected Notice phase"),
+        }
+        assert_eq!(api.callbacks_phase_notices_events(2, 32766).unwrap_err().to_string(),
+                   "event adapter exceeded 64 KiB of record data");
         Ok(())
     })?;
     stream_source::reset()?;
@@ -491,6 +519,24 @@ pub mod domain {
         pub first: crate::domain::report::Notice,
         pub second: crate::domain::report::Notice,
     }
+    pub enum Phase {
+        Idle,
+        Working(u32),
+        Notice {
+            text: String,
+            payload: Vec<u8>,
+            done: bool,
+        },
+    }
+}
+pub fn phases() -> impl Iterator<Item = crate::domain::Phase> {
+    [
+        crate::domain::Phase::Idle,
+        crate::domain::Phase::Working(7),
+        crate::domain::Phase::Notice { text: notice_text(65533), payload: vec![0, 255], done: true },
+        crate::domain::Phase::Notice { text: notice_text(65534), payload: vec![0, 255], done: false },
+        crate::domain::Phase::Working(9),
+    ].into_iter()
 }
 fn notice_text(bytes: u32) -> String {
     let mut text = "é".repeat((bytes / 2) as usize);
@@ -540,6 +586,15 @@ pub mod callbacks {
             let (first, second) = if bytes == 0 { ("café 世界".into(), "再見".into()) }
             else { (super::notice_text(bytes), super::notice_text(bytes)) };
             callback(super::pair(first, second, u64::from(index)));
+        }
+    }
+    pub fn phase_notices(count: u32, text_bytes: u32, mut callback: impl FnMut(crate::domain::Phase)) {
+        for index in 0..count {
+            callback(crate::domain::Phase::Notice {
+                text: if text_bytes == 0 { "café 世界".into() } else { super::notice_text(text_bytes) },
+                payload: vec![0, 255],
+                done: index % 2 == 0,
+            });
         }
     }
 }
@@ -620,6 +675,12 @@ pub mod invalid_records {
         pub m: bool, pub n: bool, pub o: bool, pub p: bool, pub q: bool,
     }
     pub mod __wrap_nested { pub struct Record { pub value: bool } }
+    pub enum Explicit { First = 1, Second }
+    pub enum RecursiveEnum { Next(Box<RecursiveEnum>) }
+    pub enum AliasVariant { Value(super::Text) }
+    pub fn explicit_enum() -> impl Iterator<Item = Explicit> { std::iter::empty() }
+    pub fn recursive_enum(_callback: impl FnMut(RecursiveEnum)) {}
+    pub fn alias_variant(_callback: impl FnMut(AliasVariant)) {}
     pub fn alias() -> impl Iterator<Item = Alias> { std::iter::empty() }
     pub fn reexport() -> impl Iterator<Item = Reexport> { std::iter::empty() }
     pub fn private_field(_callback: impl FnMut(PrivateField)) {}
@@ -695,6 +756,9 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--events", "wrong_result"],
         &["--events", "shadow::fake_callback"],
         &["--events", "shadow_items::text"],
+        &["--stream", "invalid_records::explicit_enum"],
+        &["--events", "invalid_records::recursive_enum"],
+        &["--events", "invalid_records::alias_variant"],
         &["--stream", "invalid_records::alias"],
         &["--stream", "invalid_records::reexport"],
         &["--stream", "invalid_records::imports::imported"],
@@ -813,6 +877,10 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             "binary",
             "--events",
             "callbacks::binary",
+            "--stream",
+            "phases",
+            "--events",
+            "callbacks::phase_notices",
         ],
     )?);
     assert!(report.lines().any(|line| line == "wrapped=stream-source"));
@@ -843,8 +911,8 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
     let dependency = &cargo["dependencies"]["link_wrap_source"];
     assert_eq!(dependency["package"].as_str(), Some("stream-source"));
     assert_eq!(Path::new(dependency["path"].as_str().unwrap()), source);
-    assert!(provenance.contains(r#"streams = ["binary", "explicit", "flags", "records", "sequence", "shadow_items::unshadowed", "signed", "text", "unsigned"]"#));
-    assert!(provenance.contains(r#"events = ["callbacks::binary", "callbacks::emit", "callbacks::flags", "callbacks::records", "callbacks::signed", "callbacks::text", "callbacks::unsigned"]"#));
+    assert!(provenance.contains(r#"streams = ["binary", "explicit", "flags", "phases", "records", "sequence", "shadow_items::unshadowed", "signed", "text", "unsigned"]"#));
+    assert!(provenance.contains(r#"events = ["callbacks::binary", "callbacks::emit", "callbacks::flags", "callbacks::phase_notices", "callbacks::records", "callbacks::signed", "callbacks::text", "callbacks::unsigned"]"#));
     let artifact = link_codegen::Artifact::parse(&fs::read(wrapper.join("contract.json"))?)?;
     assert_eq!(artifact.name, "stream_source");
     assert!(artifact
@@ -882,7 +950,49 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         assert_eq!(field.name, name);
         assert_eq!(field.shape, Shape::Ref(notice.id.clone()));
     }
+    let phase = artifact
+        .types
+        .iter()
+        .find(|def| def.name == "Phase")
+        .expect("Phase enum DTO");
+    let link_codegen::DefinitionKind::Enum(cases) = &phase.kind else {
+        panic!("expected Phase enum");
+    };
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| case.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Idle", "Working", "Notice"]
+    );
+    assert_eq!(cases[0].payload, link_codegen::Payload::Unit);
+    assert_eq!(
+        cases[1].payload,
+        link_codegen::Payload::Single(Shape::Primitive(Primitive::U32))
+    );
+    let link_codegen::Payload::Named(fields) = &cases[2].payload else {
+        panic!("expected named Notice payload");
+    };
+    assert_eq!(
+        fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.shape.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("text", Shape::Primitive(Primitive::String)),
+            ("payload", Shape::Primitive(Primitive::Bytes)),
+            ("done", Shape::Primitive(Primitive::Bool)),
+        ]
+    );
     for (method, shape) in [
+        (
+            "phases_next",
+            Shape::Optional(Box::new(Shape::Ref(phase.id.clone()))),
+        ),
+        (
+            "callbacks_phase_notices_events",
+            Shape::List(Box::new(Shape::Ref(phase.id.clone()))),
+        ),
         (
             "records_next",
             Shape::Optional(Box::new(Shape::Ref(pair.id.clone()))),
@@ -1022,6 +1132,50 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             assert_eq!(api.callbacks_text_events(1024, 0)?.len(), 1024);
             assert_eq!(api.callbacks_text_events(1025, 0).unwrap_err().to_string(), "event adapter exceeded 1024 values");
             assert_eq!(api.callbacks_text_events(1, 2)?, ["éé"]);
+            let mut phases = PhasesStream::open(&mut api)?;
+            let idle: Phase = phases.next()?.unwrap();
+            assert!(matches!(idle, Phase::Idle));
+            let working = phases.next()?.unwrap();
+            assert!(matches!(working, Phase::Working(7)));
+            let exact = phases.next()?.unwrap();
+            match &exact {
+                Phase::Notice { text, payload, done } => {
+                    assert_eq!(text.len(), 65533);
+                    assert_eq!(&payload[..], &[0, 255]);
+                    assert!(*done);
+                }
+                _ => panic!("expected Notice phase"),
+            }
+            assert_eq!(phases.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+            let tail = phases.next()?.unwrap();
+            assert!(matches!(tail, Phase::Working(9)));
+            assert!(phases.next()?.is_none());
+            phases.close()?;
+            let notices: Vec<Phase> = api.callbacks_phase_notices_events(2, 32765)?;
+            assert_eq!(notices.len(), 2);
+            match &notices[0] {
+                Phase::Notice { text, payload, done } => {
+                    assert_eq!(text.len(), 32765);
+                    assert_eq!(&payload[..], &[0, 255]);
+                    assert!(*done);
+                }
+                _ => panic!("expected Notice phase"),
+            }
+            match &notices[1] {
+                Phase::Notice { done, .. } => assert!(!*done),
+                _ => panic!("expected Notice phase"),
+            }
+            assert_eq!(api.callbacks_phase_notices_events(2, 32766).unwrap_err().to_string(),
+                       "event adapter exceeded 64 KiB of record data");
+            let single = api.callbacks_phase_notices_events(1, 0)?;
+            assert_eq!(single.len(), 1);
+            match &single[0] {
+                Phase::Notice { text, done, .. } => {
+                    assert_eq!(text.as_str(), "café 世界");
+                    assert!(*done);
+                }
+                _ => panic!("expected Notice phase"),
+            }
             "#,
         )?;
     }

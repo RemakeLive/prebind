@@ -55,17 +55,18 @@ impl Decl {
     }
 }
 
-pub(super) struct Scan {
+pub(super) struct Scan<'a> {
     package: PathBuf,
     pub modules: BTreeMap<String, Module>,
     pub reports: Vec<Compatibility>,
     left: usize,
     items: usize,
     seen: BTreeSet<PathBuf>,
+    features: Option<&'a [&'a str]>,
 }
 
-impl Scan {
-    pub fn read(package: &Path, root: &Path) -> io::Result<Self> {
+impl<'a> Scan<'a> {
+    pub fn read(package: &Path, root: &Path, features: Option<&'a [&'a str]>) -> io::Result<Self> {
         canonical_package(package)?;
         let mut scan = Self {
             package: package.to_owned(),
@@ -74,6 +75,7 @@ impl Scan {
             left: MAX_INPUT,
             items: 0,
             seen: BTreeSet::new(),
+            features,
         };
         scan.file(
             root,
@@ -186,9 +188,21 @@ impl Scan {
                 self.note(path, "skipped", "not publicly reachable");
                 continue;
             }
-            if let Err(error) = attributes(attrs) {
-                self.note(path, "unsupported", &error.to_string());
-                continue;
+            let attributes = if let (Syntax::Fn(_), Some(features)) = (&item, self.features) {
+                feature_gates(attrs, features)
+            } else {
+                attributes(attrs).map(|()| true)
+            };
+            match attributes {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.note(path, "skipped", "required Cargo feature is disabled");
+                    continue;
+                }
+                Err(error) => {
+                    self.note(path, "unsupported", &error.to_string());
+                    continue;
+                }
             }
             if visibility.is_some() {
                 crate::identifier(&label)?;
@@ -340,6 +354,36 @@ fn imported(tree: &syn::UseTree, module: &mut Module) {
 
 pub(super) fn public(visibility: &Visibility) -> bool {
     matches!(visibility, Visibility::Public(_))
+}
+
+fn feature_gates(attrs: &[Attribute], features: &[&str]) -> io::Result<bool> {
+    let mut enabled = true;
+    for attr in attrs {
+        if !attr.path().is_ident("cfg") {
+            attributes(std::slice::from_ref(attr))?;
+            continue;
+        }
+        let unsupported = || {
+            invalid("conditional declarations are not resolved except positive Cargo feature gates on free functions")
+        };
+        let Meta::List(list) = &attr.meta else {
+            return Err(unsupported());
+        };
+        let Meta::NameValue(value) = list.parse_args::<Meta>().map_err(|_| unsupported())? else {
+            return Err(unsupported());
+        };
+        let syn::Expr::Lit(expr) = &value.value else {
+            return Err(unsupported());
+        };
+        let Lit::Str(feature) = &expr.lit else {
+            return Err(unsupported());
+        };
+        if !value.path.is_ident("feature") || !expr.attrs.is_empty() {
+            return Err(unsupported());
+        }
+        enabled &= features.contains(&feature.value().as_str());
+    }
+    Ok(enabled)
 }
 
 pub(super) fn attributes(attrs: &[Attribute]) -> io::Result<()> {

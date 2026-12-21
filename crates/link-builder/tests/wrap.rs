@@ -12,6 +12,17 @@ pub mod detail;
 mod private { pub fn not_public() {} }
 pub use private::not_public as reexport;
 #[cfg(any())] pub fn conditional(value: u64) -> u64 { value }
+/// Available only with both positive features.
+#[cfg(feature = "extra")]
+#[cfg(feature = "with-mode")]
+pub fn gated_plus_two(value: u64) -> u64 { value + 2 }
+#[cfg(feature = "inactive")]
+pub fn gated_disabled(value: u64) -> u64 { value }
+#[cfg(feature = "extra")]
+#[cfg(not(feature = "inactive"))]
+pub fn gated_mixed(value: u64) -> u64 { value }
+#[cfg(all(feature = "extra", target_os = "linux"))]
+pub fn gated_target(value: u64) -> u64 { value }
 pub async fn async_function() -> u64 { 1 }
 pub unsafe fn pointer(value: *const u8) -> *const u8 { value }
 pub fn iteration() -> impl Iterator<Item = u32> { 0..3 }
@@ -138,7 +149,7 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
     let source = temp.join("source");
     fs::create_dir(&source)?;
     fs::create_dir(source.join("src"))?;
-    fs::write(source.join("Cargo.toml"), "[package]\nname = \"sample-source\"\nversion = \"0.2.0\"\nedition = \"2021\"\n[workspace]\n[features]\nextra = []\nwith-mode = []\n")?;
+    fs::write(source.join("Cargo.toml"), "[package]\nname = \"sample-source\"\nversion = \"0.2.0\"\nedition = \"2021\"\n[workspace]\n[features]\nextra = []\nwith-mode = []\ninactive = []\n")?;
     fs::write(source.join("src/lib.rs"), SOURCE)?;
     fs::write(source.join("src/detail.rs"), DETAIL)?;
     fs::write(
@@ -188,6 +199,9 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
     let contract = fs::read_to_string(a.join("contract.json"))?;
     assert!(contract.contains("Public DTO renamed"));
     assert!(contract.contains("Preserve operation documentation"));
+    assert!(contract.contains("gated_plus_two"));
+    assert!(contract.contains("Available only with both positive features."));
+    assert!(report.contains("required Cargo feature is disabled"));
     assert!(
         fs::read_to_string(a.join("Cargo.toml"))?.contains("features = [\"extra\", \"with-mode\"]")
     );
@@ -198,6 +212,9 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         "unbound",
         "reexport",
         "evaluated",
+        "gated_disabled",
+        "gated_mixed",
+        "gated_target",
     ] {
         assert!(!contract.contains(label), "{label}: {contract}");
     }
@@ -249,10 +266,14 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
             .args(["wrap", "source-alias", "--specialize", "echo=u64", "--out"])
             .arg(&dep),
     )?);
-    assert_eq!(
-        fs::read(a.join("contract.json"))?,
-        fs::read(dep.join("contract.json"))?
-    );
+    let enabled: link::Value = link::serde_json::from_slice(&fs::read(a.join("contract.json"))?)?;
+    let by_name: link::Value = link::serde_json::from_slice(&fs::read(dep.join("contract.json"))?)?;
+    let mut enabled = enabled;
+    enabled["methods"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|method| method["name"] != "gated_plus_two");
+    assert_eq!(enabled, by_name);
     fs::write(source.join("build.rs"), "fn main() {}")?;
     let target = temp.join("build");
     let provider = build(&a, &target, "sample-source-link")?;
@@ -270,6 +291,7 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         r#"
         assert_eq!(api.echo(41)?, 41);
         assert_eq!(api.detail_leaf(20)?, 21);
+        assert_eq!(api.gated_plus_two(40)?, 42);
         assert_eq!(api.trim_ref("  trimmed ")?, "trimmed");
         assert_eq!(api.slice_len_ref(&[1, 2, 3])?, 3);
         assert_eq!(api.bytes_ref(&[4, 5])?.as_ref(), &[4, 5]);

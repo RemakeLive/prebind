@@ -29,8 +29,11 @@ the checkout's locked resources example when no manifest is specified.
 Registry dependencies are restricted to crates.io.
 `--features` accepts up to sixteen unique simple Cargo feature names and only
 works with an explicit local package manifest. Link records the resolved
-features but does not evaluate `cfg`, expand macros, or include declarations
-gated by conditional attributes.
+features. With an explicit local manifest, the scanner includes public free
+functions whose `#[cfg(feature = "name")]` gates are all enabled in that
+resolved feature set. Disabled functions are skipped; mixed predicates,
+`cfg_attr`, and conditional modules, types, and methods remain unsupported.
+It does not expand macros or evaluate any other conditional attributes.
 
 Public nongeneric aliases over supported owned types retain their names in
 generated bindings. An explicit rename such as

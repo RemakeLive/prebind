@@ -41,7 +41,37 @@ pub fn wrap_rust(
     version: &str,
     specializations: &BTreeMap<String, String>,
 ) -> io::Result<Wrapped> {
-    let scan = Scan::read(package, root)?;
+    wrap(package, root, name, version, specializations, None)
+}
+
+/// Inspect a local library with its resolved Cargo features, without executing source.
+pub fn wrap_rust_with_features(
+    package: &Path,
+    root: &Path,
+    name: &str,
+    version: &str,
+    specializations: &BTreeMap<String, String>,
+    features: &[&str],
+) -> io::Result<Wrapped> {
+    wrap(
+        package,
+        root,
+        name,
+        version,
+        specializations,
+        Some(features),
+    )
+}
+
+fn wrap(
+    package: &Path,
+    root: &Path,
+    name: &str,
+    version: &str,
+    specializations: &BTreeMap<String, String>,
+    features: Option<&[&str]>,
+) -> io::Result<Wrapped> {
+    let scan = Scan::read(package, root, features)?;
     let mut model = Model::new(name, version);
     model.report = scan.reports;
     let mut context = Context::new(name, &scan.modules);

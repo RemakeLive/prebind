@@ -23,7 +23,7 @@ pub use compare::{diff, Change};
 pub use recipe::{named_recipe, recipe, Recipe};
 pub use resource::{Resource, ResourceMethod};
 pub use source::export;
-pub use wrap::{wrap_regex, wrap_rust, Compatibility, Wrapped};
+pub use wrap::{wrap_regex, wrap_rust, wrap_rust_with_features, Compatibility, Wrapped};
 
 pub const FORMAT: u32 = 1;
 pub const MAX_INPUT: usize = 1024 * 1024;

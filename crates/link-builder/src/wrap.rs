@@ -140,6 +140,15 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
             return Err(invalid("the reviewed regex adapter requires the locked crates.io package without specializations"));
         }
         link_codegen::wrap_regex(&package.root, &package.library, package.version)?
+    } else if local {
+        link_codegen::wrap_rust_with_features(
+            &package.root,
+            &package.library,
+            package.name,
+            package.version,
+            &args.specialize,
+            &package.features,
+        )?
     } else {
         link_codegen::wrap_rust(
             &package.root,

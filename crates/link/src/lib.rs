@@ -46,6 +46,7 @@ mod contract;
 #[doc(hidden)]
 #[cfg(feature = "distribution")]
 pub mod distribution;
+pub mod mux;
 mod process;
 mod registry;
 mod runtime;

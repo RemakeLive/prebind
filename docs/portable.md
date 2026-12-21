@@ -100,6 +100,11 @@ with unsafe code forbidden in the module. Offline export parses signatures
 and declarations without building or executing bodies, and does not include
 implementation code in the artifact.
 
+For an explicitly [multiplexed provider](mux.md), `#[link::export(concurrency = "parallel")]`
+records a stateless scheduling guarantee. It can also annotate a concrete
+specialization. Unmarked methods remain exclusive, and named resource
+operations and lifecycle methods cannot be marked parallel in artifacts.
+
 ## Artifact and source rules
 
 - The artifact has separate format, wire protocol, library major, and SemVer

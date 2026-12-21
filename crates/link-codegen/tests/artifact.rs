@@ -5,6 +5,57 @@ use link_codegen::{
     diff, export, Artifact, Case, Definition, DefinitionKind, Payload, Primitive, Shape,
 };
 
+#[test]
+fn explicit_parallel_metadata_is_preserved_selected_and_diffed() -> std::io::Result<()> {
+    let source = r#"
+        #[link::exports(name="tasks", version=1, api=Tasks)] pub mod tasks {
+            #[link::export(concurrency="parallel")]
+            pub fn add(value: u64) -> u64 { value + 1 }
+            #[link::export]
+            pub fn state() -> u64 { 0 }
+            #[link::export(name=number, ty=u64, concurrency="parallel")]
+            #[link::export(name=text, ty=String)]
+            pub fn echo<T>(value: T) -> T { value }
+        }
+    "#;
+    let artifact = link_codegen::export(source, "Tasks", "1.0.0")?;
+    assert_eq!(
+        artifact
+            .methods
+            .iter()
+            .filter(|method| method.parallel)
+            .map(|method| method.name.as_str())
+            .collect::<Vec<_>>(),
+        ["add", "number"]
+    );
+    let generated = artifact.select_methods(&["number", "state"])?.generate()?;
+    assert!(generated.contains(r#"LINK_PARALLEL_METHODS: &[&str] = &["number"]"#));
+    let exclusive = link_codegen::export(
+        &source.replace("concurrency=\"parallel\"", "concurrency=\"exclusive\""),
+        "Tasks",
+        "1.0.1",
+    )?;
+    assert_eq!(artifact.contract()?, exclusive.contract()?);
+    assert!(link_codegen::diff(&artifact, &exclusive)?
+        .iter()
+        .any(|change| change.breaking));
+    assert!(!link_codegen::diff(&exclusive, &artifact)?
+        .iter()
+        .any(|change| change.breaking));
+    for invalid in [
+        "concurrency=\"automatic\"",
+        "concurrency=\"parallel\", concurrency=\"exclusive\"",
+    ] {
+        assert!(link_codegen::export(
+            &source.replacen("concurrency=\"parallel\"", invalid, 1),
+            "Tasks",
+            "1.0.0"
+        )
+        .is_err());
+    }
+    Ok(())
+}
+
 const SOURCE: &str = include_str!("../../../examples/portable/src/lib.rs");
 const GOLDEN: &[u8] = include_bytes!("../../../examples/portable/users.golden.json");
 const EXPORTS: &str = include_str!("../../../examples/portable/src/math.rs");

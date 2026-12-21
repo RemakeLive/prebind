@@ -885,6 +885,11 @@ pub fn exports(attr: TokenStream, input: TokenStream) -> TokenStream {
         } = exports;
         let api = &interface.ident;
         let provider = format_ident!("{api}Provider");
+        let parallel: Vec<_> = methods
+            .iter()
+            .filter(|method| method.parallel)
+            .map(|method| method.signature.ident.to_string())
+            .collect();
         let methods = methods.iter().map(|method| {
             let exports::Method {
                 signature,
@@ -892,6 +897,7 @@ pub fn exports(attr: TokenStream, input: TokenStream) -> TokenStream {
                 arguments,
                 specialization,
                 transport,
+                ..
             } = method;
             let specialization = specialization.as_ref().map(|ty| quote!(::<#ty>));
             let call = quote!(self::#function #specialization (#(#arguments),*));
@@ -907,6 +913,7 @@ pub fn exports(attr: TokenStream, input: TokenStream) -> TokenStream {
         items.extend([
             syn::Item::Trait(interface.clone()),
             syn::parse_quote!(pub struct #provider;),
+            syn::parse_quote!(pub const LINK_PARALLEL_METHODS: &[&str] = &[#(#parallel),*];),
             syn::parse_quote!(impl #api for #provider { #(#methods)* }),
         ]);
         quote!(#module)

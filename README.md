@@ -65,7 +65,8 @@ separate, import-free probe, not a general provider loader.
   smoke prints the same report in both builds; the WebView adds previews,
   typed SQLite history, and optional live module replacement.
 - **Async and live state:** [`link-live`](docs/live.md) adds a worker for
-  generated clients, [typed pull-based IPC streams](docs/streams.md), and
+  generated clients, [typed pull-based IPC streams](docs/streams.md),
+  [opt-in multiplexed IPC](docs/mux.md), and
   [named modular reload](docs/modules.md) over pinned providers. Run
   `cargo link dev modules examples/live/modules.toml --once` for a Rust-only
   run. Without `--once` it watches edits and builds in the background;

@@ -83,7 +83,20 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
                     true,
                     format!("method signature or argument order changed: {name}"),
                 );
-            } else if *method != *next {
+            }
+            if method.parallel != next.parallel {
+                push(
+                    method.parallel,
+                    format!("parallel scheduling policy changed: {name}"),
+                );
+            }
+            if method.docs != next.docs
+                || method
+                    .params
+                    .iter()
+                    .zip(&next.params)
+                    .any(|(a, b)| a.docs != b.docs)
+            {
                 docs_changed = true;
             }
         } else {

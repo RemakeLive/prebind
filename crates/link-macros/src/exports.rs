@@ -21,6 +21,7 @@ pub(crate) struct Method {
     pub(crate) arguments: Vec<Ident>,
     pub(crate) specialization: Option<Type>,
     pub(crate) transport: bool,
+    pub(crate) parallel: bool,
 }
 
 pub(crate) fn marker(path: &Path, name: &str) -> bool {
@@ -48,6 +49,7 @@ pub(crate) fn lower(options: &syn::MetaList, mut module: ItemMod) -> syn::Result
     let version = options.version;
     let mut environment = Environment::default();
     let mut occupied = BTreeSet::from([api.to_string()]);
+    occupied.insert("LINK_PARALLEL_METHODS".into());
     occupied
         .extend(["Provider", "Client", "Service", "Direct"].map(|suffix| format!("{api}{suffix}")));
     for item in items.iter() {
@@ -137,7 +139,12 @@ pub(crate) fn lower(options: &syn::MetaList, mut module: ItemMod) -> syn::Result
                 function.attrs.retain(|attr| !marker(attr.path(), "export"));
                 docs(&function.attrs)?;
                 let parameter = generic(function)?;
-                for (method_name, ty) in exports {
+                for Export {
+                    name: method_name,
+                    ty,
+                    parallel,
+                } in exports
+                {
                     let (name, mut ty) = match (parameter, method_name, ty) {
                         (None, None, None) => (function.sig.ident.clone(), None),
                         (Some(_), Some(name), Some(ty)) => (name, Some(ty)),
@@ -164,6 +171,7 @@ pub(crate) fn lower(options: &syn::MetaList, mut module: ItemMod) -> syn::Result
                         .push(TraitItem::Fn(parse_quote!(#(#attrs)* #signature;)));
                     methods.push(Method {
                         specialization: ty,
+                        parallel,
                         ..method
                     });
                     if methods.len() > MAX_METHODS {
@@ -292,6 +300,7 @@ impl Environment {
             function: function.sig.ident.clone(),
             specialization: None,
             transport,
+            parallel: false,
         })
     }
 
@@ -534,28 +543,49 @@ fn configuration(options: &syn::MetaList) -> syn::Result<Configuration> {
     }
 }
 
-fn specialization(attr: &Attribute) -> syn::Result<(Option<Ident>, Option<Type>)> {
+#[derive(Default)]
+struct Export {
+    name: Option<Ident>,
+    ty: Option<Type>,
+    parallel: bool,
+}
+
+fn specialization(attr: &Attribute) -> syn::Result<Export> {
     if matches!(attr.meta, Meta::Path(_)) {
-        return Ok((None, None));
+        return Ok(Export::default());
     }
-    let (mut name, mut ty) = (None, None);
+    let mut spec = Export::default();
+    let mut concurrency = None;
     attr.parse_nested_meta(|meta| {
-        if meta.path.is_ident("name") && name.is_none() {
-            name = Some(meta.value()?.parse()?);
-        } else if meta.path.is_ident("ty") && ty.is_none() {
-            ty = Some(meta.value()?.parse()?);
+        if meta.path.is_ident("name") && spec.name.is_none() {
+            spec.name = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("ty") && spec.ty.is_none() {
+            spec.ty = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("concurrency") && concurrency.is_none() {
+            let value: LitStr = meta.value()?.parse()?;
+            concurrency = Some(match value.value().as_str() {
+                "parallel" => true,
+                "exclusive" => false,
+                _ => {
+                    return Err(Error::new_spanned(
+                        value,
+                        "expected parallel or exclusive concurrency",
+                    ))
+                }
+            });
         } else {
-            return Err(meta.error("expected one name and one concrete ty"));
+            return Err(meta.error("expected unique name, ty or concurrency options"));
         }
         Ok(())
     })?;
-    if name.is_none() || ty.is_none() {
+    if spec.name.is_some() != spec.ty.is_some() {
         return Err(Error::new_spanned(
             attr,
             "specializations require name and ty",
         ));
     }
-    Ok((name, ty))
+    spec.parallel = concurrency.unwrap_or(false);
+    Ok(spec)
 }
 
 fn imports(tree: &UseTree, prefix: &str, names: &mut BTreeSet<String>) -> syn::Result<()> {

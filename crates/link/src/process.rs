@@ -71,6 +71,38 @@ pub fn digest(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+pub(crate) fn spawn_pinned(path: &Path, pin: &str) -> Result<Child> {
+    if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "expected a SHA-256 hex pin",
+        ));
+    }
+    let path = path.canonicalize()?;
+    if !fs::metadata(&path)?.is_file() || !digest(&path)?.eq_ignore_ascii_case(pin) {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "executable pin mismatch or non-file",
+        ));
+    }
+    Command::new(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+}
+
+pub(crate) fn reap(mut child: Child, grace: Duration) {
+    let end = Instant::now() + grace;
+    while Instant::now() < end {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 pub(crate) struct Remote {
     child: Option<Child>,
     requests: Option<SyncSender<(Packet, Vec<u8>)>>,
@@ -83,23 +115,7 @@ impl Remote {
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
             return Err(io::Error::new(ErrorKind::InvalidInput, "invalid timeout"));
         }
-        if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "expected a SHA-256 hex pin",
-            ));
-        }
-        let path = path.canonicalize()?;
-        if !fs::metadata(&path)?.is_file() || !digest(&path)?.eq_ignore_ascii_case(pin) {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                "executable pin mismatch or non-file",
-            ));
-        }
-        let mut child = Command::new(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+        let mut child = spawn_pinned(path, pin)?;
         let mut input = child.stdin.take().expect("piped stdin");
         let mut output = child.stdout.take().expect("piped stdout");
         let (request_tx, request_rx) = mpsc::sync_channel::<(Packet, Vec<u8>)>(1);
@@ -129,8 +145,7 @@ impl Remote {
                 }
             });
         if let Err(e) = worker {
-            let _ = child.kill();
-            let _ = child.wait();
+            reap(child, Duration::ZERO);
             return Err(e);
         }
         Ok(Self {
@@ -173,20 +188,15 @@ impl Remote {
 
     pub(crate) fn stop(&mut self, graceful: bool) {
         drop(self.requests.take());
-        let Some(mut child) = self.child.take() else {
+        let Some(child) = self.child.take() else {
             return;
         };
-        if graceful {
-            let end = Instant::now() + self.timeout.min(Duration::from_millis(100));
-            while Instant::now() < end {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
+        let grace = if graceful {
+            self.timeout.min(Duration::from_millis(100))
+        } else {
+            Duration::ZERO
+        };
+        reap(child, grace);
     }
 }
 

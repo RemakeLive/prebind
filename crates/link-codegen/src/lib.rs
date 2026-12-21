@@ -105,6 +105,12 @@ pub struct Function {
     pub docs: Vec<String>,
     pub params: Vec<Member>,
     pub output: Shape,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parallel: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +255,11 @@ impl Artifact {
             format!("{}Direct", self.api),
             format!("{}Service", self.api),
         ]);
+        if self.methods.iter().any(|method| method.parallel)
+            && !names.insert("LINK_PARALLEL_METHODS".into())
+        {
+            return Err(invalid("API collides with the mux allowlist constant"));
+        }
         let mut definitions = BTreeMap::new();
         for definition in &self.types {
             type_name(&definition.name)?;
@@ -299,6 +310,24 @@ impl Artifact {
             }
         }
         resource::validate(self, &mut names, &definitions)?;
+        let parallel: BTreeSet<_> = self
+            .methods
+            .iter()
+            .filter(|method| method.parallel)
+            .map(|method| method.name.as_str())
+            .collect();
+        if self.resources.iter().any(|resource| {
+            parallel.contains(resource.constructor.method.as_str())
+                || parallel.contains(resource.close.as_str())
+                || resource
+                    .methods
+                    .iter()
+                    .any(|method| parallel.contains(method.method.as_str()))
+        }) {
+            return Err(invalid(
+                "resource lifecycle and operations cannot be parallel",
+            ));
+        }
         pipeline::validate(self, &names, &definitions)?;
         Ok(definitions)
     }

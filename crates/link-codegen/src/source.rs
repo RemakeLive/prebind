@@ -32,6 +32,7 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
             return Err(invalid("only #![forbid(unsafe_code)] is supported"));
         }
     }
+    let mut parallel = BTreeSet::new();
     let items = if let [Item::Mod(module)] = file.items.as_slice() {
         let mut module = module.clone();
         let exported = module
@@ -43,6 +44,13 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
             return Err(invalid("expected link::exports(name, version, api)"));
         };
         let exports = exports::lower(&options, module).map_err(syntax)?;
+        parallel.extend(
+            exports
+                .methods
+                .iter()
+                .filter(|method| method.parallel)
+                .map(|method| method.signature.ident.to_string()),
+        );
         let (_, mut items) = exports.module.content.expect("validated inline module");
         items.retain(|item| !matches!(item, Item::Fn(_)));
         items.push(Item::Trait(exports.interface));
@@ -167,7 +175,11 @@ pub fn export(source: &str, api: &str, package_version: &str) -> io::Result<Arti
     let methods = decl
         .items
         .iter()
-        .map(|item| compiler.method(item))
+        .map(|item| {
+            let mut method = compiler.method(item)?;
+            method.parallel = parallel.contains(&method.name);
+            Ok(method)
+        })
         .collect::<io::Result<_>>()?;
     let artifact = Artifact {
         format: FORMAT,
@@ -438,6 +450,7 @@ impl Source<'_> {
             docs: documentation(&method.attrs, &[])?,
             params,
             output: self.shape(value, 0)?,
+            parallel: false,
         })
     }
 

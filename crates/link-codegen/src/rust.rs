@@ -7,6 +7,19 @@ pub(super) fn generate(artifact: &Artifact) -> io::Result<String> {
     let mut out = String::new();
     definitions(artifact, &mut out, false);
     interface(artifact, &mut out, false);
+    if artifact.methods.iter().any(|method| method.parallel) {
+        let names: Vec<_> = artifact
+            .methods
+            .iter()
+            .filter(|method| method.parallel)
+            .map(|method| method.name.as_str())
+            .collect();
+        writeln!(
+            out,
+            "pub const LINK_PARALLEL_METHODS: &[&str] = &{names:?};"
+        )
+        .unwrap();
+    }
     super::resource::generate(artifact, &mut out, false);
     super::pipeline::generate(artifact, &mut out);
     checked_source(out)

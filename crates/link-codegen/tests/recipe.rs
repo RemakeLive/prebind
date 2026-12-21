@@ -2,6 +2,26 @@
 
 use link_codegen::{diff, recipe, Artifact};
 
+#[test]
+fn portable_artifact_refuses_parallel_resource_methods() -> std::io::Result<()> {
+    let recipe = link_codegen::recipe("format = 1\nadapters = [\"sqlite@1\"]")?;
+    for name in ["db_open", "db_execute", "db_close"] {
+        let mut artifact = recipe.artifact.clone();
+        artifact
+            .methods
+            .iter_mut()
+            .find(|method| method.name == name)
+            .unwrap()
+            .parallel = true;
+        assert!(artifact
+            .contract()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot be parallel"));
+    }
+    Ok(())
+}
+
 const STUDIO: &str = include_str!("../../../recipes/studio.toml");
 const MEDIA: &str = include_str!("../../../recipes/media.toml");
 const WORKBENCH: &str = include_str!("../../../recipes/workbench.toml");

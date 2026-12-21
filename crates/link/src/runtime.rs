@@ -24,6 +24,7 @@ enum Backend {
     InvalidLocal(io::Error),
     Remote(Remote),
     Binary(Box<dyn BinaryTransport>),
+    Multiplexed(Box<dyn BinaryTransport>),
     Closed,
 }
 
@@ -96,6 +97,10 @@ impl Runtime {
     ) -> Result<Self> {
         contract.normalize()?;
         Ok(Self::new(contract, Backend::Binary(Box::new(transport))))
+    }
+
+    pub(crate) fn from_mux(contract: Contract, transport: impl BinaryTransport + 'static) -> Self {
+        Self::new(contract, Backend::Multiplexed(Box::new(transport)))
     }
 
     #[doc(hidden)]
@@ -190,6 +195,10 @@ impl Runtime {
             Backend::Binary(transport) => transport
                 .exchange(&self.request)
                 .map(|reply| self.reply = reply),
+            Backend::Multiplexed(transport) => {
+                self.reply = transport.exchange(&self.request)?;
+                Ok(())
+            }
             Backend::InvalidLocal(error) => return Err(invalid(error.to_string())),
             Backend::Closed => return Err(ErrorKind::BrokenPipe.into()),
         };
@@ -205,7 +214,7 @@ impl Runtime {
             Err(error) => {
                 match &mut self.backend {
                     Backend::Remote(remote) => remote.stop(false),
-                    Backend::Binary(_) => self.backend = Backend::Closed,
+                    Backend::Binary(_) | Backend::Multiplexed(_) => self.backend = Backend::Closed,
                     _ => {}
                 }
                 Err(error)
@@ -218,7 +227,7 @@ impl Runtime {
         if let Backend::InvalidLocal(error) = &self.backend {
             return Err(invalid(error.to_string()));
         }
-        if let Backend::Binary(_) = &self.backend {
+        if let Backend::Binary(_) | Backend::Multiplexed(_) = &self.backend {
             return Err(io::Error::new(
                 ErrorKind::Unsupported,
                 "dynamic calls are not available on this transport",
@@ -227,7 +236,7 @@ impl Runtime {
         let method = check_input(&self.contract, name, &args)?;
         match &mut self.backend {
             Backend::InvalidLocal(error) => Err(invalid(error.to_string())),
-            Backend::Binary(_) => Err(ErrorKind::Unsupported.into()),
+            Backend::Binary(_) | Backend::Multiplexed(_) => Err(ErrorKind::Unsupported.into()),
             Backend::Closed => Err(ErrorKind::BrokenPipe.into()),
             Backend::Local(service) => check_output(method, service.dispatch(name, args)?),
             Backend::Remote(remote) => {

@@ -25,6 +25,16 @@ pub fn lookup(value: u64) -> Result<detail::Payload, detail::LookupError> {
     Ok(detail::Payload { id: value, names: vec![Some("ok".into()), None] })
 }
 pub fn roundtrip(value: detail::Payload) -> detail::Payload { value }
+/// Public DTO renamed from its declaration module.
+pub use crate::detail::Payload as ImportedPayload;
+/// Bytes retain the portable alias and use byte codecs.
+pub type Blob = Vec<u8>;
+pub type Blobs = Vec<Blob>;
+pub type ErrorAlias = detail::LookupError;
+/// Preserve operation documentation on a renamed DTO.
+pub fn alias_roundtrip(value: ImportedPayload) -> Result<ImportedPayload, ErrorAlias> { Ok(value) }
+pub fn alias_blob(bytes: Blob) -> Blob { bytes }
+pub fn alias_blobs(values: Blobs) -> Blobs { values }
 pub fn marker() { std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/evaluated"), "no").unwrap(); }
 "#;
 const DETAIL: &str = r#"
@@ -128,7 +138,7 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
     let source = temp.join("source");
     fs::create_dir(&source)?;
     fs::create_dir(source.join("src"))?;
-    fs::write(source.join("Cargo.toml"), "[package]\nname = \"sample-source\"\nversion = \"0.2.0\"\nedition = \"2021\"\n[workspace]\n")?;
+    fs::write(source.join("Cargo.toml"), "[package]\nname = \"sample-source\"\nversion = \"0.2.0\"\nedition = \"2021\"\n[workspace]\n[features]\nextra = []\nwith-mode = []\n")?;
     fs::write(source.join("src/lib.rs"), SOURCE)?;
     fs::write(source.join("src/detail.rs"), DETAIL)?;
     fs::write(
@@ -144,6 +154,7 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
                 .current_dir(&temp)
                 .arg("wrap")
                 .arg(source.join("Cargo.toml"))
+                .args(["--features", "extra,with-mode"])
                 .args(["--specialize", "echo=u64", "--out"])
                 .arg(output),
         )
@@ -169,12 +180,17 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         "pointer",
         "iteration",
         "unbound",
-        "imports and reexports",
+        "only explicit public crate-local type renames",
         "Counter::increment",
     ] {
         assert!(report.contains(label), "{label}: {report}");
     }
     let contract = fs::read_to_string(a.join("contract.json"))?;
+    assert!(contract.contains("Public DTO renamed"));
+    assert!(contract.contains("Preserve operation documentation"));
+    assert!(
+        fs::read_to_string(a.join("Cargo.toml"))?.contains("features = [\"extra\", \"with-mode\"]")
+    );
     for label in [
         "async_function",
         "iteration",
@@ -189,6 +205,37 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("LINK-E108"));
     assert!(a.join("Cargo.toml").is_file());
+    for features in ["extra,extra", "extra,missing", "dep:extra", "extra,"] {
+        let output = command(
+            Command::new(CLI)
+                .current_dir(&temp)
+                .arg("wrap")
+                .arg(source.join("Cargo.toml"))
+                .args(["--features", features, "--out"])
+                .arg(temp.join("bad")),
+        )?;
+        assert!(!output.status.success(), "{features}");
+        assert!(!temp.join("bad").exists());
+    }
+    fs::write(source.join("src/lib.rs"), format!("{SOURCE}\npub type LoopA = LoopB;\npub type LoopB = LoopA;\npub fn cycle(a: LoopA) -> LoopA {{ a }}\npub use crate::detail::leaf as NotAType;\npub fn unresolved(a: NotAType) -> NotAType {{ a }}"))?;
+    let malformed = temp.join("malformed");
+    ok(wrap(&malformed)?);
+    let report = fs::read_to_string(malformed.join("compatibility.json"))?;
+    assert!(report.contains("recursive or deeply nested DTO"));
+    assert!(report.contains("reexport target is not a supported public crate-local type"));
+    let mut expansive = String::from("pub type Wide0 = Vec<u8>;\n");
+    for i in 1..6 {
+        let tuple = vec![format!("Wide{}", i - 1); 12].join(", ");
+        expansive.push_str(&format!("pub type Wide{i} = ({tuple});\n"));
+    }
+    expansive.push_str("pub fn huge(a: Wide5) -> Wide5 { a }\n");
+    fs::write(source.join("src/lib.rs"), format!("{SOURCE}\n{expansive}"))?;
+    let wide = temp.join("expansive");
+    let failure = wrap(&wide)?;
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("expansion budget"));
+    assert!(!wide.exists());
+    fs::write(source.join("src/lib.rs"), SOURCE)?;
     let name = temp.join("consumer-root");
     fs::create_dir(&name)?;
     fs::create_dir(name.join("src"))?;
@@ -229,6 +276,10 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         match api.lookup(0)? { Err(LookupError::Missing { id: 0 }) => {}, _ => panic!("missing typed error") }
         let value = api.lookup(41)?.unwrap();
         assert_eq!(api.roundtrip(value.clone())?, value);
+        assert_eq!(api.alias_roundtrip(value.clone())?.unwrap(), value);
+        assert_eq!(api.alias_blob(link::Bytes(vec![1, 2]))?.as_ref(), &[1, 2]);
+        let blobs = vec![link::Bytes(vec![1, 2]), link::Bytes(vec![3])];
+        assert_eq!(api.alias_blobs(blobs.clone())?, blobs);
         assert!(matches!(CounterHandle::new(&mut api, 0)?, Err(LookupError::Bad(_))));
         let mut counter = CounterHandle::new(&mut api, 40)?.unwrap();
         assert_eq!(counter.increment(2)?, 42);
@@ -238,6 +289,20 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         api.detail_counter_close(id.clone())?;
         assert!(api.detail_counter_read(id).is_err());
     "#,
+    )?;
+    consumer(
+        checkout,
+        &temp.join("lite-aliases"),
+        &target,
+        &a,
+        &provider,
+        true,
+        r#"
+        let value = api.lookup(41)?.unwrap();
+        assert_eq!(api.alias_roundtrip(value.clone())?.unwrap(), value);
+        assert_eq!(api.alias_blob(link::Bytes(vec![1, 2]))?.as_ref(), &[1, 2]);
+        assert_eq!(api.alias_blobs(vec![link::Bytes(vec![3])])?[0].as_ref(), &[3]);
+        "#,
     )?;
     assert!(!source.join("evaluated").exists());
     Ok(())

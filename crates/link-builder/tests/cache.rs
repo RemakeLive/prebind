@@ -878,6 +878,15 @@ fn aot_init_preserves_user_files() -> io::Result<()> {
     );
     assert!(!project.join("src/main.rs").exists());
     assert!(!fs::read_to_string(project.join("Cargo.toml"))?.contains("[build-dependencies]"));
+    let manifest = project.join("Cargo.toml");
+    let normal = fs::read_to_string(&manifest)?;
+    let fast = normal.replace("[\"micro\"]", "[\"fast-pin\", \"micro\"]");
+    assert_ne!(normal, fast);
+    fs::write(&manifest, &fast)?;
+    ok(f.cli(&project).arg("init").output()?);
+    assert_eq!(fs::read_to_string(&manifest)?, fast);
+    fs::write(&manifest, fast.replace("fast-pin", "standard-hello"))?;
+    rejected(f.cli(&project).arg("init").output()?, "conflicts");
     Ok(())
 }
 

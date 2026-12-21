@@ -27,6 +27,11 @@ uses the same typed MessagePack calls as Lite. Its JSON reader is limited to
 the hello schema: it rejects duplicate keys, non-ASCII text, invalid
 integers, and trailing data within the existing 1 MiB frame limit.
 
+To opt into the `sha2` file-digest backend while keeping the Micro handshake,
+set `features = ["micro", "fast-pin"]` on that dependency. This adds `sha2`
+to the normal graph but does not change which digest is checked, or when
+the executable pin is checked. Plain Micro and default Lite are unchanged.
+
 Default Lite uses `standard-hello` and keeps its existing dependencies. If
 features are unified and both are enabled, the standard backend takes
 precedence; use a standalone consumer graph to guarantee Micro's dependency

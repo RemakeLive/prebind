@@ -20,7 +20,7 @@ use link::serde::{Deserialize, Serialize};
 use link::{Contract, Field, Method, Type, Variant};
 
 pub use compare::{diff, Change};
-pub use recipe::{recipe, Recipe};
+pub use recipe::{named_recipe, recipe, Recipe};
 pub use resource::{Resource, ResourceMethod};
 pub use source::export;
 pub use wrap::{wrap_regex, wrap_rust, Compatibility, Wrapped};

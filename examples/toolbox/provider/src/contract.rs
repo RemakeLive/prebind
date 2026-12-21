@@ -20,6 +20,24 @@ pub struct UrlParts {
     pub fragment: Option<String>,
 }
 
+/// One operation in a bounded byte pipeline.
+#[link::data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByteStep {
+    Gzip,
+    Gunzip,
+    Zstd,
+    Unzstd,
+    Brotli,
+    Unbrotli,
+    Base64,
+    Unbase64,
+    Hex,
+    Unhex,
+    Sha256,
+    Blake3,
+}
+
 /// Bounded parsers, encoders and local protocol adapters.
 #[link::library(name = "toolbox", version = 1)]
 pub trait Toolbox {
@@ -57,4 +75,6 @@ pub trait Toolbox {
         message: String,
         timeout_ms: u32,
     ) -> Result<String>;
+    /// Apply one to sixteen operations in order, stopping at the first error.
+    fn pipeline_bytes(&mut self, bytes: Bytes, steps: Vec<ByteStep>) -> Result<Bytes>;
 }

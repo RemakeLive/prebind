@@ -146,20 +146,22 @@ pub fn wrap_regex(package: &Path, root: &Path, version: &str) -> io::Result<Wrap
             Err(error) => return Ok(Err(RegexError::Other(error.to_string()))),
         }};
         Ok(Ok(self.{field}.insert(expression, 1024 * 1024)?.into()))
-    "))?;
+    "), Vec::new())?;
     model.add(
         "regex_is_match",
         vec![handle(), member("haystack", text())],
         primitive(Primitive::Bool),
         format!("Ok(::link_wrap_source::Regex::is_match(self.{field}.get(id.into())?, &haystack))"),
+        Vec::new(),
     )?;
     model.add("regex_find", vec![handle(), member("haystack", text())], Shape::Optional(Box::new(text())),
-        format!("Ok(::link_wrap_source::Regex::find(self.{field}.get(id.into())?, &haystack).map(|matched| matched.as_str().to_owned()))"))?;
+        format!("Ok(::link_wrap_source::Regex::find(self.{field}.get(id.into())?, &haystack).map(|matched| matched.as_str().to_owned()))"), Vec::new())?;
     model.add(
         "regex_close",
         vec![handle()],
         unit(),
         format!("self.{field}.remove(id.into())?; Ok(())"),
+        Vec::new(),
     )?;
     model.resources.push((
         Resource {

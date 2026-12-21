@@ -3,6 +3,20 @@
 use link_codegen::{diff, recipe, Artifact};
 
 #[test]
+fn named_recipes_rekey_resources_without_changing_the_api() {
+    let spec = "format = 1\nadapters = [\"sqlite@1\", \"json@1\"]";
+    let result = link_codegen::named_recipe("storage", spec).unwrap();
+    assert_eq!(result.artifact.contract().unwrap().name, "storage");
+    assert_eq!(result.artifact.api, "Studio");
+    assert!(result.artifact.resources[0].id.starts_with("storage::"));
+    assert!(result.provider.contains("impl From<DatabaseId>"));
+    assert!(result.artifact.generate_lite().is_ok());
+    for bad in ["..", "Storage", "foo-bar", "self", "_hidden"] {
+        assert!(link_codegen::named_recipe(bad, spec).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn portable_artifact_refuses_parallel_resource_methods() -> std::io::Result<()> {
     let recipe = link_codegen::recipe("format = 1\nadapters = [\"sqlite@1\"]")?;
     for name in ["db_open", "db_execute", "db_close"] {

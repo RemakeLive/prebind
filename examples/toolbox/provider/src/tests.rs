@@ -3,6 +3,38 @@ use std::io::{Cursor, Read, Write};
 use super::*;
 
 #[test]
+fn byte_pipeline_roundtrips_and_stops_at_the_first_invalid_step() -> Result<()> {
+    use ByteStep::*;
+    let mut toolbox = Adapters(link_common::direct());
+    let input = Bytes([0, 1, 2, 255, 3].repeat(8000));
+    let encoded = toolbox.pipeline_bytes(input.clone(), vec![Gzip, Base64, Zstd, Brotli, Hex])?;
+    let decoded =
+        toolbox.pipeline_bytes(encoded, vec![Unhex, Unbrotli, Unzstd, Unbase64, Gunzip])?;
+    assert_eq!(decoded, input);
+    let sha = toolbox.sha256_digest(input.clone())?;
+    assert_eq!(
+        toolbox.pipeline_bytes(input.clone(), vec![Sha256, Blake3])?,
+        toolbox.blake3_digest(sha)?,
+    );
+    assert!(toolbox.pipeline_bytes(input.clone(), vec![]).is_err());
+    assert!(toolbox.pipeline_bytes(input, vec![Hex; 17]).is_err());
+    assert!(toolbox
+        .pipeline_bytes(Bytes(vec![255]), vec![Unbase64, Blake3])
+        .is_err());
+    assert!(toolbox
+        .pipeline_bytes(Bytes(b"no gzip".to_vec()), vec![Gunzip, Hex])
+        .is_err());
+    assert!(toolbox
+        .pipeline_bytes(Bytes(vec![0; INPUT]), vec![Base64, Unbase64])
+        .is_err());
+    let compressed = zstd::stream::encode_all(&vec![0; INPUT + 1][..], 1)?;
+    assert!(toolbox
+        .pipeline_bytes(compressed.into(), vec![Unzstd, Sha256])
+        .is_err());
+    Ok(())
+}
+
+#[test]
 fn structured_input_budgets_reject_before_returning_values() -> Result<()> {
     let over = "<r>".repeat(DEPTH as usize + 1) + &"</r>".repeat(DEPTH as usize + 1);
     assert!(text::xml(&over).is_err());

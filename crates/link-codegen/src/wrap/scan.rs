@@ -40,6 +40,19 @@ pub(super) enum Item {
 pub(super) enum Decl {
     Struct(syn::ItemStruct),
     Enum(syn::ItemEnum),
+    Alias(syn::ItemType),
+    Reexport(syn::Path, Vec<Attribute>),
+}
+
+impl Decl {
+    pub fn docs(&self) -> Vec<String> {
+        docs(match self {
+            Self::Struct(decl) => &decl.attrs,
+            Self::Enum(decl) => &decl.attrs,
+            Self::Alias(decl) => &decl.attrs,
+            Self::Reexport(_, attrs) => attrs,
+        })
+    }
 }
 
 pub(super) struct Scan {
@@ -122,10 +135,27 @@ impl Scan {
                 ),
                 Syntax::Use(item) => {
                     imported(&item.tree, &mut module);
+                    if public(&item.vis)
+                        && item.leading_colon.is_none()
+                        && attributes(&item.attrs).is_ok()
+                    {
+                        if let Some((alias, path)) = reexport(&item.tree)
+                            .filter(|(alias, _)| crate::type_name(alias).is_ok())
+                        {
+                            if module
+                                .types
+                                .insert(alias, Decl::Reexport(path, item.attrs.clone()))
+                                .is_some()
+                            {
+                                return Err(invalid("duplicate public type"));
+                            }
+                            continue;
+                        }
+                    }
                     self.note(
                         module.qualified("<use>"),
                         "skipped",
-                        "imports and reexports are not resolved",
+                        "only explicit public crate-local type renames are resolved",
                     );
                     continue;
                 }
@@ -175,6 +205,11 @@ impl Scan {
                         return Err(invalid("duplicate public type"));
                     }
                 }
+                Syntax::Type(item) if item.generics.params.is_empty() && item.generics.where_clause.is_none() => {
+                    if module.types.insert(label, Decl::Alias(item)).is_some() {
+                        return Err(invalid("duplicate public type"));
+                    }
+                }
                 Syntax::Mod(item) if item.unsafety.is_none() => {
                     children.push((path, label, item));
                 }
@@ -183,7 +218,7 @@ impl Scan {
                     && item.defaultness.is_none() => {
                     module.items.push(Item::Impl(item));
                 }
-                _ => self.note(path, "unsupported", "aliases, traits, generic types, trait impls and extern declarations require manual adapters"),
+                _ => self.note(path, "unsupported", "traits, generic types, trait impls and extern declarations require manual adapters"),
             }
         }
         if self.modules.insert(name, module).is_some() {
@@ -220,6 +255,53 @@ impl Scan {
             reason: reason.into(),
         });
     }
+}
+
+fn reexport(tree: &syn::UseTree) -> Option<(String, syn::Path)> {
+    use syn::UseTree;
+    let UseTree::Path(root) = tree else {
+        return None;
+    };
+    if root.ident != "crate" {
+        return None;
+    }
+    let mut path = String::from("crate");
+    let mut tree = root.tree.as_ref();
+    while let UseTree::Path(part) = tree {
+        path.push_str("::");
+        path.push_str(&part.ident.to_string());
+        tree = &part.tree;
+    }
+    let UseTree::Rename(rename) = tree else {
+        return None;
+    };
+    if rename.ident == "self" || rename.rename == "_" {
+        return None;
+    }
+    path.push_str("::");
+    path.push_str(&rename.ident.to_string());
+    Some((rename.rename.to_string(), syn::parse_str(&path).ok()?))
+}
+
+pub(super) fn docs(attrs: &[Attribute]) -> Vec<String> {
+    attrs
+        .iter()
+        .filter_map(|attr| {
+            let Meta::NameValue(value) = &attr.meta else {
+                return None;
+            };
+            if !attr.path().is_ident("doc") {
+                return None;
+            }
+            let syn::Expr::Lit(expr) = &value.value else {
+                return None;
+            };
+            let Lit::Str(doc) = &expr.lit else {
+                return None;
+            };
+            Some(doc.value())
+        })
+        .collect()
 }
 
 pub(super) fn canonical_package(package: &Path) -> io::Result<()> {

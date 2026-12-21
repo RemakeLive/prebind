@@ -39,14 +39,18 @@ fn prepared_toolbox_aliases_use_one_pin_and_thread_local_session() -> io::Result
         "alias should reuse prepared provider"
     );
     success(cli(&["add", "markdown"], true)?);
+    success(cli(&["prepare", "pipeline"], true)?);
+    success(cli(&["add", "pipeline"], true)?);
     let metadata = fs::read_to_string(project.join("Cargo.toml"))?;
     assert!(metadata.contains("package.metadata.link.toolbox"));
     assert!(metadata.contains("csv_parse"));
     assert!(metadata.contains("markdown_render"));
+    assert!(metadata.contains("pipeline_bytes"));
     assert!(!metadata.contains("package.metadata.link.csv"));
     assert!(!metadata.contains("package.metadata.link.markdown"));
     let info = success(cli(&["info", "csv"], true)?);
     assert!(info.contains("method=csv_parse"));
+    assert!(info.contains("package_version=1.1.0"));
     assert!(!info.contains("method=markdown_render"));
     let fetch = cli(&["fetch", "markdown"], true)?;
     assert!(!fetch.status.success());
@@ -67,6 +71,10 @@ fn main() -> Result<()> {
     })?;
     let rendered = markdown::with(|api| api.markdown_render_ref("**ready**"))?;
     assert!(rendered.contains("<strong>ready</strong>"));
+    use pipeline::ByteStep::{Base64, Gzip, Gunzip, Unbase64};
+    let compressed = pipeline::with(|api| api.pipeline_bytes_ref(b"one session", vec![Gzip, Base64]))?;
+    let restored = pipeline::with(|api| api.pipeline_bytes(compressed, vec![Unbase64, Gunzip]))?;
+    assert_eq!(restored.as_ref(), b"one session");
     csv::reset()?;
     println!("one Toolbox session for the prepared aliases");
     Ok(())

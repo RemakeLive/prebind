@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -18,6 +18,7 @@ struct Options<'a> {
     requested: &'a str,
     manifest: Option<&'a Path>,
     out: Option<&'a Path>,
+    features: Option<&'a str>,
     specialize: BTreeMap<String, String>,
 }
 
@@ -31,6 +32,7 @@ impl<'a> Options<'a> {
             requested: cache::word(requested)?,
             manifest: None,
             out: None,
+            features: None,
             specialize: BTreeMap::new(),
         };
         while let [flag, arg, remainder @ ..] = rest {
@@ -41,6 +43,11 @@ impl<'a> Options<'a> {
                 Some("--out") if values.out.is_none() => values.out = Some(Path::new(arg)),
                 Some("--manifest-path") if values.manifest.is_none() => {
                     values.manifest = Some(Path::new(arg))
+                }
+                Some("--features") if values.features.is_none() => {
+                    let features = cache::word(arg)?;
+                    feature_names(features)?;
+                    values.features = Some(features);
                 }
                 Some("--specialize") if values.specialize.len() < 64 => {
                     let (name, ty) = cache::word(arg)?
@@ -70,7 +77,24 @@ impl<'a> Options<'a> {
 }
 
 fn options_error() -> io::Error {
-    invalid("expected wrap CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--out NEW_DIR] [--specialize function=TYPE]")
+    invalid("expected wrap CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--out NEW_DIR] [--features a,b for explicit local manifests] [--specialize function=TYPE]")
+}
+
+fn feature_names(features: &str) -> io::Result<BTreeSet<&str>> {
+    let mut seen = BTreeSet::new();
+    for name in features.split(',') {
+        if seen.len() == 16
+            || name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !seen.insert(name)
+        {
+            return Err(invalid("expected 1–16 distinct simple Cargo feature names"));
+        }
+    }
+    Ok(seen)
 }
 
 pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
@@ -81,7 +105,9 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     let local = requested
         .file_name()
         .is_some_and(|name| name == "Cargo.toml");
-    if (!local && !build::label(args.requested)) || (local && args.manifest.is_some()) {
+    if (!local && (!build::label(args.requested) || args.features.is_some()))
+        || (local && args.manifest.is_some())
+    {
         return Err(options_error());
     }
     let manifest = match (local, args.requested, args.manifest) {
@@ -90,12 +116,22 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         (false, _, explicit) => cwd.join(explicit.unwrap_or(Path::new("Cargo.toml"))),
     };
     let manifest = regular_manifest(&manifest)?;
-    let meta = metadata(&checkout, &manifest)?;
+    let meta = metadata(&checkout, &manifest, args.features)?;
     let package = source(
         &meta,
         &manifest,
         if local { None } else { Some(args.requested) },
     )?;
+    if let Some(requested) = args.features {
+        if !feature_names(requested)?
+            .iter()
+            .all(|name| package.features.contains(name))
+        {
+            return Err(invalid(
+                "requested feature missing from resolved local Cargo package",
+            ));
+        }
+    }
     let wrapped = if !local && args.requested == "regex" {
         if package.name != "regex"
             || package.registry != Some(CRATES_IO)
@@ -157,8 +193,9 @@ fn regular_manifest(path: &Path) -> io::Result<PathBuf> {
     build::regular_file(&parent.join("Cargo.toml"))
 }
 
-fn metadata(checkout: &Path, manifest: &Path) -> io::Result<Value> {
-    let mut child = build::tool("cargo", "CARGO")
+fn metadata(checkout: &Path, manifest: &Path, features: Option<&str>) -> io::Result<Value> {
+    let mut command = build::tool("cargo", "CARGO");
+    command
         .current_dir(checkout)
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "")
@@ -172,7 +209,11 @@ fn metadata(checkout: &Path, manifest: &Path) -> io::Result<Value> {
         ])
         .arg(manifest)
         .arg("--filter-platform")
-        .arg(build::host()?)
+        .arg(build::host()?);
+    if let Some(features) = features {
+        command.args(["--features", features]);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;

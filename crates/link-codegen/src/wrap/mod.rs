@@ -57,7 +57,7 @@ pub fn wrap_rust(
                     if specialize.is_some() {
                         used.insert(path.clone());
                     }
-                    let result = model.function(&mut context, module, &function.sig, specialize);
+                    let result = model.function(&mut context, module, function, specialize);
                     if let (Some(_), Err(error)) = (specialize, &result) {
                         return Err(invalid(format!("{path}: {error}")));
                     }
@@ -194,6 +194,7 @@ impl Model {
         params: Vec<Member>,
         output: Shape,
         body: String,
+        docs: Vec<String>,
     ) -> io::Result<()> {
         crate::identifier(name)?;
         if !self.names.insert(name.into()) {
@@ -215,7 +216,7 @@ impl Model {
         self.bodies.push(source);
         self.artifact.methods.push(Function {
             name: name.into(),
-            docs: Vec::new(),
+            docs,
             params,
             output,
             parallel: false,
@@ -228,9 +229,10 @@ impl Model {
         &mut self,
         context: &mut Context<'_>,
         module: &Module,
-        sig: &Signature,
+        function: &syn::ItemFn,
         specialize: Option<&str>,
     ) -> io::Result<()> {
+        let sig = &function.sig;
         safe(sig)?;
         let specialization =
             match (
@@ -271,7 +273,13 @@ impl Model {
         let path = module.qualified(&sig.ident.to_string());
         let call = format!("::link_wrap_source::{path}{generics}({args})");
         let body = returned(&output, &call);
-        self.add(&path.replace("::", "_"), params, output.shape, body)
+        self.add(
+            &path.replace("::", "_"),
+            params,
+            output.shape,
+            body,
+            scan::docs(&function.attrs),
+        )
     }
 
     fn constructor(
@@ -323,12 +331,14 @@ impl Model {
             params,
             output,
             format!("self.{field}.check_insert(0)?; {body}"),
+            scan::docs(&method.attrs),
         )?;
         self.add(
             &closed,
             vec![member("__wrap_id", Shape::Ref(id.clone()))],
             unit(),
             format!("self.{field}.remove(__wrap_id.into())?; Ok(())"),
+            Vec::new(),
         )?;
         self.add_handle(&id_name, &id);
         self.note(
@@ -377,7 +387,7 @@ impl Model {
             args
         );
         let body = returned(&output, &call);
-        self.add(&wire, params, output.shape, body)?;
+        self.add(&wire, params, output.shape, body, scan::docs(&method.attrs))?;
         resource.methods.push(resource_method(&name, &wire));
         Ok(())
     }

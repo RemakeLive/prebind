@@ -8,6 +8,38 @@ interpolate Rust supplied by users, discover crates, or fetch dependencies.
 The example provider uses the existing pinned resource engines; selecting a
 subset removes endpoints but does not prune that shared engine crate.
 
+## Compose standalone providers
+
+Select up to sixteen distinct groups in a format-1 TOML file:
+
+```toml
+format = 1
+
+[groups.media]
+adapters = ["png@1", "compression@1", "image-pipeline@1"]
+
+[groups.storage]
+adapters = ["sqlite@1", "json@1"]
+```
+
+```sh
+cargo link compose groups.toml --out target/composed
+cd target/composed/media
+cargo generate-lockfile --offline
+cargo build --locked --offline -j2
+```
+
+Each group is a standalone package with local path dependencies on the
+trusted checkout. It contains a provider, `contract.json`, `client.rs`, and
+`client-lite.rs`. The group name is the wire library ID; the generated Rust
+API is `Studio` in both groups. Names must be lowercase Rust module
+identifiers. Adapter versions must be allowlisted, and duplicate adapters
+within a group are rejected. Common-only groups omit the shared resource
+engines, and engine-only groups omit `link-common` as a direct dependency.
+Composition does not build or run the providers
+and will not replace an existing output directory. Review and pin the
+built executable before using `cargo link test contract.json EXE PIN`.
+
 ## Run the example
 
 From the repository root, with dependencies already cached:

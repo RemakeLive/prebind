@@ -10,10 +10,28 @@ pub struct Recipe {
     pub artifact: Artifact,
     /// Trusted provider adapter, included in the same module as the generated client.
     pub provider: String,
+    pub uses_common: bool,
+    pub uses_engines: bool,
 }
 
 /// Compile an allowlisted recipe without Cargo, discovery, or engine execution.
 pub fn recipe(source: &str) -> io::Result<Recipe> {
+    named_recipe("studio", source)
+}
+
+/// Compile a recipe under a distinct, validated wire library identity.
+pub fn named_recipe(library: &str, source: &str) -> io::Result<Recipe> {
+    if library.len() > 64
+        || !library.starts_with(|c: char| c.is_ascii_lowercase())
+        || !library
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(invalid(
+            "recipe library must be a lowercase Rust module identifier",
+        ));
+    }
+    super::identifier(library)?;
     bounded(source.len())?;
     let spec = source
         .parse::<DocumentMut>()
@@ -56,7 +74,7 @@ pub fn recipe(source: &str) -> io::Result<Recipe> {
             writeln!(declarations, "#[link::data] pub struct {id} {{ pub session: u64, pub slot: u32, pub generation: u64 }}").unwrap();
             resources.push(Resource {
                 name: name.into(),
-                id: format!("studio::{id}"),
+                id: format!("{library}::{id}"),
                 constructor: resource_method(ctor, ctor_method),
                 close: close.into(),
                 methods: adapter
@@ -77,7 +95,7 @@ pub fn recipe(source: &str) -> io::Result<Recipe> {
     }
     writeln!(
         declarations,
-        "#[link::library(name = \"studio\", version = 1)] pub trait Studio {{ {signatures} }}"
+        "#[link::library(name = {library:?}, version = 1)] pub trait Studio {{ {signatures} }}"
     )
     .unwrap();
     let mut artifact = export(&declarations, "Studio", "1.0.0")?;
@@ -134,7 +152,8 @@ pub fn direct() -> StudioDirect<Adapter> { StudioDirect(Adapter::default()) }
     for res in &artifact.resources {
         let id = res
             .id
-            .strip_prefix("studio::")
+            .split_once("::")
+            .map(|(_, id)| id)
             .expect("catalog resource ID");
         writeln!(provider, "
 impl From<{id}> for ::link_resources::{id} {{
@@ -163,7 +182,12 @@ impl From<::link_resources::{id}> for {id} {{
         .unwrap();
     }
     writeln!(provider, "}}").unwrap();
-    Ok(Recipe { artifact, provider })
+    Ok(Recipe {
+        artifact,
+        provider,
+        uses_common: use_common,
+        uses_engines: use_engines,
+    })
 }
 
 fn resource_method(name: &str, method: &str) -> ResourceMethod {

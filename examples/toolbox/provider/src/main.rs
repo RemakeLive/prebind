@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use chrono::{DateTime, SecondsFormat, Utc};
 use link::{Bytes, Result, Timestamp, Uuid};
 
-use contract::{Toolbox, ToolboxService, UrlParts, XmlSummary};
+use contract::{ByteStep, Toolbox, ToolboxService, UrlParts, XmlSummary};
 
 const INPUT: usize = 256 * 1024;
 const OUTPUT: usize = 384 * 1024;
@@ -199,6 +199,31 @@ impl Toolbox for Adapters {
         timeout_ms: u32,
     ) -> Result<String> {
         websocket::exchange(&endpoint, message, timeout_ms)
+    }
+    fn pipeline_bytes(&mut self, mut bytes: Bytes, steps: Vec<ByteStep>) -> Result<Bytes> {
+        if !(1..=16).contains(&steps.len()) {
+            return Err(bad("expected one to sixteen pipeline steps"));
+        }
+        bounded(bytes.len(), INPUT)?;
+        let text = |bytes: Bytes| String::from_utf8(bytes.0).map_err(parse_error);
+        for step in steps {
+            bytes = match step {
+                ByteStep::Gzip => self.gzip_compress(bytes)?,
+                ByteStep::Gunzip => self.gzip_decompress(bytes, GZIP as u32)?,
+                ByteStep::Zstd => self.zstd_compress(bytes)?,
+                ByteStep::Unzstd => self.zstd_decompress(bytes, INPUT as u32)?,
+                ByteStep::Brotli => self.brotli_compress(bytes)?,
+                ByteStep::Unbrotli => self.brotli_decompress(bytes, INPUT as u32)?,
+                ByteStep::Base64 => self.base64_encode(bytes)?.into_bytes().into(),
+                ByteStep::Unbase64 => self.base64_decode(text(bytes)?)?,
+                ByteStep::Hex => self.hex_encode(bytes)?.into_bytes().into(),
+                ByteStep::Unhex => self.hex_decode(text(bytes)?)?,
+                ByteStep::Sha256 => self.sha256_digest(bytes)?,
+                ByteStep::Blake3 => self.blake3_digest(bytes)?,
+            };
+            bounded(bytes.len(), INPUT)?;
+        }
+        Ok(bytes)
     }
 }
 

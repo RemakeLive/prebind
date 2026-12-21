@@ -199,10 +199,19 @@ fn init_existing(path: &Path, requested: Option<Profile>) -> io::Result<()> {
                         .get("features")
                         .and_then(Item::as_array)
                         .is_some_and(|features| {
-                            features
-                                .iter()
-                                .map(|feature| feature.as_str())
-                                .eq([Some("micro")])
+                            let mut micro = false;
+                            let mut fast_pin = false;
+                            features.iter().all(|feature| match feature.as_str() {
+                                Some("micro") if !micro => {
+                                    micro = true;
+                                    true
+                                }
+                                Some("fast-pin") if !fast_pin => {
+                                    fast_pin = true;
+                                    true
+                                }
+                                _ => false,
+                            }) && micro
                         }))
                 && dep.get("optional").and_then(Item::as_bool) != Some(true);
             if !compatible {

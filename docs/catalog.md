@@ -49,6 +49,17 @@ installed selection without executing the provider.
 | `zip`, `tar` | List names only; no extraction, links, traversal, special files or extended TAR entries |
 | `hex`, `base64`, `blake3`, `sha256` | Encode/decode bytes or return the binary digest |
 | `websocket` | Exchange one text message with an explicitly named numeric loopback endpoint |
+| `pipeline` | Apply up to sixteen compression, encoding, or digest steps to bytes in a single call |
+
+Toolbox 1.1.0 adds `pipeline_bytes`. Use `cargo link prepare pipeline` and
+`cargo link add pipeline`. If your project already trusts a prepared Toolbox
+1.0.0 mapping, review `cargo link prepare pipeline --refresh` and then
+`cargo link update toolbox --apply` before selecting the new alias.
+Pass an ordered `Vec<pipeline::ByteStep>`; for example, `Gzip` then `Base64`,
+or `Unbase64` then `Gunzip`. Empty pipelines and invalid text decodes are
+rejected. Input and every returned step value are capped at 256 KiB;
+decompression runs with that cap (128 KiB for gzip). Errors stop the
+pipeline and return no partial output.
 
 `studio` remains separate, with `sqlite`, `image`, `http`, `regex`, and `wav`
 aliases. `webview` remains its own provider.

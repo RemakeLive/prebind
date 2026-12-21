@@ -24,6 +24,8 @@ Every fresh build and edit ran a pinned provider and checked the changed
 answer. The store was already populated; enabling it does not imply a hit.
 One no-store no-change build took 1270 ms. Generation, provider compilation,
 CLI checks and execution are outside the timed build.
+The strict Forge Micro unit-test run also passed all 11 tests:
+`forge test --offline --locked --no-llvm-fallback -p link-lite --no-default-features --features micro -j2`.
 
 ## Desktop smoke workload
 
@@ -45,6 +47,16 @@ Launch-to-exit includes cleanup, not just provider startup. The small client
 executables exclude provider binaries and system libraries. Preparing the
 providers is a real cost paid separately; these are **consumer** build times.
 
+A [separate Linux run](footprint.jsonl) sampled the summed process-tree RSS
+every 40 ms, including build and web subprocesses. Build peaks in KiB were
+203188 (Micro), 447636 (Lite), 583832 (Standard) and 1465828 (direct).
+Launch peaks were much closer: 346676 to 393524 KiB. These are single-run
+estimates: shared pages count more than once and short peaks may be missed.
+The Micro release bundle contained a 931336-byte application and 11901224
+bytes of providers, 12898695 bytes in all including indexes and metadata.
+This excludes system libraries. The bundle index was
+`305ad4be4087352d00c74c24851d7ed12945d840b217d3bedcdfebe0a68e77b8`.
+
 ## Startup and direct rustc experiment
 
 For the same 1,117,344-byte Math executable as in `iteration.json`, median
@@ -54,6 +66,9 @@ each spawn took 0.98 vs 4.37 ms; binding took 45 vs 42 microseconds.
 This is consistent with hashing accounting for most of the difference.
 The probe warms the file and **is not** an extra component to add to verified
 spawn. Both variants verify again on every spawn. Three warmups, 21 samples.
+With [Micro plus `fast-pin`](startup-fast.csv), the same probe took 1.05 ms
+and verified spawn took 2.28 ms. This opts into `sha2` dependencies instead
+of preserving Micro's single normal dependency. No verification is skipped.
 
 [Local rlib experiment](rlib.json): compile the same application with direct
 `rustc --extern` and the exact two rlibs from Cargo's own build, alternating
@@ -75,6 +90,8 @@ bun tooling/bench/iteration.ts "$cli" "$MATH_EXE" "$PIN"
 bun tooling/bench/rlib.ts "$ITERATION_PROJECT" "$MATH_EXE" "$PIN"
 "$cli" bench startup "$MATH_EXE" "$PIN"
 xvfb-run -a bun tooling/bench/desktop.ts "$cli"
+# DESKTOP_PROJECT is the parent target/desktop-XXXXXX from the preceding run.
+xvfb-run -a bun tooling/bench/footprint.ts "$DESKTOP_PROJECT"
 ```
 
 Requires Rustup, Bun, Forge, the offline dependencies and Linux development

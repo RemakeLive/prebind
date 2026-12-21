@@ -84,6 +84,14 @@ fn typed_catalog_matches_known_parser_and_encoder_results() -> io::Result<()> {
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
     );
     assert_eq!(api.sha256_digest_ref(b"x")?.len(), 32);
+    use contract::ByteStep::*;
+    let encoded = api.pipeline_bytes_ref(b"typed IPC", vec![Brotli, Base64])?;
+    assert_eq!(
+        api.pipeline_bytes(encoded, vec![Unbase64, Unbrotli])?
+            .as_ref(),
+        b"typed IPC"
+    );
+    assert!(api.pipeline_bytes_ref(&[255], vec![Unhex]).is_err());
     let blob = api.brotli_compress_ref(b"abc")?;
     assert!(api.brotli_decompress_ref(&blob, 2).is_err());
     assert_eq!(&*api.brotli_decompress_ref(&blob, 3)?, b"abc");

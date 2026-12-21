@@ -189,13 +189,18 @@ impl<'a> Context<'a> {
         ty: &Type,
         specialize: Specialization<'_>,
     ) -> io::Result<Plan> {
-        if let Type::Path(ty) = ty {
-            if self
-                .path(&ty.path, module)
-                .and_then(|name| self.declaration(&name))
-                .is_some_and(|decl| matches!(decl, Decl::Enum(_)))
+        let plan = self.plan(module, ty, specialize, false, 0)?;
+        let mut shape = &plan.shape;
+        while let Shape::Ref(id) = shape {
+            match self
+                .built
+                .values()
+                .find(|(def, _)| &def.id == id)
+                .map(|(def, _)| &def.kind)
             {
-                return self.plan(module, &Type::Path(ty.clone()), specialize, false, 0);
+                Some(DefinitionKind::Enum(_)) => return Ok(plan),
+                Some(DefinitionKind::Alias(inner)) => shape = inner,
+                _ => break,
             }
         }
         Err(invalid(
@@ -324,13 +329,23 @@ impl<'a> Context<'a> {
                 ));
             }
             let module = &self.modules[scope];
-            let result = match self
+            let declaration = self
                 .declaration(path)
                 .expect("resolved declaration")
-                .clone()
-            {
-                Decl::Struct(decl) => self.record(module, &decl, path, name, depth),
-                Decl::Enum(decl) => self.enumeration(module, &decl, path, name, depth),
+                .clone();
+            let result = match &declaration {
+                Decl::Struct(decl) => self.record(module, decl, path, name, depth),
+                Decl::Enum(decl) => self.enumeration(module, decl, path, name, depth),
+                Decl::Alias(decl) => self
+                    .plan(module, &decl.ty, None, false, depth + 1)
+                    .map(|plan| alias(path, name, plan)),
+                Decl::Reexport(target, _) => self
+                    .path(target, module)
+                    .ok_or_else(|| {
+                        invalid("reexport target is not a supported public crate-local type")
+                    })
+                    .and_then(|target| self.dto(&target, depth + 1))
+                    .map(|plan| alias(path, name, plan)),
             };
             self.visiting.remove(path);
             let (kind, source) = result?;
@@ -346,7 +361,7 @@ impl<'a> Context<'a> {
                     Definition {
                         id: id.clone(),
                         name: name.into(),
-                        docs: Vec::new(),
+                        docs: declaration.docs(),
                         kind,
                     },
                     source,
@@ -381,7 +396,11 @@ impl<'a> Context<'a> {
             scan::attributes(&field.attrs)?;
             let name = field.ident.as_ref().expect("named field").to_string();
             crate::identifier(&name)?;
-            plans.push((name, self.plan(module, &field.ty, None, false, depth + 1)?));
+            plans.push((
+                name,
+                self.plan(module, &field.ty, None, false, depth + 1)?,
+                scan::docs(&field.attrs),
+            ));
         }
         let foreign = format!("::link_wrap_source::{path}");
         let mut source = String::new();
@@ -390,7 +409,7 @@ impl<'a> Context<'a> {
             ("from", foreign.as_str(), name, false),
         ] {
             writeln!(source, "#[allow(non_snake_case)] pub fn __wrap_{direction}_{name}(__wrap_value: {from}) -> {to} {{ {to} {{").unwrap();
-            for (field, plan) in &plans {
+            for (field, plan, _) in &plans {
                 writeln!(
                     source,
                     "{field}: {},",
@@ -404,7 +423,11 @@ impl<'a> Context<'a> {
             DefinitionKind::Struct(
                 plans
                     .into_iter()
-                    .map(|(name, plan)| member(&name, plan.shape))
+                    .map(|(name, plan, docs)| crate::Member {
+                        name,
+                        shape: plan.shape,
+                        docs,
+                    })
                     .collect(),
             ),
             source,
@@ -462,7 +485,7 @@ impl<'a> Context<'a> {
             variants.push((
                 Case {
                     name: label,
-                    docs: Vec::new(),
+                    docs: scan::docs(&case.attrs),
                     payload,
                 },
                 style,
@@ -543,7 +566,12 @@ impl<'a> Context<'a> {
                     .get(&path)
                     .filter(|(def, _)| used.contains(&def.id))
                 {
-                    model.note(path, "wrapped", "public owned DTO converted field by field");
+                    let reason = if matches!(def.kind, DefinitionKind::Alias(_)) {
+                        "public owned type alias"
+                    } else {
+                        "public owned DTO converted field by field"
+                    };
+                    model.note(path, "wrapped", reason);
                     model.artifact.types.push(def.clone());
                     model.conversion.push_str(source);
                 } else {
@@ -556,6 +584,17 @@ impl<'a> Context<'a> {
             }
         }
     }
+}
+
+fn alias(path: &str, name: &str, plan: Plan) -> (DefinitionKind, String) {
+    let foreign = format!("::link_wrap_source::{path}");
+    let to = plan.convert("__wrap_value", true);
+    let from = plan.convert("__wrap_value", false);
+    let source = format!(
+        "#[allow(non_snake_case)] pub fn __wrap_to_{name}(__wrap_value: {name}) -> {foreign} {{ {to} }}\n\
+         #[allow(non_snake_case)] pub fn __wrap_from_{name}(__wrap_value: {foreign}) -> {name} {{ {from} }}\n"
+    );
+    (DefinitionKind::Alias(plan.shape), source)
 }
 
 fn refs(shape: &Shape, used: &mut BTreeSet<String>) {

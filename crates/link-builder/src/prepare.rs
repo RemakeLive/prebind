@@ -46,6 +46,7 @@ pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
         "base64" => ("toolbox", "base64_"),
         "sha256" => ("toolbox", "sha256_"),
         "json" => ("toolbox", "json_"),
+        "pipeline" => ("toolbox", "pipeline_"),
         _ => return None,
     })
 }
@@ -125,7 +126,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
     let artifact = match provider {
         "webview" => link_codegen::export(WEBVIEW, "Desktop", "1.1.0")?,
         "studio" => link_codegen::recipe(STUDIO)?.artifact,
-        "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.0.0")?,
+        "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.1.0")?,
         _ => unreachable!("fixed preparation entries"),
     };
     if !prefix.is_empty()

@@ -3,14 +3,23 @@
 
 #[doc(hidden)]
 pub mod codec;
-#[cfg(feature = "standard-hello")]
+#[cfg(any(
+    feature = "standard-hello",
+    all(feature = "micro", feature = "fast-pin")
+))]
 #[path = "../../link/src/digest.rs"]
 mod digest;
 #[path = "../../link/src/frame_limit.rs"]
 mod frame_limit;
 #[cfg(any(feature = "standard-hello", feature = "micro", test))]
 mod hello;
-#[cfg(any(all(feature = "micro", not(feature = "standard-hello")), test))]
+#[cfg(any(
+    all(
+        feature = "micro",
+        not(any(feature = "standard-hello", feature = "fast-pin"))
+    ),
+    test
+))]
 mod micro_digest;
 #[cfg(any(feature = "standard-hello", feature = "micro"))]
 #[path = "../../link/src/process.rs"]
@@ -36,10 +45,16 @@ mod scalars {
     scalar_values!();
 }
 
-#[cfg(feature = "standard-hello")]
+#[cfg(any(
+    feature = "standard-hello",
+    all(feature = "micro", feature = "fast-pin")
+))]
 pub use digest::digest;
 pub use frame_limit::MAX_FRAME;
-#[cfg(all(feature = "micro", not(feature = "standard-hello")))]
+#[cfg(all(
+    feature = "micro",
+    not(any(feature = "standard-hello", feature = "fast-pin"))
+))]
 pub use micro_digest::digest;
 pub use scalars::{Date, Duration, Timestamp, Uuid};
 

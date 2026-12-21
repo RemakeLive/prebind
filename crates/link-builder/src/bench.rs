@@ -117,13 +117,13 @@ fn startup(samples: &mut Samples, args: &[OsString]) -> io::Result<()> {
     let source = temp.path().join("math.rs");
     fs::write(&source, artifact.generate_lite()?)?;
     let header = "path_ns,digest_probe_ns,verified_spawn_hello_ns,bind_ns,first_call_ns";
-    for mode in ["lite", "micro"] {
+    for mode in ["lite", "micro", "fast-pin"] {
         let target = temp.path().join(mode);
         let mut cmd = cargo(&target, "tooling/bench/client-lite/Cargo.toml", true);
         cmd.env("LINK_MATH_RS", &source)
             .args(["--example", "startup"]);
-        if mode == "micro" {
-            cmd.args(["--no-default-features", "--features", "micro"]);
+        if mode != "lite" {
+            cmd.args(["--no-default-features", "--features", mode]);
         }
         checked(&mut cmd)?;
         let binary = exe(&target.join("release/examples"), "startup");

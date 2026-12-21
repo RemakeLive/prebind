@@ -11,6 +11,9 @@ cargo link wrap regex --out /absolute/path/regex-link
 # Inspect a locked local package, including declared public modules.
 cargo link wrap /absolute/path/source/Cargo.toml --out /absolute/path/source-link
 
+# Resolve explicitly enabled features for a locked local package.
+cargo link wrap /absolute/path/source/Cargo.toml --features codec,small
+
 # Select one enabled direct dependency (package name or Cargo alias).
 cargo link wrap library-name --manifest-path /absolute/path/project/Cargo.toml
 
@@ -24,6 +27,16 @@ relevant dependencies already available locally. Name selection uses the
 manifest's direct, normal dependencies; the special `regex` command uses
 the checkout's locked resources example when no manifest is specified.
 Registry dependencies are restricted to crates.io.
+`--features` accepts up to sixteen unique simple Cargo feature names and only
+works with an explicit local package manifest. Link records the resolved
+features but does not evaluate `cfg`, expand macros, or include declarations
+gated by conditional attributes.
+
+Public nongeneric aliases over supported owned types retain their names in
+generated bindings. An explicit rename such as
+`pub use crate::model::Record as Entry;` is supported when the target is a
+supported public type in a scanned module. Unknown imports, glob reexports,
+recursive aliases, and name collisions are not resolved.
 
 Review `compatibility.json` and the original implementation, then inspect
 `provider.rs` and `contract.json`. `Link.toml` identifies the selected source
@@ -71,8 +84,8 @@ exporting Rust's borrowed match type.
 
 The generic analyzer follows only explicitly declared `pub mod` files
 within the package, not arbitrary files or symlinks. Conditional items,
-reexports, imported or unresolved types, custom attributes, unknown macros,
-private fields, aliases, recursive DTOs, unsafe functions, async, opaque
+other reexports, unresolved imports, custom attributes, unknown macros,
+private fields, recursive DTOs, unsafe functions, async, opaque
 iterators, unsupported borrows and unspecialized generics need manual
 adapters. Its compatibility report describes what was skipped or could
 not be lowered. Known Regex projections are versioned exceptions, not a

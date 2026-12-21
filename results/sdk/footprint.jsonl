@@ -1,0 +1,4 @@
+{"mode":"micro","buildKiB":203188,"launchKiB":346676,"appBytes":1532920,"providerBytes":[9423520,2477704]}
+{"mode":"lite","buildKiB":447636,"launchKiB":381320,"appBytes":1852480,"providerBytes":[9423520,2477704]}
+{"mode":"standard","buildKiB":583832,"launchKiB":379788,"appBytes":3892936,"providerBytes":[9423520,2477704]}
+{"mode":"direct","buildKiB":1465828,"launchKiB":393524,"appBytes":9387504,"providerBytes":[]}

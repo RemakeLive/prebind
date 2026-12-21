@@ -13,6 +13,7 @@ path = "../client/src/main.rs"
 [features]
 default = ["link/standard-hello"]
 micro = ["link/micro"]
+fast-pin = ["micro", "link/fast-pin"]
 
 [dependencies]
 link = { package = "link-lite", path = "../../../crates/link-lite", default-features = false }

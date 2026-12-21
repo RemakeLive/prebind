@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "link-toolbox-provider"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "brotli",

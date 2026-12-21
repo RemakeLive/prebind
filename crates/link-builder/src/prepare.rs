@@ -19,6 +19,7 @@ const SERVICES: &str = include_str!("../../../examples/services/provider/src/con
 const GATEWAY: &str = include_str!("../../../examples/gateway/provider/src/contract.rs");
 const COMPUTE: &str = include_str!("../../../examples/compute/provider/src/contract.rs");
 const MEDIA: &str = include_str!("../../../examples/media/provider/src/contract.rs");
+const INFERENCE: &str = include_str!("../../../examples/inference/provider/src/contract.rs");
 
 pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
@@ -29,6 +30,7 @@ pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
         "gateway" => ("gateway", ""),
         "compute" => ("compute", ""),
         "media" => ("media", ""),
+        "inference" => ("inference", ""),
         "localnet" => ("services", "http_"),
         "sqlx" => ("services", "sqlx_"),
         "photo" => ("services", "photo_"),
@@ -160,6 +162,10 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
             "link-compute-provider",
         ),
         "media" => ("examples/media/provider/Cargo.toml", "link-media-provider"),
+        "inference" => (
+            "examples/inference/provider/Cargo.toml",
+            "link-inference-provider",
+        ),
         _ => unreachable!("fixed preparation entries"),
     };
     let host = install::current_host()?;
@@ -185,6 +191,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
         "gateway" => gateway()?,
         "compute" => link_codegen::export(COMPUTE, "Compute", "1.0.0")?,
         "media" => link_codegen::export(MEDIA, "Media", "1.0.0")?,
+        "inference" => link_codegen::export(INFERENCE, "Inference", "1.0.0")?,
         _ => unreachable!("fixed preparation entries"),
     };
     if !prefix.is_empty()

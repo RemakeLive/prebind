@@ -147,6 +147,33 @@ options. Each conversion uses a private temporary directory, a three-second
 subprocess deadline, and a 512 KiB output cap; failures discard partial
 output.
 
+## Inference 1.0.0
+
+`cargo link prepare inference` and `cargo link add inference` select the
+canonical `inference` provider. It does not install or download a model or
+ONNX Runtime, and the handshake opens neither file. Before launching the
+provider, set `LINK_INFERENCE_RUNTIME` and `LINK_INFERENCE_MODEL` to
+trusted absolute regular-file paths without symlinks. Supply their
+independently authorized SHA-256 pins in `LINK_INFERENCE_RUNTIME_SHA256`
+and `LINK_INFERENCE_MODEL_SHA256`.
+
+The first valid call verifies both pins and loads only the specified
+ONNX Runtime library (API 20 or newer). The provider rejects runtime
+path, embedded session configuration, and thread-count environment
+overrides. It reads the pinned ONNX format model once, up to 64 MiB;
+external tensor data is not supported. Use trusted models and runtime
+libraries, including their dependencies. This is not a sandbox, and the
+Link release and SBOM describe the provider, not the operator's model or
+external runtime.
+
+`model_shape()` returns the static input and output dimensions.
+`model_predict(input)` takes a flat row-major `float32` array and returns
+the output in the same layout. Models must declare exactly one `float32`
+input and one `float32` output, each with rank 1–4, positive extents, and
+at most 16,384 elements. Inputs and outputs must be finite. Calls share a
+single CPU session configured with one intra-op and one inter-op thread.
+A runtime or output fault invalidates the session without retry.
+
 ## Gateway 1.0.0
 
 `cargo link prepare gateway` and `cargo link add gateway` select the canonical

@@ -1,0 +1,75 @@
+# Turbo: from writing Rust to checking a SQLite result
+
+Linux x86-64, Rust 1.100.1, Forge 0.2.3, Bun 1.4.4, Link `57cbdaf`.
+This measures the complete development loop, not just compiler time. The
+consumer is a Micro application made with the exported SDK. It opens
+SQLite through the pinned Studio provider, checks the edited query's result,
+closes the database and prints a marker specific to that edit.
+
+Each cell below is the median in milliseconds of ten edits across two
+independent watcher sessions. The first launch is recorded but excluded.
+The application was restarted for each edit; no session was shared across
+processes. The two runs used the same catalog and no debug information.
+
+| Backend | Watcher | Edit to result | With optimized digest dependency |
+| --- | --- | ---: | ---: |
+| Cargo | Default | 639.50 | 456.68 |
+| Cargo | Turbo | 549.46 | 373.44 |
+| Forge | Default | 579.95 | 423.70 |
+| Forge | Turbo | 477.44 | 321.75 |
+
+The fastest configuration in this sample still missed the 200 ms target.
+The figures are not a direct comparison with the earlier [watch run](iteration.md):
+machine load, catalog, and CLI version can vary. The two matrices were run
+sequentially, not interleaved. Neither changes provider authorization.
+
+## Where the time went
+
+Default digest backend, median milliseconds per stage:
+
+| Backend | Turbo | Debounce | Prepare | Verify | Build | Stage executable | Outside watcher |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cargo | Off | 89.87 | 42.72 | 31.41 | 250.44 | 10.87 | 215.10 |
+| Cargo | On | 16.47 | 17.45 | 29.80 | 259.02 | 10.49 | 217.11 |
+| Forge | Off | 88.13 | 41.80 | 29.79 | 188.73 | 9.39 | 213.42 |
+| Forge | On | 17.70 | 17.31 | 30.37 | 186.08 | 9.52 | 214.66 |
+
+`--timings` reports `total_us` from the start of candidate preparation
+through process spawn. It excludes debounce and application execution.
+For each edit, the outside interval is wall time minus `total_us` and
+`debounce_us`; it includes event delivery, executable startup, provider
+hashing and startup, SQL and IPC, and marker delivery. It is **not** a
+direct measurement of hashing. Medians of individual phases do not add
+up to the median wall time. Raw samples also include selection and restart.
+
+Turbo saved time in debounce and Cargo metadata lookup, not compilation.
+All Turbo sessions missed the metadata cache on launch and hit on every
+source-only edit. All builds still ran installation verification. The
+second run added only this Cargo override to the generated Micro project:
+
+```toml
+[profile.dev.package.hmac-sha256]
+opt-level = 3
+```
+
+That keeps application code in debug mode, does not change the dependency
+graph and recomputes every pin. The median outside interval with Forge and
+Turbo fell to 50.10 ms. This experiment does not apply to `fast-pin`,
+which uses a different digest implementation.
+
+## Reproduce
+
+Use an independently trusted SDK and an unpacked catalog containing the
+`sqlite` alias. Run from the checkout with Forge on `PATH`:
+
+```sh
+bun tooling/bench/watch.ts "$SDK/bin/cargo-link" "$CATALOG" "$PIN" --turbo-matrix
+bun tooling/bench/watch.ts "$SDK/bin/cargo-link" "$CATALOG" "$PIN" --digest-matrix
+```
+
+The order is Cargo, Forge Turbo, Forge, Cargo Turbo, then the reverse.
+Each session uses a fresh application target, but existing OS, Cargo and
+Forge caches may be warm. The script checks the expected marker and timing
+phase totals and rejects missing or extra launch records. The 80 edits
+and 16 initial launches are split across the [default](turbo-watch.json)
+and [optimized](turbo-digest.json) captures.

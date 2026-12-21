@@ -1,14 +1,21 @@
 // Measure edit -> changed output, including the actual Link watcher and pinned SQLite IPC.
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const [cli, catalog, pin] = Bun.argv.slice(2);
-if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "")) throw Error("expected installed cargo-link, catalog directory and trusted index SHA256");
+const [cli, catalog, pin, mode, ...extra] = Bun.argv.slice(2);
+if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length ||
+    (mode && !["--turbo-matrix", "--digest-matrix"].includes(mode)))
+  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix]");
 const dir = mkdtempSync(resolve("target/watch-"));
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", RUSTC_WRAPPER: "",
   LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: "0" };
 const rows = [];
-for (const [i, forge] of [false, true, true, false].entries()) {
+// Reverse the second pass so each configuration has the same mean run position.
+const order = mode ? [0, 3, 1, 2, 2, 1, 3, 0] : [0, 1, 1, 0];
+const stages = ["prepare_us", "verify_us", "select_us", "build_us", "stage_us", "restart_us"];
+for (const [i, variant] of order.entries()) {
+  const forge = Boolean(variant & 1);
+  const turbo = Boolean(variant & 2);
   const cwd = `${dir}/app${i}`;
   const command = (...args: string[]) => [resolve(cli), "link", ...args];
   function link(...args: string[]) {
@@ -16,6 +23,8 @@ for (const [i, forge] of [false, true, true, false].entries()) {
     if (!p.success) throw Error(p.stderr.toString());
   }
   link("new", cwd, "--profile", "micro");
+  if (mode === "--digest-matrix")
+    appendFileSync(`${cwd}/Cargo.toml`, '\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n');
   link("catalog", "import", resolve(catalog), pin);
   link("add", "sqlite");
   link("install");
@@ -34,9 +43,11 @@ fn main() -> link::Result<()> {
 `);
   }
   edit(0);
-  const proc = Bun.spawn(command("dev", ...(forge ? ["--forge"] : [])), {
-    cwd, env, stdin: "pipe", stdout: "pipe", stderr: "inherit",
+  const flags = [...(forge ? ["--forge"] : []), ...(turbo ? ["--turbo"] : []), ...(mode ? ["--timings"] : [])];
+  const proc = Bun.spawn(command("dev", ...flags), {
+    cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
+  const diagnostics = new Response(proc.stderr).text();
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let pending = "";
@@ -59,19 +70,36 @@ fn main() -> link::Result<()> {
       clearTimeout(timer);
     }
   }
+  const editsMs = [];
   try {
     await wait(0);
-    const editsMs = [];
     for (let n = 1; n <= 5; n++) {
       const start = performance.now();
       edit(n);
       await wait(n);
       editsMs.push(performance.now() - start);
     }
-    rows.push({ forge, editsMs });
   } finally {
     proc.stdin.end();
-    if (await proc.exited !== 0) throw Error("watcher failed");
+    const code = await proc.exited;
+    if (code !== 0 || editsMs.length !== 5) throw Error(`watcher failed (${code}): ${await diagnostics}`);
   }
+  const log = await diagnostics;
+  if (!mode) {
+    rows.push({ forge, editsMs });
+    continue;
+  }
+  const timings = log.split(/\r?\n/).filter(l => l.startsWith("link-dev-timing="))
+    .map(l => JSON.parse(l.slice("link-dev-timing=".length)));
+  if (timings.length !== editsMs.length + 1) throw Error(`unexpected launch count: ${log}`);
+  for (const [n, t] of timings.entries()) {
+    const sum = stages.reduce((a, key) => a + t[key], 0);
+    if (t.backend !== (forge ? "forge" : "cargo") || t.turbo !== turbo ||
+        t.metadata_hit !== (turbo && n > 0) ||
+        [...stages, "debounce_us", "total_us"].some(k => !Number.isSafeInteger(t[k]) || t[k] < 0) ||
+        sum > t.total_us || t.total_us - sum >= stages.length)
+      throw Error(`inconsistent stage profile for launch ${n}: ${JSON.stringify(t)}`);
+  }
+  rows.push({ forge, turbo, editsMs, launches: timings });
 }
-console.log(JSON.stringify({ pin, rows }, null, 2));
+console.log(JSON.stringify({ pin, mode, rows }, null, 2));

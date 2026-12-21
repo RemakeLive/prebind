@@ -29,6 +29,9 @@ The strict Forge Micro unit-test run also passed all 11 tests:
 
 ### End-to-end development loop
 
+See the [Turbo comparison](turbo.md) for a later instrumented run that
+separates debounce, metadata, verification, compilation and startup costs.
+
 The [installed CLI test](watch-final.json) times a write to `src/main.rs`
 until the restarted Micro application verifies a different SQLite query and
 prints the new value. This includes native file notifications, debounce,

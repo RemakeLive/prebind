@@ -105,6 +105,34 @@ records a stateless scheduling guarantee. It can also annotate a concrete
 specialization. Unmarked methods remain exclusive, and named resource
 operations and lifecycle methods cannot be marked parallel in artifacts.
 
+## Future binding conversion rules
+
+These are requirements for future generators, not shipped clients. Preserve the
+[protocol 2 shapes](contracts.md) and reject invalid inputs before dispatch.
+
+| Contract | Node-API | Python | Validation |
+| --- | --- | --- | --- |
+| `i64`, `u64` | `bigint` | `int`, excluding `bool` | Signed: -2^63 through 2^63-1. Unsigned: 0 through 2^64-1. Never wrap or pass through binary64. |
+| Smaller integers | `number` | `int`, excluding `bool` | Integral and within the declared signed or unsigned width. |
+| `f32`, `f64` | `number` | `float` | Reject NaN and infinities; round once to the declared width and reject overflow to infinity. |
+| `Bytes` | `Buffer` | `bytes` | Copy the visible byte range; `Vec<u8>` stays a sequence of integers. |
+| `String` | `string` | `str` | Valid Unicode scalar values only; reject unpaired surrogates rather than replacing them. |
+| `Option<T>` | `T` or `null` | `T` or `None` | Require the field or argument even when absent on the Rust side. Omission and `undefined` are not null. |
+
+For example, `9007199254740993n` must round-trip exactly, `2^64` must fail
+for `u64`, and empty bytes are not a missing value. Do not use ordinary
+JavaScript JSON number parsing to transport 64-bit integers. Preserve the
+[UUID and time semantics](contracts.md#uuids-and-millisecond-times) and
+their declared widths, even when a host date type has a narrower range.
+
+Generate distinct named types for distinct IDs, including equal-shaped
+records. Keep aliases and documented declaration order. Domain errors retain
+their typed variants and payloads; transport failures are separate exceptions.
+A resource wrapper owns a session-scoped handle, closes at most once, and
+invalidates on close or session replacement. Finalization is best effort;
+provide explicit close and reject stale use locally. Never retry a batch
+implicitly after an error: earlier operations may already have taken effect.
+
 ## Artifact and source rules
 
 - The artifact has separate format, wire protocol, library major, and SemVer

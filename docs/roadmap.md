@@ -39,7 +39,7 @@ No cross-language generators, supported addons, or wheels are shipped today.
 
 Implemented in Rust: [named export, generation and diff](portable.md),
 [pinned installation](distribution.md), and [allowlisted resource recipes](recipes.md).
-Target-specific mappings and conformance for other languages remain future work.
+The [future binding conversion rules](portable.md#future-binding-conversion-rules) specify boundary behavior; generators and their conformance tests remain future work.
 
 1. **Define the portable artifact.** Preserve stable nominal type IDs,
    public names and aliases, docs, and declaration order independently of
@@ -102,6 +102,7 @@ inspecting local data, contracts, live state and runtime counters.
 [Supervised process sessions](runtime.md) recover between calls with the
 original pin and an explicit restart budget; per-method metrics measure
 outcomes and latency without recording data.
+Applications can request active probes, explicitly retry an idempotent closure once, limit Linux virtual address space, and export bounded slow-call traces and cumulative OTLP JSON metrics.
 
 ## P3: Rust SDK release checks
 

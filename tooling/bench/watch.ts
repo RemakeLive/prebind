@@ -4,17 +4,19 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 const [cli, catalog, pin, mode, ...extra] = Bun.argv.slice(2);
-if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length ||
+const compare = mode === "--compare-cli";
+if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || (compare ? extra.length !== 1 || !extra[0] : extra.length) ||
+    !compare &&
     (mode && !["--turbo-matrix", "--digest-matrix", "--direct-matrix", "--session-matrix", "--cranelift-matrix"].includes(mode)))
-  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix|--session-matrix|--cranelift-matrix]");
+  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix|--session-matrix|--cranelift-matrix|--compare-cli SECOND_CLI]");
 const session = mode === "--session-matrix";
 const codegen = mode === "--cranelift-matrix";
-const isolated = session || codegen || mode === "--direct-matrix";
+const isolated = session || codegen || compare || mode === "--direct-matrix";
 const dir = mkdtempSync(resolve(isolated ? tmpdir() : "target", "watch-"));
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", RUSTC_WRAPPER: "",
   LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: isolated ? undefined : "0" };
 let compiler: string | undefined;
-if (codegen) {
+if (codegen || compare) {
   const which = (tool: string) => {
     const result = Bun.spawnSync(["rustup", "which", "--toolchain", "nightly", tool]);
     if (!result.success) throw Error(result.stderr.toString());
@@ -27,10 +29,14 @@ if (codegen) {
   if (!version.success) throw Error(version.stderr.toString());
   compiler = version.stdout.toString().trim();
 }
+const binaries = compare ? await Promise.all([cli, extra[0]].map(async path =>
+  new Bun.CryptoHasher("sha256").update(await Bun.file(path).arrayBuffer()).digest("hex"))) : undefined;
+if (binaries && binaries[0] === binaries[1]) throw Error("expected different CLI binaries");
 const rows = [];
 // Reverse the second pass so each configuration has the same mean run position.
 // Bits: Forge, Turbo, direct, auto, persistent, Cranelift.
-const order = codegen ? [2, 34, 34, 2, 34, 2, 2, 34] :
+const order = compare ? [2, 66, 66, 2, 66, 2, 2, 66] :
+  codegen ? [2, 34, 34, 2, 34, 2, 2, 34] :
   session ? [2, 3, 6, 10, 26, 26, 10, 6, 3, 2] :
   mode === "--direct-matrix" ? [2, 3, 6, 6, 3, 2] :
   mode ? [0, 3, 1, 2, 2, 1, 3, 0] : [0, 1, 1, 0];
@@ -43,7 +49,8 @@ for (const [i, variant] of order.entries()) {
   const persist = Boolean(variant & 16);
   const cranelift = Boolean(variant & 32);
   const cwd = `${dir}/app${i}`;
-  const command = (...args: string[]) => [resolve(cli), "link", ...args];
+  const candidate = Boolean(variant & 64);
+  const command = (...args: string[]) => [resolve(candidate ? extra[0] : cli), "link", ...args];
   function link(...args: string[]) {
     const p = Bun.spawnSync(command(...args), { cwd: args[0] === "new" ? dir : cwd, env });
     if (!p.success) throw Error(p.stderr.toString());
@@ -128,6 +135,6 @@ fn main() -> link::Result<()> {
         sum > t.total_us || t.total_us - sum >= stages.length)
       throw Error(`inconsistent stage profile for launch ${n}: ${JSON.stringify(t)}`);
   }
-  rows.push({ forge, turbo, ...(direct && { direct }), ...(session && { auto, persist }), ...(codegen && { cranelift }), editsMs, launches: timings });
+  rows.push({ forge, turbo, ...(direct && { direct }), ...(session && { auto, persist }), ...(codegen && { cranelift }), ...(compare && { candidate }), editsMs, launches: timings });
 }
-console.log(JSON.stringify({ pin, mode, compiler, rows }, null, 2));
+console.log(JSON.stringify({ pin, mode, compiler, binaries, rows }, null, 2));

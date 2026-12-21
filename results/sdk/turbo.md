@@ -57,6 +57,23 @@ graph and recomputes every pin. The median outside interval with Forge and
 Turbo fell to 50.10 ms. This experiment does not apply to `fast-pin`,
 which uses a different digest implementation.
 
+## Temporary staging
+
+On Linux x86-64 with Btrfs, nightly `080cc2714`, Cargo Turbo, full
+debug information and the digest override above, skipping the disk sync
+for the disposable app copy alone made little difference. Across four
+fresh watchers per CLI and five verified SQLite edits per watcher (ABBA
+BAAB order), median staging fell from 117.9 to 113.3 ms, and median edit
+to result from 501.8 to 498.2 ms. The ranges overlapped. This does not
+explain most of the staging cost. Both CLIs hash the original and copy.
+
+[Raw results](watch-staging.json) compare the SDK before `f067518` with
+that change. Both use the same catalog. Initial builds are excluded.
+
+```sh
+bun tooling/bench/watch.ts "$OLD_SDK/bin/cargo-link" "$CATALOG" "$PIN" --compare-cli "$NEW_SDK/bin/cargo-link"
+```
+
 ## Reproduce
 
 Use an independently trusted SDK and an unpacked catalog containing the

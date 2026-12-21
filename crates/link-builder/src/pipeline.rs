@@ -1,6 +1,8 @@
 use std::collections::{btree_map::Entry, BTreeMap};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::{self, Read as _, Write};
+use std::path::Path;
 use std::time::Duration;
 
 use link::distribution::{self, Installed, Lock};
@@ -29,7 +31,10 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     let [action, selectors @ ..] = args else {
         return Err(usage());
     };
-    if !(1..=MAX_STEPS).contains(&selectors.len()) || (action != "check" && action != "run") {
+    let action = action.to_str().ok_or_else(usage)?;
+    if !(1..=MAX_STEPS).contains(&selectors.len())
+        || !matches!(action, "check" | "run" | "generate")
+    {
         return Err(usage());
     }
     let selectors = selectors
@@ -37,7 +42,12 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         .map(|arg| selector(cache::word(arg)?))
         .collect::<io::Result<Vec<_>>>()?;
     let cwd = std::env::current_dir()?;
-    let project = install::Project::open(&build::regular_file(&cwd.join("Cargo.toml"))?)?;
+    let manifest = build::regular_file(&cwd.join("Cargo.toml"))?;
+    let project = if action == "generate" {
+        install::Project::open_read_only(&manifest)?
+    } else {
+        install::Project::open(&manifest)?
+    };
     let lock = install::check_open(&project, &install::current_host()?)?
         .ok_or_else(|| invalid("pipeline requires installed portable providers"))?;
     let schemas = lock.verify(&project.root, true)?;
@@ -109,6 +119,21 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
             &link::json!({ "generation": lock.generation, "steps": steps }),
         )?);
     }
+    if action == "generate" {
+        let guard = if project.profile()?.aot() {
+            let bytes = distribution::read_asset(
+                &project.root,
+                Path::new("link.lock"),
+                distribution::MAX_LOCK,
+            )?;
+            let prefix = lock_prefix(&lock, &bytes)?;
+            Guard::Aot(prefix)
+        } else {
+            Guard::Standard
+        };
+        let source = generate(&lock.generation, guard, &steps)?;
+        return io::stdout().lock().write_all(source.as_bytes());
+    }
 
     let input = read_input(io::stdin().lock(), &steps[0])?;
     let registry = Registry::installed_for(&project.root, &lock.generation)?;
@@ -118,8 +143,103 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
 }
 
 fn usage() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput,
-        "usage: cargo link pipeline check NAME.METHOD ... | cargo link pipeline run NAME.METHOD ... (1 to 16 steps)")
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "usage: cargo link pipeline check|run|generate NAME.METHOD ... (1 to 16 steps)",
+    )
+}
+
+enum Guard {
+    Standard,
+    Aot(String),
+}
+
+fn lock_prefix(lock: &Lock, bytes: &[u8]) -> io::Result<String> {
+    let canonical = link::serde_json::to_string_pretty(lock)?;
+    let generation = link::serde_json::to_string(&lock.generation)?;
+    let prefix = format!("{{\n  \"generation\": {generation}");
+    if !canonical.starts_with(&prefix) || !bytes.starts_with(prefix.as_bytes()) {
+        return Err(invalid(
+            "unexpected Link lock format; rerun cargo link install before generating the pipeline",
+        ));
+    }
+    Ok(prefix)
+}
+
+fn generate(generation: &str, guard: Guard, steps: &[Step<'_>]) -> io::Result<String> {
+    let input = steps[0].input.installed_rust_type()?;
+    let output = steps[steps.len() - 1].output.installed_rust_type()?;
+    let mut source = format!("pub const GENERATION: &str = {generation:?};\n\nconst _: () = {{\n");
+    match guard {
+        Guard::Standard => source.push_str(
+            "    let actual = env!(\"LINK_BINDING_GENERATION\").as_bytes();\n    let expected = GENERATION.as_bytes();\n    let matches_length = actual.len() == expected.len();\n",
+        ),
+        Guard::Aot(prefix) => {
+            source.push_str("    let actual = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/.link/link.lock\"));\n");
+            writeln!(source, "    let expected = {prefix:?}.as_bytes();").unwrap();
+            source.push_str("    let matches_length = actual.len() >= expected.len();\n");
+        }
+    }
+    source.push_str(
+        "    let mut same = matches_length;
+    let mut i = 0;
+    while same && i < expected.len() {
+        same = actual[i] == expected[i];
+        i += 1;
+    }
+    if !same {
+        panic!(\"stale Link pipeline; regenerate with cargo link pipeline generate\");
+    }
+};
+
+",
+    );
+    writeln!(
+        source,
+        "pub fn run(input: {input}) -> ::link::Result<{output}> {{"
+    )
+    .unwrap();
+    let mut providers = BTreeMap::new();
+    let mut indent = 4;
+    for step in steps {
+        let name = step.provider.name.as_str();
+        install::module_name(name)?;
+        crate::import::ident(&step.method.name)?;
+        let next = providers.len();
+        if let Entry::Vacant(slot) = providers.entry(name) {
+            slot.insert(next);
+            writeln!(
+                source,
+                "{:indent$}crate::{name}::with(|__link_{next}| {{",
+                ""
+            )
+            .unwrap();
+            indent += 4;
+        }
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let session = providers[step.provider.name.as_str()];
+        let method = &step.method.name;
+        let arg = if index == 0 { "input" } else { "value" };
+        if index + 1 == steps.len() {
+            writeln!(source, "{:indent$}__link_{session}.{method}({arg})", "").unwrap();
+        } else {
+            writeln!(
+                source,
+                "{:indent$}let value = __link_{session}.{method}({arg})?;",
+                ""
+            )
+            .unwrap();
+        }
+    }
+    for _ in providers {
+        indent -= 4;
+        writeln!(source, "{:indent$}}})", "").unwrap();
+    }
+    source.push_str("}\n");
+    syn::parse_file(&source)
+        .map_err(|error| invalid(format!("invalid generated pipeline: {error}")))?;
+    Ok(source)
 }
 
 fn selector(arg: &str) -> io::Result<(&str, &str)> {
@@ -341,6 +461,35 @@ fn write_json(bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use link_codegen::{Primitive, Resource, ResourceMethod};
+
+    #[test]
+    fn pipeline_aot_guard_requires_exact_pretty_generation_prefix() -> io::Result<()> {
+        let lock = Lock::new(distribution::Index {
+            format: distribution::LOCK_FORMAT,
+            protocol: link::PROTOCOL_VERSION,
+            target: distribution::TARGET.into(),
+            root_sha256: distribution::hash(b""),
+            entries: vec![],
+        })?;
+        let pretty = link::serde_json::to_vec_pretty(&lock)?;
+        let prefix = lock_prefix(&lock, &pretty)?;
+        assert!(pretty.starts_with(prefix.as_bytes()));
+        assert!(prefix.ends_with('"'));
+        let reordered = format!(
+            "{{\n  \"index\": {{}},\n  \"generation\": {:?}\n}}",
+            lock.generation
+        );
+        let extended = format!("{{\n  \"generation\": \"{}x\"", lock.generation);
+        for invalid in [
+            link::serde_json::to_vec(&lock)?,
+            reordered.into_bytes(),
+            extended.into_bytes(),
+        ] {
+            let error = lock_prefix(&lock, &invalid).unwrap_err();
+            assert!(error.to_string().contains("rerun cargo link install"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn pipeline_requires_exact_portable_shapes() {

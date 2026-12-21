@@ -51,14 +51,30 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub(crate) fn open(host: &str) -> io::Result<Self> {
+        Self::open_with(host, false)
+    }
+
+    pub(crate) fn open_read_only(host: &str) -> io::Result<Self> {
+        Self::open_with(host, true)
+    }
+
+    fn open_with(host: &str, read_only: bool) -> io::Result<Self> {
         if host != distribution::TARGET {
             return Err(invalid("cache target differs from the builder host"));
         }
         let root = cache_root()?;
-        let root = absolute_tree(&root, true)?;
+        let root = absolute_tree(&root, !read_only)?;
         check_private(&root)?;
-        let lock = lock(&root.join(".lock"))?;
-        let host = install::private_tree(&root, Path::new(host))?;
+        let (lock, host) = if read_only {
+            let lock = read_lock(&root.join(".lock"))?;
+            let host = root.join(host);
+            check_private(&host)?;
+            (lock, host)
+        } else {
+            let lock = lock(&root.join(".lock"))?;
+            let host = install::private_tree(&root, Path::new(host))?;
+            (lock, host)
+        };
         Ok(Self { host, _lock: lock })
     }
 
@@ -317,6 +333,12 @@ pub(crate) fn lock(path: &Path) -> io::Result<File> {
     let file = options.open(path)?;
     build::regular_file(path)?;
     file.lock()?;
+    Ok(file)
+}
+
+pub(crate) fn read_lock(path: &Path) -> io::Result<File> {
+    let file = File::open(build::regular_file(path)?)?;
+    file.lock_shared()?;
     Ok(file)
 }
 

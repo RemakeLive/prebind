@@ -329,6 +329,13 @@ fn main() -> io::Result<()> {
     let first = fixture("first")?;
     let second = fixture("second")?;
     let project = first.project("pipeline")?;
+    let virgin = first
+        .cli(&project)
+        .args(["pipeline", "generate", "first.echo"])
+        .output()?;
+    assert!(virgin.stdout.is_empty());
+    rejected(virgin, "run cargo link install");
+    assert!(!project.join(".link-project.lock").exists());
     for (name, f) in [("first", &first), ("second", &second)] {
         ok(first
             .cli(&project)
@@ -339,6 +346,13 @@ fn main() -> io::Result<()> {
             .args(["--sha256", &f.pin, "--methods", "echo,number"])
             .output()?);
     }
+    let manifest = project.join("Cargo.toml");
+    let mut document = fs::read_to_string(&manifest)?
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    document["package"]["metadata"]["link"]["first"]["aliases"] =
+        toml_edit::value(["first_alias"].into_iter().collect::<toml_edit::Array>());
+    fs::write(manifest, document.to_string())?;
     let log = project.join("providers.log");
     let command = |action: &str, steps: &[&str]| {
         let mut command = first.cli(&project);
@@ -367,6 +381,24 @@ fn main() -> io::Result<()> {
             ]
         })
     );
+    let canonical = ["first.echo", "second.echo", "first.echo"];
+    let aliased = ["first_alias.echo", "second.echo", "first_alias.echo"];
+    let generated = ok(command("generate", &aliased).output()?);
+    assert_eq!(generated, ok(command("generate", &canonical).output()?));
+    assert_eq!(generated, ok(command("generate", &aliased).output()?));
+    assert!(generated.contains(&format!(
+        "pub const GENERATION: &str = {:?};",
+        lock.generation
+    )));
+    assert!(generated.contains("env!(\"LINK_BINDING_GENERATION\")"));
+    assert_eq!(generated.matches("crate::first::with").count(), 1);
+    assert_eq!(generated.matches("crate::second::with").count(), 1);
+    assert!(!generated.contains("first_alias"));
+    assert!(!generated.contains(&project.to_string_lossy().into_owned()));
+    assert!(generated.contains(
+        "crate::first::with(|__link_0| {\n        crate::second::with(|__link_1| {\n            let value = __link_0.echo(input)?;\n            let value = __link_1.echo(value)?;\n            __link_0.echo(value)"
+    ));
+    assert!(!log.exists());
     let run = |steps: &[&str], input: &[u8]| -> io::Result<Output> {
         let mut child = command("run", steps)
             .stdin(Stdio::piped())
@@ -393,6 +425,9 @@ fn main() -> io::Result<()> {
         (vec!["third.echo"], "unknown pipeline provider"),
         (vec!["first.echo"; 17], "1 to 16 steps"),
     ] {
+        let generate = command("generate", &selectors).output()?;
+        assert!(generate.stdout.is_empty());
+        rejected(generate, reason);
         let result = run(&selectors, br#""hello""#)?;
         assert!(result.stdout.is_empty());
         rejected(result, reason);
@@ -442,6 +477,9 @@ fn main() -> io::Result<()> {
     }
     let artifact = distribution::asset(&project, Path::new(&lock.index.entries[1].path))?;
     overwrite(&artifact, b"wrong executable pin")?;
+    let generate = command("generate", &steps).output()?;
+    assert!(generate.stdout.is_empty());
+    rejected(generate, "installed artifact digest mismatch");
     let result = run(&steps, br#""hello""#)?;
     assert!(result.stdout.is_empty());
     rejected(result, "installed artifact digest mismatch");

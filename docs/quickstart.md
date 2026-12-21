@@ -129,7 +129,7 @@ shapes must match exactly: nominal IDs and semantic types are preserved,
 even when their JSON representations are identical. Resource operations
 and handles are not supported. `check` prints the verified generation,
 canonical steps, and their input and output shapes without launching any
-provider. Neither command installs or updates anything.
+provider. Pipeline commands do not install or update anything.
 
 `run` reads a single dynamic JSON value from stdin (a JSON string includes
 quotes). The builder validates it before startup, binds all selected
@@ -139,6 +139,35 @@ deadline per call. Input, intermediate, and output JSON are capped at
 final value is printed. Provider policies and side effects still apply.
 Calls are not retried; the pipeline is not atomic, and earlier operations
 are not rolled back after a failure.
+
+Use `generate` to call the same pipeline from Rust with typed inputs and
+outputs instead of JSON. Like `check`, it verifies the installation
+without starting providers. It reads no stdin and prints only Rust source:
+
+```sh
+cargo link pipeline generate toolbox.hex_decode services.http_local_echo toolbox.base64_encode > src/proof.rs
+```
+
+Keep the installed bindings at the crate root (`link::import!()` for
+Standard, or `include!("../.link/modules.rs")` for Lite and Micro), then
+include the output in a separate module:
+
+```rust,ignore
+pub mod proof {
+    include!("proof.rs");
+}
+
+fn main() -> link::Result<()> {
+    assert_eq!(proof::run("6869".into())?, "aGk=");
+    Ok(())
+}
+```
+
+The generated code uses the normal installed sessions, borrowing each
+canonical provider once before the first method call. It preserves typed
+outcomes without unwrapping them and does not retry calls. Regenerate the
+source after the installed generation changes; a stale generated pipeline
+fails to compile.
 
 ### Run the application
 

@@ -145,16 +145,47 @@ fn members(out: &mut String, fields: &[Member], indent: &str, vis: &str) {
 }
 
 pub(super) fn tuple(items: &[Shape]) -> String {
-    let mut out = items.iter().map(Shape::rust).collect::<Vec<_>>().join(", ");
+    render_tuple(items, &local_ref).expect("validated shape")
+}
+
+fn render_tuple(
+    items: &[Shape],
+    reference: &impl Fn(&str) -> io::Result<String>,
+) -> io::Result<String> {
+    let mut out = items
+        .iter()
+        .map(|item| item.render_rust(reference))
+        .collect::<io::Result<Vec<_>>>()?
+        .join(", ");
     if items.len() == 1 {
         out.push(',');
     }
-    out
+    Ok(out)
+}
+
+fn local_ref(id: &str) -> io::Result<String> {
+    Ok(id.rsplit_once("::").expect("validated type ID").1.into())
 }
 
 impl Shape {
     pub(super) fn rust(&self) -> String {
-        match self {
+        self.render_rust(&local_ref).expect("validated shape")
+    }
+
+    /// Render a portable shape using canonical installed modules at the crate root.
+    pub fn installed_rust_type(&self) -> io::Result<String> {
+        self.render_rust(&|id| {
+            let (provider, name) = id
+                .split_once("::")
+                .ok_or_else(|| super::invalid("expected a provider-qualified type ID"))?;
+            super::identifier(provider)?;
+            super::type_name(name)?;
+            Ok(format!("crate::{provider}::{name}"))
+        })
+    }
+
+    fn render_rust(&self, reference: &impl Fn(&str) -> io::Result<String>) -> io::Result<String> {
+        Ok(match self {
             Self::Primitive(Primitive::Unit) => "()".into(),
             Self::Primitive(Primitive::String) => "::std::string::String".into(),
             Self::Primitive(Primitive::Bytes) => "::link::Bytes".into(),
@@ -162,16 +193,65 @@ impl Shape {
                 format!("::link::{}", primitive.name())
             }
             Self::Primitive(primitive) => format!("::core::primitive::{}", primitive.name()),
-            Self::Ref(id) => id.rsplit_once("::").expect("validated type ID").1.into(),
-            Self::List(ty) => format!("::std::vec::Vec<{}>", ty.rust()),
+            Self::Ref(id) => reference(id)?,
+            Self::List(ty) => format!("::std::vec::Vec<{}>", ty.render_rust(reference)?),
             Self::Map(ty) => format!(
                 "::std::collections::BTreeMap<::std::string::String, {}>",
-                ty.rust()
+                ty.render_rust(reference)?
             ),
-            Self::Optional(ty) => format!("::core::option::Option<{}>", ty.rust()),
-            Self::Tuple(items) => format!("({})", tuple(items)),
-            Self::Array { element, len } => format!("[{}; {len}]", element.rust()),
-            Self::Outcome { ok, err } => format!("::link::Outcome<{}, {}>", ok.rust(), err.rust()),
+            Self::Optional(ty) => format!("::core::option::Option<{}>", ty.render_rust(reference)?),
+            Self::Tuple(items) => format!("({})", render_tuple(items, reference)?),
+            Self::Array { element, len } => format!("[{}; {len}]", element.render_rust(reference)?),
+            Self::Outcome { ok, err } => format!(
+                "::link::Outcome<{}, {}>",
+                ok.render_rust(reference)?,
+                err.render_rust(reference)?
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_rust_type_qualifies_nested_dtos_and_outcomes() -> io::Result<()> {
+        let item = Shape::Ref("photos::Image".into());
+        let shape = Shape::Outcome {
+            ok: Box::new(Shape::Optional(Box::new(Shape::Map(Box::new(
+                Shape::List(Box::new(Shape::Array {
+                    element: Box::new(Shape::Tuple(vec![item])),
+                    len: 2,
+                })),
+            ))))),
+            err: Box::new(Shape::Ref("photos::DecodeError".into())),
+        };
+        let qualified = shape.installed_rust_type()?;
+        assert_eq!(qualified, "::link::Outcome<::core::option::Option<::std::collections::BTreeMap<::std::string::String, ::std::vec::Vec<[(crate::photos::Image,); 2]>>>, crate::photos::DecodeError>");
+        syn::parse_str::<syn::Type>(&qualified).unwrap();
+        assert_eq!(shape.rust(), "::link::Outcome<::core::option::Option<::std::collections::BTreeMap<::std::string::String, ::std::vec::Vec<[(Image,); 2]>>>, DecodeError>");
+        assert_eq!(
+            Shape::Primitive(Primitive::Timestamp).installed_rust_type()?,
+            "::link::Timestamp"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn installed_rust_type_rejects_invalid_ids_even_when_nested() {
+        for id in [
+            "Image",
+            "::Image",
+            "photos::",
+            "crate::Image",
+            "photos::gen",
+            "photos::inner::Image",
+            "photos::Image<T>",
+            "photos::Image;",
+        ] {
+            let shape = Shape::List(Box::new(Shape::Ref(id.into())));
+            assert!(shape.installed_rust_type().is_err(), "{id}");
         }
     }
 }

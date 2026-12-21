@@ -176,21 +176,42 @@ pub(crate) struct Project {
     pub manifest: PathBuf,
     pub root: PathBuf,
     metadata: Option<std::sync::Arc<Value>>,
+    read_only: bool,
     _lock: fs::File,
 }
 
 impl Project {
     pub fn open(manifest: &Path) -> io::Result<Self> {
+        Self::open_with(manifest, false)
+    }
+
+    pub(crate) fn open_read_only(manifest: &Path) -> io::Result<Self> {
+        Self::open_with(manifest, true)
+    }
+
+    fn open_with(manifest: &Path, read_only: bool) -> io::Result<Self> {
         if manifest.file_name() != Some(std::ffi::OsStr::new("Cargo.toml")) {
             return Err(invalid("expected an explicit Cargo.toml manifest"));
         }
         let manifest = build::regular_file(&std::env::current_dir()?.join(manifest))?;
         let root = manifest.parent().expect("absolute manifest").to_path_buf();
-        let lock = cache::lock(&root.join(".link-project.lock"))?;
+        let lock_path = root.join(".link-project.lock");
+        let lock = if read_only {
+            cache::read_lock(&lock_path).map_err(|error| {
+                if error.kind() == ErrorKind::NotFound {
+                    stale("missing Link project lock; run cargo link install")
+                } else {
+                    error
+                }
+            })?
+        } else {
+            cache::lock(&lock_path)?
+        };
         Ok(Self {
             manifest,
             root,
             metadata: None,
+            read_only,
             _lock: lock,
         })
     }
@@ -323,7 +344,11 @@ pub(crate) fn configuration(
                     .ok_or_else(|| invalid("cached provider has no contract SHA-256"))?;
                 let key = Key::new(contract, provider_sha256)?;
                 if cache.is_none() {
-                    *cache = Some(Cache::open(host)?);
+                    *cache = Some(if project.read_only {
+                        Cache::open_read_only(host)?
+                    } else {
+                        Cache::open(host)?
+                    });
                 }
                 let (named, source) = cache.as_ref().expect("open cache").read(&key)?;
                 (source, key.provider.clone(), Some(named), Some(key))

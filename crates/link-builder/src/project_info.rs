@@ -1,7 +1,8 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 
+use link::distribution::{hash, valid_pin};
 use link_codegen::Artifact;
 use toml_edit::{value, Item};
 
@@ -10,7 +11,7 @@ use crate::{
     edit::{self, Manifest},
     fetch,
     install::{self, Project},
-    invalid,
+    invalid, usage,
 };
 
 pub(crate) fn check(path: &Path) -> io::Result<()> {
@@ -135,12 +136,36 @@ pub(crate) enum Direction {
     Rollback,
 }
 
-pub(crate) fn update(
-    name: &OsStr,
-    path: &Path,
-    apply: bool,
-    direction: Direction,
-) -> io::Result<()> {
+pub(crate) fn change(name: &OsStr, mut args: &[OsString], direction: Direction) -> io::Result<()> {
+    let mut apply = false;
+    let mut path = None;
+    let mut expected_plan = None;
+    while let [flag, rest @ ..] = args {
+        args = match (flag.to_str(), rest) {
+            (Some("--apply"), _) if !apply => {
+                apply = true;
+                rest
+            }
+            (Some("--manifest-path"), [value, tail @ ..])
+                if path.is_none() && !value.is_empty() =>
+            {
+                path = Some(Path::new(value));
+                tail
+            }
+            (Some("--expect-plan"), [value, tail @ ..]) if expected_plan.is_none() => {
+                let pin = cache::word(value)?;
+                if !valid_pin(pin) {
+                    return Err(invalid("expected a reviewed plan SHA-256 digest"));
+                }
+                expected_plan = Some(pin);
+                tail
+            }
+            _ => return Err(usage()),
+        };
+    }
+    if expected_plan.is_some() && !apply {
+        return Err(invalid("--expect-plan requires --apply"));
+    }
     let command = match direction {
         Direction::Update => "update",
         Direction::Rollback => "rollback",
@@ -148,7 +173,7 @@ pub(crate) fn update(
     let name = cache::word(name)?;
     install::module_name(name)?;
     let host = install::current_host()?;
-    let project = Project::open(path)?;
+    let project = Project::open(path.unwrap_or(Path::new("Cargo.toml")))?;
     let mut manifest = Manifest::read(&project.manifest)?;
     let entries = edit::link_item(&mut manifest.document, false)?
         .as_table_like_mut()
@@ -231,20 +256,47 @@ pub(crate) fn update(
             "configured provider identity does not match the cache",
         ));
     }
+    let plan = hash(&link::serde_json::to_vec(&(
+        "link-provider-change-v1",
+        command,
+        name,
+        &canonical,
+        &host,
+        hash(&manifest.original),
+        &current.contract,
+        &current.provider,
+        &next.contract,
+        &next.provider,
+    ))?);
+    if expected_plan.is_some_and(|expected| !expected.eq_ignore_ascii_case(&plan)) {
+        return Err(invalid("reviewed provider plan changed; preview again"));
+    }
     if current == next {
         println!("provider={canonical} update=none");
-        return Ok(());
+        if apply {
+            return Ok(());
+        }
+    } else {
+        println!(
+            "provider={canonical} compatible={} -> {}",
+            old.artifact.package_version, new.artifact.package_version
+        );
     }
-    println!(
-        "provider={canonical} compatible={} -> {}",
-        old.artifact.package_version, new.artifact.package_version
-    );
     println!(
         "contract_sha256={}\nprovider_sha256={}",
         next.contract, next.provider
     );
     if !apply {
-        println!("preview only; use cargo link {command} {name} --apply");
+        println!(
+            "current_contract_sha256={}\ncurrent_provider_sha256={}\nplan_sha256={plan}",
+            current.contract, current.provider
+        );
+        if path.is_some() {
+            println!("preview only; from the directory containing the reviewed Cargo.toml, use:");
+        } else {
+            println!("preview only; from this project directory, use:");
+        }
+        println!("cargo link {command} {name} --apply --expect-plan {plan}");
         return Ok(());
     }
     link::Runtime::spawn(&provider, &next.provider, std::time::Duration::from_secs(5))?

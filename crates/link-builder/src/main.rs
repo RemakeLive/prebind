@@ -106,17 +106,12 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
             project_info::list("info", install::manifest(args)?, Some(name))
         }
         [cmd, name, args @ ..] if cmd == "update" || cmd == "rollback" => {
-            let (flags, apply) = match args {
-                [flag, rest @ ..] if flag == "--apply" => (rest, true),
-                [rest @ .., flag] if flag == "--apply" => (rest, true),
-                _ => (args, false),
-            };
             let direction = if cmd == "rollback" {
                 project_info::Direction::Rollback
             } else {
                 project_info::Direction::Update
             };
-            project_info::update(name, install::manifest(flags)?, apply, direction)
+            project_info::change(name, args, direction)
         }
         [cmd, name, args @ ..] if cmd == "prepare" => {
             let (flags, refresh) = match args {
@@ -276,6 +271,8 @@ fn usage() -> io::Error {
     const WRAP: &str = "wrap CRATE_OR_MANIFEST [--out NEW_DIR] | wrap analyze CRATE_OR_MANIFEST [--rustdoc-json FILE] (both accept [--manifest-path Cargo.toml] [--features a,b] [--contract-name MODULE] [--async PATH] [--stream PATH] [--events PATH] [--specialize function=TYPE]; --contract-name requires an explicit local manifest)";
     const DEV: &str = "dev [--once | [--turbo] [--timings] [--persist NAME]...] [--release] [--backend cargo|forge|cranelift|rustc|auto | --forge] [-- args]";
     const MODULES: &str = "dev modules SPEC.toml [--persistent] [--once | --stdio]";
+    const CHANGE: &str =
+        "update|rollback NAME [--manifest-path PATH] [--apply [--expect-plan SHA256]]";
     io::Error::new(ErrorKind::InvalidInput,
-        format!("usage: cargo link new PATH [--profile micro|lite|standard] [--lean (requires --profile micro)] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release] [--backend cargo|forge | --forge] [-- args] | {DEV} | check | tree | info NAME | outdated | update NAME [--apply] | rollback NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | {DISTRIBUTION} | {PIPELINE} | explain LINK-EXXX | {WRAP} | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | {MODULES} | bench [probe|resources|common]"))
+        format!("usage: cargo link new PATH [--profile micro|lite|standard] [--lean (requires --profile micro)] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release] [--backend cargo|forge | --forge] [-- args] | {DEV} | check | tree | info NAME | outdated | {CHANGE} | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | {DISTRIBUTION} | {PIPELINE} | explain LINK-EXXX | {WRAP} | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | {MODULES} | bench [probe|resources|common]"))
 }

@@ -1663,15 +1663,135 @@ fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result
             )?;
             Ok(pin)
         };
-    assert_ne!(next(SOURCE, "1.1.0")?, f.contract_pin);
+    let upcoming = next(SOURCE, "1.1.0")?;
+    assert_ne!(upcoming, f.contract_pin);
     assert!(ok(f.cli(&project).arg("outdated").output()?).contains("1.0.0 -> 1.1.0 compatible"));
-    assert!(ok(f.cli(&project).args(["update", "echo"]).output()?).contains("preview only"));
+    let starts = project.join("launches");
+    let change = |at: &Path, action: &str| {
+        let mut cli = f.cli(at);
+        cli.args([action, "echo"]).env("ECHO_STARTS", &starts);
+        cli
+    };
+    let plan_pin = |report: &str| {
+        let pin = report
+            .lines()
+            .find_map(|line| line.strip_prefix("plan_sha256="))
+            .expect("preview plan SHA-256");
+        assert!(distribution::valid_pin(pin));
+        pin.to_owned()
+    };
+    let preview = ok(change(&project, "update").output()?);
+    let plan = plan_pin(&preview);
+    assert!(preview.contains(&format!("current_contract_sha256={}", f.contract_pin)));
+    assert!(preview.contains(&format!("current_provider_sha256={}", f.pin)));
+    assert!(preview
+        .lines()
+        .any(|line| line == format!("contract_sha256={upcoming}")));
+    assert!(preview
+        .lines()
+        .any(|line| line == format!("provider_sha256={}", f.pin)));
+    assert!(preview.contains(&format!(
+        "cargo link update echo --apply --expect-plan {plan}"
+    )));
+    let explicit = ok(change(&f.root, "update")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()?);
+    assert_eq!(plan_pin(&explicit), plan);
+    assert!(explicit.contains("from the directory containing the reviewed Cargo.toml"));
+    let catalog = project.join("Link.toml");
+    fs::write(
+        &catalog,
+        format!(
+            "{}\n# unrelated catalog edit\n",
+            fs::read_to_string(&catalog)?
+        ),
+    )?;
+    assert_eq!(ok(change(&project, "update").output()?), preview);
+
+    let rejected_plan = |output: Output| {
+        assert!(
+            output.stdout.is_empty(),
+            "rejected plan printed a success report"
+        );
+        rejected(output, "reviewed provider plan changed; preview again");
+        assert!(!starts.exists(), "rejected plan launched the provider");
+    };
+    let apply = |pin: &str| {
+        let mut cli = change(&f.root, "update");
+        cli.args(["--expect-plan", pin, "--manifest-path"])
+            .arg(&manifest)
+            .arg("--apply");
+        cli
+    };
+    next(SOURCE, "1.1.1")?;
+    rejected_plan(apply(&plan).output()?);
     assert_eq!(fs::read(&manifest)?, previous);
     assert_eq!(fs::read(&installed)?, generation);
-    ok(f.cli(&project)
-        .args(["update", "echo", "--apply"])
-        .output()?);
-    ok(f.cli(&project).arg("check").output()?);
+    next(SOURCE, "1.1.0")?;
+    let mut edited_manifest = previous.clone();
+    edited_manifest.extend_from_slice(b"\n# changed after review\n");
+    fs::write(&manifest, &edited_manifest)?;
+    rejected_plan(apply(&plan).output()?);
+    assert_eq!(fs::read(&manifest)?, edited_manifest);
+    assert_eq!(fs::read(&installed)?, generation);
+    fs::write(&manifest, &previous)?;
+
+    for (args, diagnostic) in [
+        (
+            &["--expect-plan", &plan][..],
+            "--expect-plan requires --apply",
+        ),
+        (
+            &["--apply", "--expect-plan", "bad"],
+            "expected a reviewed plan SHA-256 digest",
+        ),
+        (&["--apply", "--expect-plan"], "usage:"),
+        (&["--apply", "--apply"], "usage:"),
+        (
+            &["--apply", "--expect-plan", &plan, "--expect-plan", &plan],
+            "usage:",
+        ),
+        (&["--apply", "--manifest-path"], "usage:"),
+        (
+            &[
+                "--manifest-path",
+                "Cargo.toml",
+                "--apply",
+                "--manifest-path",
+                "Cargo.toml",
+            ],
+            "usage:",
+        ),
+    ] {
+        let output = change(&project, "update").args(args).output()?;
+        assert!(output.stdout.is_empty());
+        rejected(output, diagnostic);
+    }
+    let wrong_pin = format!(
+        "{}{}",
+        if plan.starts_with('0') { '1' } else { '0' },
+        &plan[1..]
+    );
+    rejected_plan(apply(&wrong_pin).output()?);
+    next(SOURCE, "1.0.0")?;
+    assert!(ok(change(&project, "update").output()?).contains("provider=echo update=none"));
+    rejected_plan(apply(&plan).output()?);
+    assert_eq!(fs::read(&manifest)?, previous);
+    assert_eq!(fs::read(&installed)?, generation);
+    next(SOURCE, "1.1.0")?;
+    ok(apply(&plan.to_ascii_uppercase()).output()?);
+    assert!(starts.exists());
+    let check = || {
+        let result = f
+            .cli(&f.root)
+            .args(["check", "--manifest-path"])
+            .arg(&manifest)
+            .output()?;
+        assert!(ok(result).contains("installation=verified"));
+        Ok::<_, io::Error>(())
+    };
+    check()?;
     let installed_new = fs::read(&installed)?;
     let configured_new = fs::read(&manifest)?;
     assert_ne!(installed_new, generation);
@@ -1717,17 +1837,37 @@ fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result
         "strictly lower",
     );
     next(SOURCE, "1.0.0")?;
-    assert!(
-        ok(f.cli(&project).args(["rollback", "echo"]).output()?).contains("rollback echo --apply")
-    );
+    fs::remove_file(&starts)?;
+    let rollback = ok(change(&f.root, "rollback")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()?);
+    let rollback_plan = plan_pin(&rollback);
+    assert!(rollback.contains(&format!(
+        "cargo link rollback echo --apply --expect-plan {rollback_plan}"
+    )));
     assert_eq!(fs::read(&manifest)?, configured_new);
     assert_eq!(fs::read(&installed)?, installed_new);
-    ok(f.cli(&project)
-        .args(["rollback", "echo", "--apply"])
-        .output()?);
+    let rollback_apply = |pin: &str| {
+        let mut cli = change(&f.root, "rollback");
+        cli.arg("--apply")
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .args(["--expect-plan", pin]);
+        cli
+    };
+    rejected_plan(rollback_apply(&plan).output()?);
+    ok(rollback_apply(&rollback_plan).output()?);
+    assert!(starts.exists());
     assert!(String::from_utf8_lossy(&fs::read(&manifest)?).contains("targets.other-target"));
     assert_eq!(fs::read(&installed)?, generation);
-    ok(f.cli(&project).arg("check").output()?);
+    check()?;
+    next(SOURCE, "1.1.0")?;
+    ok(f.cli(&project)
+        .args(["update", "echo", "--apply"])
+        .output()?);
+    assert_eq!(fs::read(&installed)?, installed_new);
+    check()?;
     Ok(())
 }
 

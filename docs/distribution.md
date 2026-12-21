@@ -131,10 +131,29 @@ edit covering up to 32 distinct names from the authorized local catalog.
 All selected entries must already be cached. Use single-name commands for
 custom pins, cached digests, or method selections.
 
+### Apply a reviewed update or rollback
+
+Run `cargo link update NAME` or `cargo link rollback NAME` to preview a
+change. Review the current and next contract and provider pins, then use
+the printed `plan_sha256` to guard the apply:
+
+```sh
+cargo link update NAME --apply --expect-plan PLAN_SHA256
+cargo link rollback NAME --apply --expect-plan PLAN_SHA256
+```
+
+Both commands accept `--manifest-path PATH`. Run the printed command from
+the reviewed project's directory, or pass the same explicit manifest path.
+The plan digest detects changes to the exact `Cargo.toml` bytes and the
+selected current and next pins for this command, provider, and target.
+Unrelated catalog changes do not invalidate it. A mismatch requires
+previewing again. The digest is not authorization and does not replace
+pin, compatibility, or provider checks. Plain `--apply` still works
+without the optional guard.
+
 To intentionally install an older cached version, first authorize its pins
 in `Link.toml`, for example by importing a previously trusted catalog with
-`--replace`. Run `cargo link rollback NAME` to preview and
-`cargo link rollback NAME --apply` to install. The prior version must have
+`--replace`. The prior version must have
 strictly lower SemVer precedence, preserve the wire identity, and remain
 compatible in both directions: rollback cannot remove methods used by the
 current bindings. Rejected rollbacks do not change installed pins.

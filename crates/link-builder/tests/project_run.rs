@@ -80,6 +80,18 @@ impl Drop for Watch {
     }
 }
 
+fn rustup_tool(toolchain: &str, name: &str) -> io::Result<std::path::PathBuf> {
+    let result = Command::new("rustup")
+        .args(["which", "--toolchain", toolchain, name])
+        .output()?;
+    assert!(
+        result.status.success(),
+        "rustup could not locate {toolchain} {name}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(String::from_utf8(result.stdout).unwrap().trim().into())
+}
+
 fn write_app(path: &Path, version: &str) -> io::Result<()> {
     fs::write(
         path,
@@ -97,6 +109,89 @@ fn write_app(path: &Path, version: &str) -> io::Result<()> {
 "#
         ),
     )
+}
+
+#[test]
+#[ignore = "requires installed stable and nightly toolchains and nightly rustc-codegen-cranelift"]
+fn cranelift_watch_rebuilds_without_falling_back() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let project = root.join("app");
+    let probe = root.join("probe");
+    let cli = |at: &Path, toolchain: &str| -> io::Result<Command> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_link-builder"));
+        cmd.current_dir(at)
+            .env("RUSTUP_TOOLCHAIN", toolchain)
+            .env("CARGO", rustup_tool(toolchain, "cargo")?)
+            .env("RUSTC", rustup_tool(toolchain, "rustc")?)
+            .env_remove("RUSTC_BOOTSTRAP")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env("LINK_CACHE_DIR", root.join("cache"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("LINK_DEV_TEST_PROBE", &probe);
+        Ok(cmd)
+    };
+    let scaffold = cli(&root, "nightly")?
+        .args(["new", "app", "--profile", "micro"])
+        .output()?;
+    assert!(
+        scaffold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scaffold.stderr)
+    );
+    let source = project.join("src/main.rs");
+    write_app(&source, "first")?;
+    let mut nightly = Watch::start(&mut cli(&project, "nightly")?, "cranelift")?;
+    let launched = |watch: &mut Watch, application: &str| {
+        let previous = watch.seen.len();
+        let observed = watch
+            .until(|line| line == application || line.contains("keeping the previous application"));
+        assert_eq!(observed, application, "{}", watch.seen.join("\n"));
+        let line = watch.seen[previous..]
+            .iter()
+            .find(|line| line.starts_with("link-dev-timing="))
+            .cloned()
+            .unwrap_or_else(|| watch.until(|line| line.starts_with("link-dev-timing=")));
+        let data: link::Value =
+            link::serde_json::from_str(line.strip_prefix("link-dev-timing=").unwrap()).unwrap();
+        assert_eq!(data["backend"], "cranelift");
+        assert_eq!(data["turbo"], true);
+    };
+    launched(&mut nightly, "app=first");
+    write_app(&source, "edited")?;
+    launched(&mut nightly, "app=edited");
+    fs::write(&source, "fn main() {")?;
+    nightly.until(|line| line.contains("keeping the previous application: Cranelift build failed"));
+    fs::write(&probe, "")?;
+    nightly.until(|line| line == "still-running=edited");
+    write_app(&source, "fixed")?;
+    launched(&mut nightly, "app=fixed");
+    nightly.quit()?;
+    assert_eq!(
+        nightly
+            .seen
+            .iter()
+            .filter(|line| line.starts_with("link-dev-timing="))
+            .count(),
+        3
+    );
+
+    let mut stable = Watch::start(&mut cli(&project, "stable")?, "cranelift")?;
+    let failure = stable.until(|line| line.contains("keeping the previous application"));
+    assert!(failure.contains("Cranelift build failed"), "{failure}");
+    assert!(
+        failure.contains("active nightly with rustc-codegen-cranelift installed (no fallback)"),
+        "{failure}"
+    );
+    stable.quit()?;
+    assert!(!stable
+        .seen
+        .iter()
+        .any(|line| line.starts_with("app=") || line.starts_with("link-dev-timing=")));
+    Ok(())
 }
 
 #[test]

@@ -155,6 +155,7 @@ pub(crate) enum Profile<'a> {
     OfflineDebug,
     Capture(&'a Path),
     ForgeDebug,
+    CraneliftDebug,
     Watch(&'a [PathBuf]),
     Packaged(bool),
 }
@@ -180,9 +181,10 @@ pub(crate) fn compile_dev(
     let directory = manifest.parent().expect("absolute manifest path");
     let (option, folder, sources) = match profile {
         Profile::Release | Profile::OfflineRelease => ("--release", "release", None),
-        Profile::OfflineDebug | Profile::Capture(_) | Profile::ForgeDebug => {
-            ("--offline", "debug", None)
-        }
+        Profile::OfflineDebug
+        | Profile::Capture(_)
+        | Profile::ForgeDebug
+        | Profile::CraneliftDebug => ("--offline", "debug", None),
         Profile::Watch(sources) => ("--offline", "debug", Some(sources)),
         Profile::Packaged(true) => ("--release", "release", None),
         Profile::Packaged(false) => ("--offline", "debug", None),
@@ -208,7 +210,11 @@ pub(crate) fn compile_dev(
         forge
     } else {
         let mut cargo = tool("cargo", "CARGO");
-        cargo.arg("build");
+        cargo.arg(if matches!(profile, Profile::CraneliftDebug) {
+            "rustc"
+        } else {
+            "build"
+        });
         cargo
     };
     if matches!(profile, Profile::OfflineRelease | Profile::Packaged(true)) {
@@ -245,6 +251,11 @@ pub(crate) fn compile_dev(
             "--manifest-path",
         ])
         .arg(manifest)
+        .args(if matches!(profile, Profile::CraneliftDebug) {
+            &["--", "-Zcodegen-backend=cranelift"][..]
+        } else {
+            &[]
+        })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;

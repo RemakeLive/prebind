@@ -33,6 +33,7 @@ struct Options<'a> {
 enum Backend {
     Cargo,
     Forge,
+    Cranelift,
     Rustc,
     Auto,
 }
@@ -42,6 +43,7 @@ impl Backend {
         match self {
             Self::Cargo => "cargo",
             Self::Forge => "forge",
+            Self::Cranelift => "cranelift",
             Self::Rustc => "rustc",
             Self::Auto => "auto",
         }
@@ -80,9 +82,14 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
                 opts.backend = match backend.to_str() {
                     Some("cargo") => Backend::Cargo,
                     Some("forge") => Backend::Forge,
+                    Some("cranelift") => Backend::Cranelift,
                     Some("rustc") => Backend::Rustc,
                     Some("auto") => Backend::Auto,
-                    _ => return Err(invalid("expected --backend cargo, forge, rustc, or auto")),
+                    _ => {
+                        return Err(invalid(
+                            "expected --backend cargo, forge, cranelift, rustc, or auto",
+                        ))
+                    }
                 };
                 explicit_backend = true;
                 rest
@@ -133,10 +140,13 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
     if opts.release && opts.backend == Backend::Forge {
         return Err(invalid("--forge does not support --release"));
     }
-    if opts.backend.direct() && (!dev || opts.once || opts.release) {
-        return Err(invalid(
-            "--backend rustc and auto require interactive debug dev",
-        ));
+    if (opts.backend.direct() || opts.backend == Backend::Cranelift)
+        && (!dev || opts.once || opts.release)
+    {
+        return Err(invalid(format!(
+            "--backend {} requires interactive debug dev",
+            opts.backend.name()
+        )));
     }
     if !opts.persist.is_empty() {
         if !dev || opts.once || opts.release {
@@ -594,24 +604,31 @@ fn candidate(
             opts.backend,
         )?
     } else {
-        let profile = if opts.backend == Backend::Forge {
-            build::Profile::ForgeDebug
-        } else if opts.release {
-            build::Profile::OfflineRelease
-        } else {
-            build::Profile::OfflineDebug
+        let profile = match opts.backend {
+            Backend::Forge => build::Profile::ForgeDebug,
+            Backend::Cranelift => build::Profile::CraneliftDebug,
+            _ if opts.release => build::Profile::OfflineRelease,
+            _ => build::Profile::OfflineDebug,
         };
-        (
-            build::compile_dev(
-                manifest,
-                target,
-                &host,
-                &bin,
-                profile,
-                !persistence.is_empty(),
-            )?,
-            opts.backend,
+        let source = build::compile_dev(
+            manifest,
+            target,
+            &host,
+            &bin,
+            profile,
+            !persistence.is_empty(),
         )
+        .map_err(|error| {
+            if opts.backend == Backend::Cranelift {
+                io::Error::new(
+                    error.kind(),
+                    format!("Cranelift build failed: {error}; use an active nightly with rustc-codegen-cranelift installed (no fallback)"),
+                )
+            } else {
+                error
+            }
+        })?;
+        (source, opts.backend)
     };
     let built = Instant::now();
     let dir = cache::private_temp(storage, "run-")?;
@@ -752,10 +769,16 @@ mod tests {
             parse(&["--forge", "--once"], true).unwrap().0,
             Backend::Forge
         );
+        assert_eq!(
+            parse(&["--backend", "cranelift", "--turbo", "--timings"], true).unwrap(),
+            (Backend::Cranelift, false, true, true, vec![])
+        );
         #[cfg(any(target_os = "linux", windows))]
         {
             let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
-            let mut args = Vec::new();
+            let mut args = ["--backend", "cranelift", "--turbo", "--timings"]
+                .map(OsString::from)
+                .to_vec();
             for name in &names[..8] {
                 args.extend([OsString::from("--persist"), OsString::from(name)]);
             }
@@ -780,6 +803,10 @@ mod tests {
             (&["--timings", "--timings"], true),
             (&["--backend", "rustc"], false),
             (&["--backend", "auto"], false),
+            (&["--backend", "cranelift"], false),
+            (&["--backend", "cranelift", "--once"], true),
+            (&["--backend", "cranelift", "--release"], true),
+            (&["--backend", "cranelift", "--forge"], true),
             (&["--backend", "rustc", "--once"], true),
             (&["--backend", "auto", "--release"], true),
             (&["--backend", "rustc", "--backend", "auto"], true),

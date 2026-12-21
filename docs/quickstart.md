@@ -194,6 +194,21 @@ Forge installed, `cargo link run --backend forge` and `cargo link dev
 fails if unavailable or compilation requires LLVM fallback; neither command
 silently switches back to Cargo. Forge cannot be combined with `--release`.
 
+To try Cranelift, use an installed nightly toolchain with the
+`rustc-codegen-cranelift` component:
+
+```sh
+cargo +nightly link dev --backend cranelift --turbo --timings
+```
+
+This backend is for interactive debug builds only (`run`, `--once`, and
+`--release` are unsupported). Link uses locked, offline `cargo rustc` to
+apply `-Zcodegen-backend=cranelift` only to the selected executable.
+Dependencies keep their normal Cargo build settings. Link does not select
+a toolchain, install components, change Cargo configuration, or fall back
+to another backend. Failed builds keep the last working application.
+This is distinct from the [all-crate Cranelift benchmark](../results/sdk/iteration.md#llvm-versus-cranelift).
+
 ```sh
 cargo link dev --turbo --timings
 ```
@@ -205,7 +220,7 @@ binaries, unsupported layouts, or nonregular inputs query Cargo every time.
 Changes to the manifest, lockfile, Cargo config, toolchain files, build
 script, or conventional source layout invalidate the snapshot. Every
 candidate still checks the installed pins and builds with the chosen backend.
-Turbo supports both debug backends, but not `--release`.
+Turbo supports the interactive debug backends, but not `--release`.
 
 `--timings` works with or without Turbo. It adds one `link-dev-timing={...}`
 JSON line on stderr for each successful launch, with the backend, metadata

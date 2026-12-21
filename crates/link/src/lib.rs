@@ -97,7 +97,9 @@ pub use distribution::installed_bindings;
 pub use frame_limit::MAX_FRAME;
 #[cfg(feature = "macros")]
 pub use link_macros::{data, error, exports, library, LinkType};
-pub use metrics::{MethodSnapshot, RuntimeMetrics, RuntimeSnapshot, LATENCY_THRESHOLDS_US};
+pub use metrics::{
+    CallTrace, MethodSnapshot, RuntimeMetrics, RuntimeSnapshot, LATENCY_THRESHOLDS_US,
+};
 pub use registry::{Client, Registry};
 pub use runtime::{serve, serve_io, Runtime};
 pub use scalars::{Date, Duration, Timestamp, Uuid};

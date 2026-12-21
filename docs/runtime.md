@@ -82,3 +82,18 @@ Unknown methods and rejected arguments are not dispatched and do not
 appear. Metrics contain no argument or return values. A metrics handle
 belongs to its runtime; call `observe()` again to observe a new supervised
 session.
+
+Call `metrics.trace_calls(Some(1_000))` to keep timings for calls that take
+at least one millisecond, or use `Some(0)` for every call. Tracing is off by
+default. The buffer keeps the newest 32 matches, including successes and
+failures. `metrics.drain_traces()` removes and returns those records in
+completion order, oldest first. Changing the threshold or disabling
+tracing with `trace_calls(None)` clears the buffer. Records contain only
+the method name, elapsed microseconds, and outcome.
+
+Use `metrics.otlp_json()` for an OTLP/HTTP JSON metrics request body.
+Serialize it and send it with `Content-Type: application/json` to your own
+collector's `/v1/metrics` endpoint. Link does not send it, schedule exports,
+or configure the collector. The payload contains cumulative per-method
+duration histograms and failure counts. Counters reset when you enable
+observation on a new runtime session, not when you export or drain traces.

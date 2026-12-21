@@ -176,7 +176,7 @@ pixels (four bytes per pixel, no header) and preserve alpha. Grayscale uses
 two-second GPU submission/readback budget. There are no caller-supplied
 shaders, file paths, or window-system requirements.
 
-## Media 1.1.0
+## Media 1.2.0
 
 `cargo link prepare media` and `cargo link add media` select the canonical
 `media` provider. It does not bundle, install, or search `PATH` for FFmpeg.
@@ -195,8 +195,11 @@ does not include that engine.
 | `media_gst_pcm_to_flac(pcm, rate, channels)` | The same bounded PCM-to-FLAC conversion through GStreamer, without FFmpeg |
 | `media_rgba_to_png(rgba, width, height)` | Exactly one packed RGBA8 frame → PNG |
 | `media_rgba_to_video(rgba, width, height, fps)` | 1–120 complete packed RGBA8 frames at 1–60 fps → lossless FFV1 (BGRA) in Matroska |
+| `media_pdf_page_count(pdf)` | In-memory PDF → page count |
+| `media_pdf_render_rgba(pdf, page, width, height)` | One zero-based PDF page → packed RGBA8 |
 
-Input is capped at 256 KiB and each image dimension must be 1–512 pixels.
+Input is capped at 256 KiB. For the FFmpeg image and video methods, each
+image dimension must be 1–512 pixels.
 The image and video modes preserve alpha. The provider uses fixed raw-input
 formats and pipe-only I/O, and takes no user paths, URLs, filters, or decoder
 options. Each conversion uses a private temporary directory, a three-second
@@ -212,6 +215,21 @@ user-specific plugin paths. The system installation must supply those
 plugins; trust the installed plugins and linked libraries as well as the
 executable. GStreamer is not bundled, is not a fallback for FFmpeg, and
 does not expose general streaming or caller-controlled pipelines.
+
+PDF methods require a separately authorized native library compatible
+with PDFium 8179. Set `LINK_MEDIA_PDFIUM` to its trusted absolute local
+regular-file path without symlinks (a `.dll` on Windows) and
+`LINK_MEDIA_PDFIUM_SHA256` to its independently authorized pin. The
+provider binds once, on the first valid PDF call. It neither bundles
+nor downloads PDFium and does not search for a system fallback. Trust
+the library's directory and native dependencies as well.
+
+PDFs must contain 1–1,024 pages; renders have 1–256 pixels per side
+and return exactly `width × height × 4` bytes. The provider does not
+accept passwords, render annotations or forms, or invoke document
+actions. Use only trusted PDFs: PDFium runs inside the provider,
+outside the encoder subprocess deadline, and the input and output caps
+are not a sandbox.
 
 ## Inference 1.2.0
 

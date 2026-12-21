@@ -19,6 +19,8 @@ fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() ->
             .env_remove("LINK_MEDIA_FFMPEG_SHA256")
             .env_remove("LINK_MEDIA_GST_LAUNCH")
             .env_remove("LINK_MEDIA_GST_LAUNCH_SHA256")
+            .env_remove("LINK_MEDIA_PDFIUM")
+            .env_remove("LINK_MEDIA_PDFIUM_SHA256")
             .args(args)
             .output()?;
         assert!(
@@ -35,8 +37,10 @@ fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() ->
     cli(&["install"])?;
     assert!(cli(&["check"])?.contains("installation=verified"));
     let info = cli(&["info", "media"])?;
-    assert!(info.contains("package_version=1.1.0"));
+    assert!(info.contains("package_version=1.2.0"));
     assert!(info.contains("method=media_gst_pcm_to_flac"));
+    assert!(info.contains("method=media_pdf_page_count"));
+    assert!(info.contains("method=media_pdf_render_rgba"));
     fs::write(
         app.join("src/main.rs"),
         r#"
@@ -54,12 +58,22 @@ fn main() -> link::Result<()> {
         assert!(gst.to_string().contains("Media GStreamer access denied"));
         let malformed = api.media_gst_pcm_to_flac(vec![0; 2].into(), 8000, 2).unwrap_err();
         assert!(malformed.to_string().contains("expected bounded, aligned s16le PCM"));
+        let pdf = b"%PDF-1.4\n";
+        assert!(api.media_pdf_page_count_ref(b"not PDF").unwrap_err().to_string().contains("Media requires a PDF"));
+        assert!(api.media_pdf_page_count_ref(pdf).unwrap_err().to_string().contains("Media PDFium access denied"));
         println!("Media Micro default deny passed");
         Ok(())
-    })
+    })?;
+    let pdf = b"%PDF-1.4\n";
+    let mut api = media::connect()?;
+    assert!(api.media_pdf_render_rgba_ref(pdf, 0, 0, 1).unwrap_err().to_string().contains("render dimensions"));
+    assert!(api.media_pdf_render_rgba_ref(pdf, 0, 1, 1).unwrap_err().to_string().contains("Media PDFium access denied"));
+    Ok(())
 }
 "#,
     )?;
     assert!(cli(&["run"])?.contains("Media Micro default deny passed"));
+    let lock = fs::read_to_string(app.join("Cargo.lock"))?;
+    assert!(!lock.contains("name = \"pdfium-render\""));
     Ok(())
 }

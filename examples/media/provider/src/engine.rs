@@ -248,7 +248,7 @@ fn executable(metadata: &Metadata) -> bool {
     metadata.is_file()
 }
 
-fn symlink_or_reparse(metadata: &Metadata) -> bool {
+pub(super) fn symlink_or_reparse(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

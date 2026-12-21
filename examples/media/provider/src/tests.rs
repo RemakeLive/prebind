@@ -111,6 +111,7 @@ fn default_and_incomplete_engine_configuration_are_denied() {
                 pin: engine.pin.clone(),
             },
             ffmpeg: engine,
+            ..Default::default()
         };
         for error in [
             provider
@@ -129,6 +130,221 @@ fn default_and_incomplete_engine_configuration_are_denied() {
             assert_eq!(error.kind(), ErrorKind::PermissionDenied);
         }
     }
+}
+
+fn red_pdf() -> Vec<u8> {
+    use std::fmt::Write as _;
+    let paint = "1 0 0 rg\n0 0 72 72 re f\n";
+    let content = format!("<< /Length {} >>\nstream\n{paint}endstream", paint.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> /Contents 4 0 R >>",
+        content.as_str(),
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (index, object) in objects.into_iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let xref = pdf.len();
+    pdf.push_str("xref\n0 5\n0000000000 65535 f \n");
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        pdf,
+        "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    pdf.into_bytes()
+}
+
+#[test]
+fn pdfium_denies_by_default_and_validates_bounds_before_loading() {
+    let mut provider = Provider::default();
+    let bytes = red_pdf();
+    let mut oversized = bytes.clone();
+    oversized.resize(MAX_INPUT + 1, b' ');
+    for bad in [
+        Vec::new(),
+        b"junk %PDF-1.4".to_vec(),
+        b"%PDF".to_vec(),
+        oversized,
+    ] {
+        assert_eq!(
+            provider
+                .media_pdf_page_count(bad.into())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    for (page, width, height) in [
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, 257, 1),
+        (0, 1, u32::MAX),
+        (1024, 1, 1),
+    ] {
+        assert_eq!(
+            provider
+                .media_pdf_render_rgba(bytes.clone().into(), page, width, height)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert!(matches!(provider.pdfium, pdf::Session::Pending(_)));
+    assert!(provider
+        .media_pdf_page_count(bytes.clone().into())
+        .unwrap_err()
+        .to_string()
+        .contains("PDFium access denied"));
+    assert!(matches!(
+        provider.pdfium,
+        pdf::Session::Failed(ErrorKind::PermissionDenied)
+    ));
+    let mut provider = Provider::default();
+    assert!(provider
+        .media_pdf_render_rgba(bytes.into(), 0, 256, 256)
+        .unwrap_err()
+        .to_string()
+        .contains("PDFium access denied"));
+}
+
+#[test]
+fn pdfium_refuses_unpinned_and_nonregular_libraries_without_loading() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("synthetic.dll");
+    fs::write(&path, b"not a native library")?;
+    let pin = link::digest(&path)?;
+    let bytes = red_pdf();
+    for (location, pin, expected) in [
+        (Some(path.clone()), None, "access denied"),
+        (None, Some(pin.clone()), "access denied"),
+        (Some(path.clone()), Some("short".into()), "valid SHA-256"),
+        (Some(path.clone()), Some("0".repeat(64)), "pin mismatch"),
+        (
+            Some("synthetic.dll".into()),
+            Some(pin.clone()),
+            "absolute local regular library",
+        ),
+        (
+            Some(root.join("missing.dll")),
+            Some(pin.clone()),
+            "absolute local regular library",
+        ),
+        (
+            Some(root.clone()),
+            Some(pin.clone()),
+            "absolute local regular library",
+        ),
+    ] {
+        let mut provider = Provider {
+            pdfium: pdf::Session::Pending(pdf::Config {
+                path: location,
+                pin,
+            }),
+            ..Default::default()
+        };
+        let error = provider
+            .media_pdf_page_count(bytes.clone().into())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(
+            provider
+                .media_pdf_page_count(bytes.clone().into())
+                .unwrap_err()
+                .to_string(),
+            "Media PDFium session is unavailable"
+        );
+        assert!(provider
+            .media_pcm_to_flac(vec![0; 2].into(), 8000, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("FFmpeg access denied"));
+        assert!(provider
+            .media_gst_pcm_to_flac(vec![0; 2].into(), 8000, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("GStreamer access denied"));
+    }
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias.dll");
+        std::os::unix::fs::symlink(&path, &alias)?;
+        let ancestor = root.join("linked");
+        std::os::unix::fs::symlink(&root, &ancestor)?;
+        for location in [alias, ancestor.join("synthetic.dll")] {
+            let mut provider = Provider {
+                pdfium: pdf::Session::Pending(pdf::Config {
+                    path: Some(location),
+                    pin: Some(pin.clone()),
+                }),
+                ..Default::default()
+            };
+            assert!(provider
+                .media_pdf_page_count(bytes.clone().into())
+                .unwrap_err()
+                .to_string()
+                .contains("without symlinks"));
+        }
+    }
+    #[cfg(windows)]
+    for location in [
+        root.join("synthetic.exe"),
+        root.join("synthetic.dll:other.dll"),
+        r"\\localhost\share\pdfium.dll".into(),
+    ] {
+        let mut provider = Provider {
+            pdfium: pdf::Session::Pending(pdf::Config {
+                path: Some(location),
+                pin: Some(pin.clone()),
+            }),
+            ..Default::default()
+        };
+        assert!(provider
+            .media_pdf_page_count(bytes.clone().into())
+            .unwrap_err()
+            .to_string()
+            .contains("absolute local regular library"));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a local PDFium library and independently verified SHA-256 pin"]
+fn pinned_pdfium_renders_red_page_and_recovers_after_document_errors() -> Result<()> {
+    let mut provider = Provider {
+        pdfium: pdf::Session::configured(),
+        ..Default::default()
+    };
+    let bytes = red_pdf();
+    assert_eq!(provider.media_pdf_page_count(bytes.clone().into())?, 1);
+    assert_eq!(
+        provider
+            .media_pdf_render_rgba(bytes.clone().into(), 1, 37, 19)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    let broken = b"%PDF-1.4\nnot a PDF\n%%EOF";
+    assert_eq!(
+        provider
+            .media_pdf_page_count(broken.to_vec().into())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+    let rgba = provider.media_pdf_render_rgba(bytes.into(), 0, 37, 19)?;
+    assert_eq!(rgba.len(), 37 * 19 * 4);
+    let center = (9 * 37 + 18) * 4;
+    assert_eq!(&rgba[center..center + 4], &[255, 0, 0, 255]);
+    Ok(())
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "link-media-provider"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 publish = false
 
@@ -8,4 +8,5 @@ publish = false
 
 [dependencies]
 link = { path = "../../../crates/link" }
+pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 tempfile = "=3.27.0"

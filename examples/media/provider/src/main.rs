@@ -2,6 +2,7 @@
 
 mod contract;
 mod engine;
+mod pdf;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,7 @@ const MAX_INPUT: usize = 256 * 1024;
 struct Provider {
     ffmpeg: Engine,
     gstreamer: Engine,
+    pdfium: pdf::Session,
 }
 
 impl Media for Provider {
@@ -59,6 +61,20 @@ impl Media for Provider {
         self.ffmpeg
             .convert(rgba, Format::Matroska { width, height, fps })
     }
+
+    fn media_pdf_page_count(&mut self, pdf: Bytes) -> Result<u32> {
+        self.pdfium.page_count(&pdf)
+    }
+
+    fn media_pdf_render_rgba(
+        &mut self,
+        pdf: Bytes,
+        page: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Bytes> {
+        self.pdfium.render(&pdf, page, width, height).map(Bytes)
+    }
 }
 
 fn validate_pcm(pcm: &Bytes, rate: u32, channels: u8) -> Result<()> {
@@ -92,5 +108,6 @@ fn main() -> Result<()> {
     link::serve(MediaService(Provider {
         ffmpeg: Engine::configured(Tool::Ffmpeg),
         gstreamer: Engine::configured(Tool::GStreamer),
+        pdfium: pdf::Session::configured(),
     }))
 }

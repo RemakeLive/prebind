@@ -18,6 +18,7 @@ const TOOLBOX: &str = include_str!("../../../examples/toolbox/provider/src/contr
 const SERVICES: &str = include_str!("../../../examples/services/provider/src/contract.rs");
 const GATEWAY: &str = include_str!("../../../examples/gateway/provider/src/contract.rs");
 const COMPUTE: &str = include_str!("../../../examples/compute/provider/src/contract.rs");
+const MEDIA: &str = include_str!("../../../examples/media/provider/src/contract.rs");
 
 pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
@@ -27,6 +28,7 @@ pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
         "services" => ("services", ""),
         "gateway" => ("gateway", ""),
         "compute" => ("compute", ""),
+        "media" => ("media", ""),
         "localnet" => ("services", "http_"),
         "sqlx" => ("services", "sqlx_"),
         "photo" => ("services", "photo_"),
@@ -157,6 +159,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
             "examples/compute/provider/Cargo.toml",
             "link-compute-provider",
         ),
+        "media" => ("examples/media/provider/Cargo.toml", "link-media-provider"),
         _ => unreachable!("fixed preparation entries"),
     };
     let host = install::current_host()?;
@@ -181,6 +184,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
         "services" => link_codegen::export(SERVICES, "Services", "1.0.0")?,
         "gateway" => gateway()?,
         "compute" => link_codegen::export(COMPUTE, "Compute", "1.0.0")?,
+        "media" => link_codegen::export(MEDIA, "Media", "1.0.0")?,
         _ => unreachable!("fixed preparation entries"),
     };
     if !prefix.is_empty()

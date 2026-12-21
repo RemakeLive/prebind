@@ -121,6 +121,32 @@ pixels (four bytes per pixel, no header) and preserve alpha. Grayscale uses
 two-second GPU submission/readback budget. There are no caller-supplied
 shaders, file paths, or window-system requirements.
 
+## Media 1.0.0
+
+`cargo link prepare media` and `cargo link add media` select the canonical
+`media` provider. It does not bundle, install, or search `PATH` for FFmpeg.
+Before launching the provider, the operator must set `LINK_MEDIA_FFMPEG`
+to a trusted absolute executable path without symlinks and
+`LINK_MEDIA_FFMPEG_SHA256` to its independently authorized SHA-256 pin.
+The handshake never starts FFmpeg, and each conversion rechecks the pin.
+Use a trusted directory and FFmpeg build, including its linked libraries;
+pinning the executable is not a sandbox. Any FFmpeg licensing obligations
+depend on the external build you obtain or distribute; the Link release
+does not include that engine.
+
+| Method | Fixed conversion |
+| --- | --- |
+| `media_pcm_to_flac(pcm, rate, channels)` | Complete interleaved s16le PCM samples, 8,000–96,000 Hz, mono or stereo → lossless FLAC |
+| `media_rgba_to_png(rgba, width, height)` | Exactly one packed RGBA8 frame → PNG |
+| `media_rgba_to_video(rgba, width, height, fps)` | 1–120 complete packed RGBA8 frames at 1–60 fps → lossless FFV1 (BGRA) in Matroska |
+
+Input is capped at 256 KiB and each image dimension must be 1–512 pixels.
+The image and video modes preserve alpha. The provider uses fixed raw-input
+formats and pipe-only I/O, and takes no user paths, URLs, filters, or decoder
+options. Each conversion uses a private temporary directory, a three-second
+subprocess deadline, and a 512 KiB output cap; failures discard partial
+output.
+
 ## Gateway 1.0.0
 
 `cargo link prepare gateway` and `cargo link add gateway` select the canonical

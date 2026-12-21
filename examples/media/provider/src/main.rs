@@ -1,0 +1,79 @@
+#![forbid(unsafe_code)]
+
+mod contract;
+mod engine;
+#[cfg(test)]
+mod tests;
+
+use std::io::{self, ErrorKind};
+
+use link::{Bytes, Result};
+
+use contract::{Media, MediaService};
+use engine::{Engine, Format};
+
+const MAX_INPUT: usize = 256 * 1024;
+
+#[derive(Default)]
+struct Provider(Engine);
+
+impl Media for Provider {
+    fn media_pcm_to_flac(&mut self, pcm: Bytes, rate: u32, channels: u8) -> Result<Bytes> {
+        if !bounded(&pcm)
+            || !(8_000..=96_000).contains(&rate)
+            || !matches!(channels, 1 | 2)
+            || !pcm.len().is_multiple_of(2 * usize::from(channels))
+        {
+            return Err(invalid(
+                "expected bounded, aligned s16le PCM (mono/stereo at 8000–96000 Hz)",
+            ));
+        }
+        self.0.convert(pcm, Format::Flac { rate, channels })
+    }
+
+    fn media_rgba_to_png(&mut self, rgba: Bytes, width: u32, height: u32) -> Result<Bytes> {
+        if !bounded(&rgba) || Some(rgba.len()) != frame_bytes(width, height) {
+            return Err(invalid("expected exactly one bounded packed RGBA8 frame"));
+        }
+        self.0.convert(rgba, Format::Png { width, height })
+    }
+
+    fn media_rgba_to_video(
+        &mut self,
+        rgba: Bytes,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> Result<Bytes> {
+        if !bounded(&rgba)
+            || !(1..=60).contains(&fps)
+            || !frame_bytes(width, height).is_some_and(|size| {
+                rgba.len().is_multiple_of(size) && (1..=120).contains(&(rgba.len() / size))
+            })
+        {
+            return Err(invalid(
+                "expected 1–120 bounded packed RGBA8 frames at 1–60 fps",
+            ));
+        }
+        self.0
+            .convert(rgba, Format::Matroska { width, height, fps })
+    }
+}
+
+fn frame_bytes(width: u32, height: u32) -> Option<usize> {
+    ((1..=512).contains(&width) && (1..=512).contains(&height))
+        .then(|| width * height * 4)
+        .map(|bytes| bytes as usize)
+}
+
+fn bounded(data: &Bytes) -> bool {
+    (1..=MAX_INPUT).contains(&data.len())
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, message)
+}
+
+fn main() -> Result<()> {
+    link::serve(MediaService(Provider(Engine::configured())))
+}

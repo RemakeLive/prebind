@@ -32,13 +32,14 @@ jobs:
         run: |
           set -eu
           cargo fetch --locked
-          for project in recipes toolbox webview services gateway compute; do
+          for project in recipes toolbox webview services gateway compute media; do
             cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
           done
           cargo test --offline --locked --manifest-path examples/services/provider/Cargo.toml
           cargo test --offline --locked --manifest-path examples/toolbox/provider/Cargo.toml
           cargo test --offline --locked --manifest-path examples/gateway/provider/Cargo.toml
           cargo test --offline --locked --manifest-path examples/compute/provider/Cargo.toml
+          cargo test --offline --locked --manifest-path examples/media/provider/Cargo.toml
           cargo build --release --locked --offline -p link-builder
       - name: Stage and smoke-test native artifacts
         shell: bash

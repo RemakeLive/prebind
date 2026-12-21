@@ -1,0 +1,11 @@
+[package]
+name = "link-media-provider"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+link = { path = "../../../crates/link" }
+tempfile = "=3.27.0"

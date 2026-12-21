@@ -204,3 +204,77 @@ fn disabled_automatic_restart_and_zero_cooldown_have_distinct_behavior() -> io::
     }
     Ok(())
 }
+
+#[test]
+fn bounded_session_churn_resets_state_and_reaps_each_child() -> io::Result<()> {
+    const GENERATIONS: u64 = 16;
+    const CALLS: u32 = 64;
+    let source = fixture();
+    let mut supervisor = Supervisor::spawn(
+        source,
+        &link::digest(source)?,
+        contract(),
+        TIMEOUT,
+        RestartPolicy {
+            max_restarts: (GENERATIONS - 1) as u32,
+            cooldown: Duration::from_secs(60),
+        },
+    )?;
+    let mut invoked = 0;
+    for generation in 1..=GENERATIONS {
+        let (metrics, [increment, terminate], pid) = supervisor.with(|runtime, actual| {
+            assert_eq!(actual, generation);
+            Ok((
+                runtime.observe(),
+                runtime.bind(contract(), ["increment", "terminate"])?,
+                runtime.provider_pid().expect("fixture is running"),
+            ))
+        })?;
+        assert!(metrics.methods().is_empty());
+        #[cfg(target_os = "linux")]
+        let process = Path::new("/proc").join(pid.to_string());
+        #[cfg(target_os = "linux")]
+        assert!(process.try_exists()?);
+        for expected in 1..=CALLS {
+            let counter = supervisor.with(|runtime, actual| {
+                invoked += 1;
+                assert_eq!(actual, generation);
+                assert_eq!(runtime.provider_pid(), Some(pid));
+                runtime.call_typed::<u32>(increment, (1u32,))
+            })?;
+            assert_eq!(counter, expected);
+        }
+        let error = supervisor
+            .with(|runtime, actual| {
+                invoked += 1;
+                assert_eq!(actual, generation);
+                runtime.call_typed::<()>(terminate, ())
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(supervisor.generation(), generation);
+        assert!(!supervisor.health());
+        assert_eq!(invoked, generation * (u64::from(CALLS) + 1));
+        let snapshot = metrics.snapshot();
+        assert_eq!(
+            (snapshot.completed, snapshot.failed, snapshot.in_flight),
+            (u64::from(CALLS), 1, 0)
+        );
+        assert!(snapshot.request_bytes > 0 && snapshot.response_bytes > 0);
+        let methods = metrics.methods();
+        assert_eq!(methods["increment"].completed, u64::from(CALLS));
+        assert_eq!(
+            methods["increment"].latency_buckets.iter().sum::<u64>(),
+            u64::from(CALLS)
+        );
+        assert_eq!(methods["terminate"].failed, 1);
+        assert_eq!(methods["terminate"].latency_buckets.iter().sum::<u64>(), 1);
+        #[cfg(target_os = "linux")]
+        assert!(!process.try_exists()?, "fixture child {pid} was not reaped");
+    }
+    let error = supervisor
+        .with(|_, _| -> io::Result<()> { panic!("exhausted budget invoked the operation") })
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+    Ok(())
+}

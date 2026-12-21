@@ -82,22 +82,38 @@ application-owned resource provider can keep its independent session.
 Rust also ships explicit [multiplexing](mux.md) for opted-in providers,
 bounded [bulk transfers](bulk.md) with portable chunks and Linux sealed-input
 sharing, and a restricted offline [Rust wrapper frontend](wrap.md).
+The wrapper records explicit local Cargo features without executing source.
+[Provider composition](recipes.md#compose-standalone-providers) generates
+standalone grouped adapters with distinct wire identities. Projects can use
+ahead-of-time [Lite or Micro bindings](lite.md) and explicitly opt into
+[Forge for local debug iteration](quickstart.md).
 
 ## P2: Rust catalog and desktop workflow
 
 [Prepare and add](quickstart.md) reviewed provider aliases from the
 [catalog](catalog.md), or [package](package.md) a relocatable native
-application with an exact pinned inventory. The
+application with an exact pinned inventory. The catalog includes the
+[Toolbox byte pipeline and standalone Services provider](catalog.md):
+loopback HTTP, in-memory SQL, thumbnails, stored ZIP, WAV peak analysis,
+and a private file-watcher fixture. The
 [Link Studio workbench](../examples/studio/README.md) runs the same
 image pipeline over direct Rust or pinned IPC and adds nine more tools for
 inspecting local data, contracts, live state and runtime counters.
+[Supervised process sessions](runtime.md) recover between calls with the
+original pin and an explicit restart budget; per-method metrics measure
+outcomes and latency without recording data.
 
 ## P3: Rust SDK release checks
 
 The [versioning policy](versioning.md) distinguishes package releases,
 wire compatibility, deprecation and stricter pinned upgrades. The
 [build and allocation gates](../results/sdk/README.md) compare Standard,
-Lite and Micro in pairs. The [boundary comparison](prior-art.md#choosing-a-boundary)
+Lite and Micro in pairs. The [iteration results](../results/sdk/iteration.md)
+record local build, watch and startup measurements separately from these
+release checks. The [distribution guide](distribution.md) describes
+independent SDK export and verification, offline provider catalogs, and
+explicit rollback to an authorized compatible version.
+The [boundary comparison](prior-art.md#choosing-a-boundary)
 separates binding generators, RPC and local codecs. Existing
 [measurement plans](measurements.md) and [Studio captures](../results/studio.md)
 are independent of versioning acceptance.

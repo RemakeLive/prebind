@@ -456,7 +456,24 @@ fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Res
         "usage:",
     );
     let output = ok(f.cli(&f.root).args(["sdk", "export"]).arg(&sdk).output()?);
-    assert!(output.contains("index_sha256="));
+    let pin = output
+        .lines()
+        .find_map(|line| line.strip_prefix("index_sha256="))
+        .unwrap();
+    let verify = |pin: &str| {
+        f.cli(&f.root)
+            .args(["sdk", "verify"])
+            .arg(&sdk)
+            .arg(pin)
+            .output()
+    };
+    assert!(ok(verify(pin)?).contains("sdk=verified"));
+    rejected(verify(&"0".repeat(64))?, "SDK index SHA-256 mismatch");
+    let index = sdk.join("sdk.json");
+    let inventory = fs::read(&index)?;
+    fs::write(&index, b"not JSON")?;
+    rejected(verify(pin)?, "SDK index SHA-256 mismatch");
+    fs::write(&index, &inventory)?;
     assert!(sdk.join("crates/link/build.rs").is_file());
     rejected(
         f.cli(&f.root).args(["sdk", "export"]).arg(&sdk).output()?,
@@ -465,6 +482,18 @@ fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Res
     let cli = sdk
         .join("bin")
         .join(format!("cargo-link{}", env::consts::EXE_SUFFIX));
+    let backup = f.root.join("original-cli");
+    fs::rename(&cli, &backup)?;
+    fs::write(&cli, b"not the trusted CLI")?;
+    rejected(verify(pin)?, "SDK files differ");
+    fs::remove_file(&cli)?;
+    fs::rename(&backup, &cli)?;
+    let build_script = sdk.join("crates/link/build.rs");
+    let original_script = fs::read(&build_script)?;
+    fs::write(&build_script, b"fn main() {}")?;
+    rejected(verify(pin)?, "SDK files differ");
+    fs::write(&build_script, original_script)?;
+    assert!(ok(verify(pin)?).contains("sdk=verified"));
     let command = |path: &Path| {
         let mut command = Command::new(&cli);
         command
@@ -514,7 +543,7 @@ fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Res
         fs::write(&config, "[alias]\nlink = \"check\"\n")?;
         rejected(command(&path).arg("init").output()?, "conflicts");
     }
-    fs::remove_file(sdk.join("crates/link/build.rs"))?;
+    fs::remove_file(build_script)?;
     rejected(
         command(&f.root).args(["new", "broken-sdk"]).output()?,
         "build.rs",

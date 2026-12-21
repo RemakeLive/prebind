@@ -42,7 +42,8 @@ only stages an executable; inspect and demo run the trusted provider.
 - **Local installation:** use `cargo link add` to record a portable contract
   and independently pinned executable, then `cargo link install` and
   `link::import!` to consume it. Hand-authored legacy metadata still works.
-  See the [distribution guide](docs/distribution.md).
+  The [distribution guide](docs/distribution.md) also covers a verified
+  standalone SDK, offline catalog transfers, and pinned rollback.
 - **Offline source generation:** `cargo link inspect PATH SHA256 > target/catalog.json`
   exports a normalized contract; `cargo link import target/catalog.json Imported`
   generates Rust source without running the provider.
@@ -73,7 +74,7 @@ link = { path = "path/to/linux-link/crates/link", features = ["mux"] }
 | --- | --- |
 | **Direct Rust** | Available now. Compile the implementation into the app. The common catalog's [`link_common::direct()`](crates/link-common/) uses no serialization. |
 | **Pinned process** | Available now. Keep engines out of the consumer build. The [catalog](docs/contracts.md#use-the-common-catalog-directly-or-over-ipc), [persistent resources](docs/resources.md), and [WebView](examples/webview/README.md) use this boundary. |
-| **Generated bindings for other runtimes** | Proposed. Generate a platform-specific addon or wheel linking the same Rust core, or generate a process client that speaks the protocol. See the [roadmap](docs/roadmap.md#p2-first-additional-language). |
+| **Generated bindings for other runtimes** | Proposed. Generate a platform-specific addon or wheel linking the same Rust core, or generate a process client that speaks the protocol. See the [roadmap](docs/roadmap.md#future-first-additional-language). |
 
 The [standalone native loader](docs/native.md) is historical research, not a
 product deployment option. The [Wasm component](docs/component.md) is a
@@ -105,8 +106,11 @@ separate, import-free probe, not a general provider loader.
 Use the [offline provider cache](docs/distribution.md#reuse-a-pinned-provider-offline)
 to reuse explicitly pinned artifacts across projects. The optional
 [composed Workbench](docs/recipes.md) runs image and compression operations
-in one child. See `cargo link bench --help` for the Rust measurement commands
-and [local results](results/optimization/README.md) for the trade-offs.
+in one child; [`cargo link compose`](docs/recipes.md#compose-standalone-providers)
+generates separate provider crates for groups of adapters.
+See `cargo link bench --help` for the Rust measurement commands,
+[SDK iteration results](results/sdk/iteration.md) for build and watch
+measurements, and [local results](results/optimization/README.md) for the trade-offs.
 
 Run `cargo link doctor [--manifest-path PATH]` to check local prerequisites and
 installed assets without launching providers. `cargo link bench probe`,

@@ -198,7 +198,7 @@ fn explain(code: &str) -> io::Result<()> {
         "LINK-E113" => "Provider build or binary verification failed. Check the exact target, executable, independently authorized pin, and offline Cargo diagnostics.",
         "LINK-E114" => "Project provider inspection failed. Check the provider name, selected manifest, and cargo link check.",
         "LINK-E115" => "The requested benchmark command failed. Read its usage and inspect the explicitly pinned inputs.",
-        "LINK-E116" => "SDK or catalog transfer failed. Use a new export directory, valid host payloads, and an independently trusted catalog index pin.",
+        "LINK-E116" => "SDK or catalog transfer failed. Use a new export directory, valid host payloads, and an independently trusted SDK or catalog index pin.",
         "LINK-E117" => "Provider composition failed. Use a format-1 group file with distinct, allowlisted adapters and a new output directory.",
         "LINK-E199" => "A Link command failed. Read the included diagnostic and verify its inputs.",
         _ => return Err(invalid("unknown Link diagnostic code")),
@@ -255,7 +255,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     const PACKAGE: &str = "package [--release] [--bin NAME] [--out NEW_DIR] [--manifest-path Cargo.toml] | package verify DIR INDEX_SHA256";
-    const DISTRIBUTION: &str = "sdk export NEW_DIR | catalog export NEW_DIR [--manifest-path PATH] | catalog import DIR INDEX_SHA256 [--manifest-path PATH] [--replace] | compose GROUPS.toml --out NEW_DIR";
+    const DISTRIBUTION: &str = "sdk export NEW_DIR | sdk verify DIR INDEX_SHA256 | catalog export NEW_DIR [--manifest-path PATH] | catalog import DIR INDEX_SHA256 [--manifest-path PATH] [--replace] | compose GROUPS.toml --out NEW_DIR";
     const WRAP: &str = "wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--features a,b] [--specialize function=TYPE]";
     io::Error::new(ErrorKind::InvalidInput,
         format!("usage: cargo link new PATH [--profile micro|lite|standard] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release|--forge] [-- args] | dev [--once] [--release|--forge] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | rollback NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | {DISTRIBUTION} | explain LINK-EXXX | {WRAP} | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))

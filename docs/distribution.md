@@ -1,16 +1,52 @@
 # Local distribution with `cargo link`
 
-Begin in the `linux-link` checkout or use the exported SDK below. Installation is local and
-offline: it never downloads, publishes, or searches for a matching binary.
-Building the Rust tools requires their normal Cargo dependencies. The
-separate `fetch` command is the only network opt-in described here.
+Begin in the `linux-link` checkout or use the exported SDK below. Link
+installation is local and offline: it never downloads, publishes, or
+searches for a matching binary. `cargo link fetch` is a separate network
+opt-in for released providers. Building Rust also requires its normal
+Cargo dependencies.
 
 ## Export an independent SDK
 
-From the trusted checkout, export the current native CLI and SDK sources:
+From the trusted checkout, export the current native CLI and SDK sources.
+Record the printed `index_sha256` and send it through a trusted channel
+separate from the SDK itself:
 
 ```sh
 cargo link sdk export /path/to/new-link-sdk
+```
+
+Before using the exported executable, review the source and provenance
+and verify the SDK with an **independently trusted Link CLI**. For example,
+use `cargo link` from a trusted checkout, not the `cargo-link` executable
+inside the SDK you're verifying:
+
+```sh
+cargo link sdk verify /path/to/new-link-sdk INDEX_SHA256
+```
+
+Verification hashes `sdk.json` first, checks the target, and compares the
+indexed SDK source and CLI files without launching the exported CLI.
+It proves the files match the reviewed index, not that they are safe to
+execute.
+
+The export contains no compiler, providers, or Cargo registry cache.
+If the recipient machine already has the required dependencies cached,
+`cargo link new` and `cargo link run` work offline. For initial setup on a
+networked machine, use Cargo from outside the checkout and outside the
+exported SDK to populate the registry cache for both SDK manifests once:
+
+```sh
+cd /path/outside/the/checkout
+cargo fetch --manifest-path /path/to/new-link-sdk/crates/link-lite/Cargo.toml
+cargo fetch --manifest-path /path/to/new-link-sdk/crates/link/Cargo.toml
+```
+
+Use that cache for subsequent offline commands, or provision it separately
+on the offline recipient machine. Once the SDK is trusted and the cache is
+ready, add the SDK's `bin` directory to `PATH`:
+
+```sh
 export PATH="/path/to/new-link-sdk/bin:$PATH"
 cd /path/outside/the/checkout
 cargo link new app --profile micro
@@ -23,11 +59,8 @@ CLI uses its sibling `crates/` and verifies the files against `sdk.json`.
 It does not use the original checkout or generate a Cargo alias. Copy the
 entire SDK to another machine with the same target, then create or initialize
 projects there. Existing apps refer to the SDK directory by absolute path.
-The export includes no Cargo registry dependencies, providers, or compiler;
-install Rust and make locked registry dependencies available offline.
-Use the original checkout to build providers with `prepare`.
-The printed `index_sha256` lets recipients check `sdk.json` through a
-trusted channel; the inventory alone does not authenticate the CLI.
+Use the original checkout to build providers with `prepare`, then transfer
+their pins and payloads with the offline catalog commands below.
 
 ## Transfer a pinned provider catalog offline
 
@@ -59,6 +92,16 @@ in `Link.toml`, for example by importing a previously trusted catalog with
 strictly lower SemVer precedence, preserve the wire identity, and remain
 compatible in both directions: rollback cannot remove methods used by the
 current bindings. Rejected rollbacks do not change installed pins.
+
+The manual [native distribution workflow](../.github/workflows/provider-release.yml)
+assembles and smoke-tests assets on Linux under Xvfb and on Windows. It
+attests the assets and creates a **draft only** when dispatched for a
+reviewed, existing `v*` tag with `draft=true`. For local Linux assembly,
+run `xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun tooling/release.ts target/release/link-builder NEW_OUTPUT_DIR`
+from the checkout. The [release assembler](../tooling/release.ts) packages
+the SDK, catalog, per-provider assets, release metadata, and CycloneDX
+SBOMs based on resolved Cargo dependencies. The separate provider
+dependency graphs do not prove which code is linked into each binary.
 
 ## Add a portable contract
 

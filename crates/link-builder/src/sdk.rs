@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use link::distribution::{hash, TARGET};
+use link::distribution::{hash, valid_pin, TARGET};
 use link::serde::{Deserialize, Serialize};
 
 use crate::{build, cache, invalid, package, scaffold, usage};
@@ -37,25 +37,43 @@ pub(crate) fn installed_root() -> io::Result<Option<PathBuf>> {
         .and_then(Path::parent)
         .ok_or_else(|| invalid("installed cargo-link must reside in SDK_ROOT/bin"))?;
     let root = cache::absolute_tree(root, false)?;
-    let raw = cache::read_bounded(&root.join(INVENTORY), MAX_SOURCE)?;
-    let expected: Inventory = link::serde_json::from_slice(&raw)?;
-    let actual = inventory(&root, &exe)?;
-    if expected.format != actual.format
-        || expected.target != actual.target
-        || expected.files != actual.files
-    {
-        return Err(invalid("installed Link SDK files differ from sdk.json"));
-    }
+    verify_inventory(&root, &exe, None)?;
     Ok(Some(root))
 }
 
 pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
-    let [cmd, output] = args else {
-        return Err(usage());
-    };
-    if cmd != "export" || output.is_empty() {
-        return Err(usage());
+    match args {
+        [cmd, output] if cmd == "export" && !output.is_empty() => export(Path::new(output)),
+        [cmd, input, pin] if cmd == "verify" && !input.is_empty() => {
+            let root = cache::absolute_tree(&std::env::current_dir()?.join(input), false)?;
+            verify_inventory(
+                &root,
+                &root.join(executable_name()),
+                Some(cache::word(pin)?),
+            )?;
+            println!("sdk=verified\ntarget={TARGET}");
+            Ok(())
+        }
+        _ => Err(usage()),
     }
+}
+
+fn verify_inventory(root: &Path, exe: &Path, pin: Option<&str>) -> io::Result<()> {
+    let raw = cache::read_bounded(&root.join(INVENTORY), MAX_SOURCE)?;
+    if pin.is_some_and(|pin| !valid_pin(pin) || !hash(&raw).eq_ignore_ascii_case(pin)) {
+        return Err(invalid("SDK index SHA-256 mismatch"));
+    }
+    let expected: Inventory = link::serde_json::from_slice(&raw)?;
+    if expected.format != 1 || expected.target != TARGET {
+        return Err(invalid("unsupported SDK inventory format or target"));
+    }
+    if expected.files != inventory(root, exe)?.files {
+        return Err(invalid("Link SDK files differ from sdk.json"));
+    }
+    Ok(())
+}
+
+fn export(output: &Path) -> io::Result<()> {
     let destination = package::absolute_destination(&std::env::current_dir()?.join(output))?;
     if cache::exists(&destination)? {
         return Err(io::Error::new(

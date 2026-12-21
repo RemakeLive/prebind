@@ -130,7 +130,21 @@ fn compatible(old: &Artifact, next: &Artifact) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn update(name: &OsStr, path: &Path, apply: bool) -> io::Result<()> {
+pub(crate) enum Direction {
+    Update,
+    Rollback,
+}
+
+pub(crate) fn update(
+    name: &OsStr,
+    path: &Path,
+    apply: bool,
+    direction: Direction,
+) -> io::Result<()> {
+    let command = match direction {
+        Direction::Update => "update",
+        Direction::Rollback => "rollback",
+    };
     let name = cache::word(name)?;
     install::module_name(name)?;
     let host = install::current_host()?;
@@ -159,7 +173,9 @@ pub(crate) fn update(name: &OsStr, path: &Path, apply: bool) -> io::Result<()> {
         .and_then(Item::as_str)
         .map(str::to_owned);
     if entry.get("contract").is_some() {
-        return Err(invalid("update supports explicitly cached providers only"));
+        return Err(invalid(format!(
+            "{command} supports explicitly cached providers only"
+        )));
     }
     let target = entry
         .get_mut("targets")
@@ -176,13 +192,40 @@ pub(crate) fn update(name: &OsStr, path: &Path, apply: bool) -> io::Result<()> {
         target
             .get("provider_sha256")
             .and_then(Item::as_str)
-            .ok_or_else(|| invalid("update supports explicitly cached providers only"))?,
+            .ok_or_else(|| {
+                invalid(format!(
+                    "{command} supports explicitly cached providers only"
+                ))
+            })?,
     )?;
     let next = fetch::selection(&project.root, &canonical, &host)?.key;
     let cache = Cache::open(&host)?;
     let (old, _) = cache.read(&current)?;
     let (new, provider) = cache.read(&next)?;
-    compatible(&old.artifact, &new.artifact)?;
+    match direction {
+        Direction::Update => compatible(&old.artifact, &new.artifact)?,
+        Direction::Rollback => {
+            let current =
+                semver::Version::parse(&old.artifact.package_version).map_err(io::Error::other)?;
+            let prior =
+                semver::Version::parse(&new.artifact.package_version).map_err(io::Error::other)?;
+            if !prior.cmp_precedence(&current).is_lt() {
+                return Err(invalid(
+                    "rollback requires a strictly lower authorized package version",
+                ));
+            }
+            compatible(&new.artifact, &old.artifact)?;
+            if let Some(change) = link_codegen::diff(&old.artifact, &new.artifact)?
+                .into_iter()
+                .find(|change| change.breaking)
+            {
+                return Err(invalid(format!(
+                    "breaking provider rollback: {}",
+                    change.description
+                )));
+            }
+        }
+    }
     if old.artifact.name != canonical {
         return Err(invalid(
             "configured provider identity does not match the cache",
@@ -201,7 +244,7 @@ pub(crate) fn update(name: &OsStr, path: &Path, apply: bool) -> io::Result<()> {
         next.contract, next.provider
     );
     if !apply {
-        println!("preview only; use cargo link update {name} --apply");
+        println!("preview only; use cargo link {command} {name} --apply");
         return Ok(());
     }
     link::Runtime::spawn(&provider, &next.provider, std::time::Duration::from_secs(5))?

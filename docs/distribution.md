@@ -1,9 +1,64 @@
 # Local distribution with `cargo link`
 
-Run these commands from the `linux-link` checkout. Installation is local and
+Begin in the `linux-link` checkout or use the exported SDK below. Installation is local and
 offline: it never downloads, publishes, or searches for a matching binary.
 Building the Rust tools requires their normal Cargo dependencies. The
 separate `fetch` command is the only network opt-in described here.
+
+## Export an independent SDK
+
+From the trusted checkout, export the current native CLI and SDK sources:
+
+```sh
+cargo link sdk export /path/to/new-link-sdk
+export PATH="/path/to/new-link-sdk/bin:$PATH"
+cd /path/outside/the/checkout
+cargo link new app --profile micro
+cd app
+cargo link run
+```
+
+The destination must not exist. Keep the SDK directory together: the
+CLI uses its sibling `crates/` and verifies the files against `sdk.json`.
+It does not use the original checkout or generate a Cargo alias. Copy the
+entire SDK to another machine with the same target, then create or initialize
+projects there. Existing apps refer to the SDK directory by absolute path.
+The export includes no Cargo registry dependencies, providers, or compiler;
+install Rust and make locked registry dependencies available offline.
+Use the original checkout to build providers with `prepare`.
+The printed `index_sha256` lets recipients check `sdk.json` through a
+trusted channel; the inventory alone does not authenticate the CLI.
+
+## Transfer a pinned provider catalog offline
+
+Export authorized entries from a project's `Link.toml` for the current
+host. The providers must already be in that host's cache. Export refuses
+an empty destination argument, an existing directory, or a catalog with
+no current-host entries.
+
+```sh
+cargo link catalog export /path/to/new-catalog
+# On the recipient machine, from the recipient's Link project:
+cargo link catalog import /path/to/copied-catalog INDEX_SHA256
+cargo link add NAME
+cargo link install
+```
+
+Obtain the printed index hash through a trusted channel independent of the
+catalog. Import checks the index, host, portable contracts, and executable
+pins without launching any provider; it stages them in the local cache and
+merges the authorized targets and aliases into the recipient's `Link.toml`.
+It does not change installed project pins. Different existing target
+mappings require explicit `--replace`; review the incoming pins before
+using it. Both commands accept `--manifest-path PATH`.
+
+To intentionally install an older cached version, first authorize its pins
+in `Link.toml`, for example by importing a previously trusted catalog with
+`--replace`. Run `cargo link rollback NAME` to preview and
+`cargo link rollback NAME --apply` to install. The prior version must have
+strictly lower SemVer precedence, preserve the wire identity, and remain
+compatible in both directions: rollback cannot remove methods used by the
+current bindings. Rejected rollbacks do not change installed pins.
 
 ## Add a portable contract
 

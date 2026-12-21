@@ -25,6 +25,11 @@ The new app is a standalone Cargo workspace. Run `cargo link` commands
 from the app's root: if the checkout path contains whitespace, the
 generated nested alias uses a relative path back to the checkout.
 
+To start without a source checkout, add an [exported Link SDK](distribution.md#export-an-independent-sdk)
+to `PATH` and use `cargo link` from a standalone project. Import an
+[offline provider catalog](distribution.md#transfer-a-pinned-provider-catalog-offline)
+instead of running checkout-only `prepare`.
+
 ## Choose an SDK profile
 
 `standard` is the default. It uses `link::import!()` and a build script.
@@ -121,6 +126,12 @@ child. This is an application restart, not live state migration or a process
 sandbox. Shutdown waits for any synchronous Cargo build already in progress.
 It does not track undeclared external inputs. Existing
 `dev webview`, `dev live`, and `dev modules` remain separate.
+
+If you have Forge installed, `cargo link run --forge` and
+`cargo link dev --forge` (including `--once`) explicitly select Forge for a
+debug build. They fail if Forge is unavailable or compilation requires its
+LLVM fallback; neither command silently switches back to Cargo. `--forge`
+cannot be combined with `--release`. Plain `run` and `dev` are unchanged.
 
 ## Inspect and update
 

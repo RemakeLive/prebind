@@ -151,7 +151,7 @@ fn generation(lock: Option<&Lock>) -> Option<&str> {
     lock.map(|lock| lock.generation.as_str())
 }
 
-fn absolute_destination(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn absolute_destination(path: &Path) -> io::Result<PathBuf> {
     let filename = path
         .file_name()
         .ok_or_else(|| invalid("expected a new output directory"))?;
@@ -163,7 +163,7 @@ fn absolute_destination(path: &Path) -> io::Result<PathBuf> {
     Ok(parent.join(filename))
 }
 
-fn publish(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn publish(source: &Path, destination: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};

@@ -82,12 +82,16 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> io::Result<Self> {
+        Self::with_contract(SOURCE, "1.0.0")
+    }
+
+    fn with_contract(declaration: &str, version: &str) -> io::Result<Self> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let source = root.join("provider.rs");
         let contract = root.join("contract.json");
         let provider = root.join(format!("echo{}", env::consts::EXE_SUFFIX));
-        let artifact = link_codegen::export(SOURCE, "Echo", "1.0.0")?;
+        let artifact = link_codegen::export(declaration, "Echo", version)?;
         let named = link::serde_json::to_vec(&artifact)?;
         fs::write(&source, FIXTURE)?;
         fs::write(&contract, &named)?;
@@ -444,6 +448,194 @@ fn fetch_checks_exact_release_assets_pins_and_both_attestations_before_publish()
 }
 
 #[test]
+fn exported_sdk_scaffolds_standard_and_micro_without_checkout_paths() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let sdk = f.root.join("sdk");
+    rejected(
+        f.cli(&f.root).args(["sdk", "export", ""]).output()?,
+        "usage:",
+    );
+    let output = ok(f.cli(&f.root).args(["sdk", "export"]).arg(&sdk).output()?);
+    assert!(output.contains("index_sha256="));
+    assert!(sdk.join("crates/link/build.rs").is_file());
+    rejected(
+        f.cli(&f.root).args(["sdk", "export"]).arg(&sdk).output()?,
+        "already exists",
+    );
+    let cli = sdk
+        .join("bin")
+        .join(format!("cargo-link{}", env::consts::EXE_SUFFIX));
+    let command = |path: &Path| {
+        let mut command = Command::new(&cli);
+        command
+            .current_dir(path)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("LINK_CACHE_DIR", f.cache());
+        command
+    };
+    for profile in ["standard", "micro"] {
+        let path = f.root.join(profile);
+        ok(command(&f.root)
+            .args(["link", "new"])
+            .arg(&path)
+            .args(["--profile", profile])
+            .output()?);
+        let manifest = fs::read_to_string(path.join("Cargo.toml"))?;
+        assert!(manifest.contains(&sdk.file_name().unwrap().to_string_lossy().to_string()));
+        assert!(!manifest.contains(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .to_str()
+                .unwrap()
+        ));
+        assert!(!path.join(".cargo/config.toml").exists());
+        let inherited = env::var_os("PATH").unwrap_or_default();
+        let dirs = env::split_paths(&inherited);
+        let paths =
+            env::join_paths(std::iter::once(cli.parent().unwrap().to_path_buf()).chain(dirs))
+                .unwrap();
+        assert!(ok(
+            Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                .current_dir(&path)
+                .env("PATH", paths)
+                .env("LINK_CACHE_DIR", f.cache())
+                .env("CARGO_NET_OFFLINE", "true")
+                .args(["link", "run"])
+                .output()?
+        )
+        .contains("Link project ready"));
+        let config = path.join(".cargo/config.toml");
+        fs::create_dir(path.join(".cargo"))?;
+        fs::write(&config, "[alias]\nlocal = \"check\"\n")?;
+        ok(command(&path).arg("init").output()?);
+        assert_eq!(fs::read_to_string(&config)?, "[alias]\nlocal = \"check\"\n");
+        fs::write(&config, "[alias]\nlink = \"check\"\n")?;
+        rejected(command(&path).arg("init").output()?, "conflicts");
+    }
+    fs::remove_file(sdk.join("crates/link/build.rs"))?;
+    rejected(
+        command(&f.root).args(["new", "broken-sdk"]).output()?,
+        "build.rs",
+    );
+    assert!(!f.root.join("broken-sdk").exists());
+    Ok(())
+}
+
+#[test]
+fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let project = f.project("catalog-source")?;
+    let consumer = f.project("catalog-destination")?;
+    let catalog = f.root.join("exported-catalog");
+    let starts = f.root.join("launches");
+    ok(f.put().output()?);
+    rejected(
+        f.cli(&project).args(["catalog", "export", ""]).output()?,
+        "usage:",
+    );
+    f.catalog(&project, "other-target", "")?;
+    rejected(
+        f.cli(&project)
+            .args(["catalog", "export"])
+            .arg(&catalog)
+            .output()?,
+        "no authorized catalog providers",
+    );
+    assert!(!catalog.exists());
+    f.catalog(&project, distribution::TARGET, "")?;
+    let output = ok(f
+        .cli(&project)
+        .args(["catalog", "export"])
+        .arg(&catalog)
+        .output()?);
+    let pin = output
+        .lines()
+        .find_map(|line| line.strip_prefix("index_sha256="))
+        .unwrap();
+    let import = |index: &str| {
+        let mut command = f.cli(&consumer);
+        command
+            .env("LINK_CACHE_DIR", f.root.join("import-cache"))
+            .env("ECHO_STARTS", &starts)
+            .args(["catalog", "import"])
+            .arg(&catalog)
+            .arg(index);
+        command
+    };
+    rejected(import(&"0".repeat(64)).output()?, "index SHA-256 mismatch");
+    let payload = catalog
+        .join("providers")
+        .join(format!("{}{}", f.pin, env::consts::EXE_SUFFIX));
+    let backup = catalog.join("provider-backup");
+    fs::rename(&payload, &backup)?;
+    let mut wrong = fs::read(&backup)?;
+    wrong.push(0);
+    fs::write(&payload, wrong)?;
+    rejected(import(pin).output()?, "pin mismatch");
+    fs::remove_file(&payload)?;
+    fs::rename(&backup, &payload)?;
+    assert!(!consumer.join("Link.toml").exists());
+    f.catalog(&consumer, distribution::TARGET, "")?;
+    let catalog_path = consumer.join("Link.toml");
+    let conflict = fs::read_to_string(&catalog_path)?.replace(&f.pin, &"0".repeat(64));
+    fs::write(&catalog_path, &conflict)?;
+    rejected(import(pin).output()?, "conflicts");
+    assert_eq!(fs::read_to_string(&catalog_path)?, conflict);
+    ok(import(pin).arg("--replace").output()?);
+    ok(import(pin).output()?);
+    assert!(!starts.exists());
+    ok(f.cli(&consumer)
+        .env("LINK_CACHE_DIR", f.root.join("import-cache"))
+        .args(["add", "echo"])
+        .output()?);
+    ok(f.cli(&consumer)
+        .env("LINK_CACHE_DIR", f.root.join("import-cache"))
+        .env("ECHO_STARTS", &starts)
+        .arg("install")
+        .output()?);
+    assert!(starts.is_file());
+    Ok(())
+}
+
+#[test]
+fn rollback_refuses_to_remove_a_method_from_current_bindings() -> io::Result<()> {
+    let current = SOURCE.replace("\n}", "\n    fn added(&mut self) -> link::Result<()>;\n}");
+    let f = Fixture::with_contract(&current, "1.1.0")?;
+    let project = f.project("rollback-methods")?;
+    ok(f.put().output()?);
+    ok(f.add(&project).output()?);
+    ok(f.cli(&project).arg("install").output()?);
+    let manifest = project.join("Cargo.toml");
+    let lock = project.join(".link/link.lock");
+    let configured = fs::read(&manifest)?;
+    let installed = fs::read(&lock)?;
+    let prior = link::serde_json::to_vec(&link_codegen::export(SOURCE, "Echo", "1.0.0")?)?;
+    fs::write(&f.contract, &prior)?;
+    ok(f.put().output()?);
+    fs::write(
+        project.join("Link.toml"),
+        format!(
+            "[providers.echo.targets.{}]\ncontract_sha256 = \"{}\"\nprovider_sha256 = \"{}\"\n",
+            distribution::TARGET,
+            hash(&prior),
+            f.pin,
+        ),
+    )?;
+    for args in [&["rollback", "echo"][..], &["rollback", "echo", "--apply"]] {
+        let error = rejected(
+            f.cli(&project).args(args).output()?,
+            "breaking provider rollback",
+        );
+        assert!(error.contains("added"));
+        assert_eq!(fs::read(&manifest)?, configured);
+        assert_eq!(fs::read(&lock)?, installed);
+    }
+    Ok(())
+}
+
+#[test]
 fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result<()> {
     let f = Fixture::new()?;
     let project = f.project("updates")?;
@@ -514,6 +706,32 @@ fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result
     );
     assert_eq!(fs::read(&manifest)?, configured_new);
     assert_eq!(fs::read(&installed)?, installed_new);
+    next(&incompatible, "1.0.0")?;
+    rejected(
+        f.cli(&project)
+            .args(["rollback", "echo", "--apply"])
+            .output()?,
+        "breaking",
+    );
+    assert_eq!(fs::read(&manifest)?, configured_new);
+    assert_eq!(fs::read(&installed)?, installed_new);
+    next(SOURCE, "1.1.0")?;
+    rejected(
+        f.cli(&project).args(["rollback", "echo"]).output()?,
+        "strictly lower",
+    );
+    next(SOURCE, "1.0.0")?;
+    assert!(
+        ok(f.cli(&project).args(["rollback", "echo"]).output()?).contains("rollback echo --apply")
+    );
+    assert_eq!(fs::read(&manifest)?, configured_new);
+    assert_eq!(fs::read(&installed)?, installed_new);
+    ok(f.cli(&project)
+        .args(["rollback", "echo", "--apply"])
+        .output()?);
+    assert!(String::from_utf8_lossy(&fs::read(&manifest)?).contains("targets.other-target"));
+    assert_eq!(fs::read(&installed)?, generation);
+    ok(f.cli(&project).arg("check").output()?);
     Ok(())
 }
 

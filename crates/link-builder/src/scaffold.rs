@@ -93,7 +93,11 @@ fn skeleton(root: &Path) -> io::Result<String> {
 
 fn init_existing(path: &Path, requested: Option<Profile>) -> io::Result<()> {
     let project = Project::open(path)?;
-    let checkout = build::workspace()?;
+    let installed = crate::sdk::installed_root()?;
+    let checkout = match &installed {
+        Some(root) => root.clone(),
+        None => build::workspace()?,
+    };
     let mut manifest = Manifest::read(&project.manifest)?;
     let document = &mut manifest.document;
     let existing = Profile::configured(document)?;
@@ -237,50 +241,63 @@ fn init_existing(path: &Path, requested: Option<Profile>) -> io::Result<()> {
             .map_err(io::Error::other)?,
         None => DocumentMut::new(),
     };
-    let aliases = edit::child(cargo_config.as_table_mut(), "alias", true)?
-        .as_table_like_mut()
-        .expect("validated table");
-    let builder = checkout.join("Cargo.toml");
-    let nested = project.root.strip_prefix(&checkout).ok();
-    let manifest_path = alias_manifest(&builder, nested)?;
-    let args = [
-        "run",
-        "--offline",
-        "--locked",
-        "-j2",
-        "-p",
-        "link-builder",
-        "--manifest-path",
-        &manifest_path,
-        "--",
-    ];
-    let command = nested.map(|_| args.join(" "));
-    if let Some(alias) = aliases.get("link") {
-        let owned = match &command {
-            Some(command) => alias.as_str() == Some(command),
-            None => alias.as_array().is_some_and(|array| {
-                array
-                    .iter()
-                    .map(|part| part.as_str())
-                    .eq(args.into_iter().map(Some))
-            }),
-        };
-        if !owned {
-            return Err(invalid(
-                "existing Cargo alias 'link' conflicts; keep it or configure Link manually",
-            ));
+    if installed.is_some() {
+        if let Some(aliases) = cargo_config.get("alias") {
+            let aliases = aliases
+                .as_table_like()
+                .ok_or_else(|| invalid("expected a Cargo alias table"))?;
+            if aliases.contains_key("link") {
+                return Err(invalid(
+                    "existing Cargo alias 'link' conflicts with the installed SDK command",
+                ));
+            }
         }
     } else {
-        let alias = match command {
-            Some(command) => value(command),
-            None => value(args.into_iter().collect::<Array>()),
-        };
-        aliases.insert("link", alias);
-        files.push((
-            config,
-            config_original,
-            cargo_config.to_string().into_bytes(),
-        ));
+        let aliases = edit::child(cargo_config.as_table_mut(), "alias", true)?
+            .as_table_like_mut()
+            .expect("validated table");
+        let builder = checkout.join("Cargo.toml");
+        let nested = project.root.strip_prefix(&checkout).ok();
+        let manifest_path = alias_manifest(&builder, nested)?;
+        let args = [
+            "run",
+            "--offline",
+            "--locked",
+            "-j2",
+            "-p",
+            "link-builder",
+            "--manifest-path",
+            &manifest_path,
+            "--",
+        ];
+        let command = nested.map(|_| args.join(" "));
+        if let Some(alias) = aliases.get("link") {
+            let owned = match &command {
+                Some(command) => alias.as_str() == Some(command),
+                None => alias.as_array().is_some_and(|array| {
+                    array
+                        .iter()
+                        .map(|part| part.as_str())
+                        .eq(args.into_iter().map(Some))
+                }),
+            };
+            if !owned {
+                return Err(invalid(
+                    "existing Cargo alias 'link' conflicts; keep it or configure Link manually",
+                ));
+            }
+        } else {
+            let alias = match command {
+                Some(command) => value(command),
+                None => value(args.into_iter().collect::<Array>()),
+            };
+            aliases.insert("link", alias);
+            files.push((
+                config,
+                config_original,
+                cargo_config.to_string().into_bytes(),
+            ));
+        }
     }
     let build = project.root.join("build.rs");
     if !profile.aot() && optional(&build)?.is_none() {

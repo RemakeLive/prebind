@@ -153,6 +153,7 @@ pub(crate) enum Profile<'a> {
     Release,
     OfflineRelease,
     OfflineDebug,
+    ForgeDebug,
     Watch(&'a [PathBuf]),
     Packaged(bool),
 }
@@ -167,7 +168,7 @@ pub(crate) fn compile(
     let directory = manifest.parent().expect("absolute manifest path");
     let (option, folder, sources) = match profile {
         Profile::Release | Profile::OfflineRelease => ("--release", "release", None),
-        Profile::OfflineDebug => ("--offline", "debug", None),
+        Profile::OfflineDebug | Profile::ForgeDebug => ("--offline", "debug", None),
         Profile::Watch(sources) => ("--offline", "debug", Some(sources)),
         Profile::Packaged(true) => ("--release", "release", None),
         Profile::Packaged(false) => ("--offline", "debug", None),
@@ -187,8 +188,15 @@ pub(crate) fn compile(
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let mut command = tool("cargo", "CARGO");
-    command.arg("build");
+    let mut command = if matches!(profile, Profile::ForgeDebug) {
+        let mut forge = Command::new("forge");
+        forge.args(["build", "--no-llvm-fallback"]);
+        forge
+    } else {
+        let mut cargo = tool("cargo", "CARGO");
+        cargo.arg("build");
+        cargo
+    };
     if matches!(profile, Profile::OfflineRelease | Profile::Packaged(true)) {
         command.arg("--offline");
     }
@@ -234,6 +242,14 @@ pub(crate) fn compile(
 }
 
 pub(crate) fn workspace() -> io::Result<PathBuf> {
+    if env::current_exe()?
+        .file_stem()
+        .is_some_and(|name| name == "cargo-link")
+    {
+        return Err(invalid(
+            "this command requires the source checkout's cargo link alias",
+        ));
+    }
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)

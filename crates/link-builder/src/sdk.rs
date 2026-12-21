@@ -1,0 +1,160 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use link::distribution::{hash, TARGET};
+use link::serde::{Deserialize, Serialize};
+
+use crate::{build, cache, invalid, package, scaffold, usage};
+
+const CRATES: [&str; 3] = ["link", "link-lite", "link-macros"];
+const INVENTORY: &str = "sdk.json";
+const MAX_SOURCE: usize = 1024 * 1024;
+const MAX_FILES: usize = 256;
+
+#[derive(Deserialize, Serialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+struct Inventory {
+    format: u32,
+    target: String,
+    files: BTreeMap<String, String>,
+}
+
+fn executable_name() -> String {
+    format!("bin/cargo-link{}", std::env::consts::EXE_SUFFIX)
+}
+
+pub(crate) fn installed_root() -> io::Result<Option<PathBuf>> {
+    let exe = std::env::current_exe()?;
+    if exe.file_stem().is_none_or(|name| name != "cargo-link") {
+        return Ok(None);
+    }
+    let root = exe
+        .parent()
+        .filter(|bin| bin.file_name().is_some_and(|name| name == "bin"))
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid("installed cargo-link must reside in SDK_ROOT/bin"))?;
+    let root = cache::absolute_tree(root, false)?;
+    let raw = cache::read_bounded(&root.join(INVENTORY), MAX_SOURCE)?;
+    let expected: Inventory = link::serde_json::from_slice(&raw)?;
+    let actual = inventory(&root, &exe)?;
+    if expected.format != actual.format
+        || expected.target != actual.target
+        || expected.files != actual.files
+    {
+        return Err(invalid("installed Link SDK files differ from sdk.json"));
+    }
+    Ok(Some(root))
+}
+
+pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
+    let [cmd, output] = args else {
+        return Err(usage());
+    };
+    if cmd != "export" || output.is_empty() {
+        return Err(usage());
+    }
+    let destination = package::absolute_destination(&std::env::current_dir()?.join(output))?;
+    if cache::exists(&destination)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "SDK output already exists",
+        ));
+    }
+    let root = match installed_root()? {
+        Some(root) => root,
+        None => build::workspace()?,
+    };
+    let exe = build::regular_file(&std::env::current_exe()?)?;
+    let stage = cache::private_temp(
+        destination.parent().expect("absolute destination"),
+        ".link-sdk-",
+    )?;
+    let bin = stage.path().join(executable_name());
+    fs::create_dir(bin.parent().expect("bin parent"))?;
+    if fs::metadata(&exe)?.len() > cache::MAX_EXE {
+        return Err(invalid("SDK executable exceeds 128 MiB"));
+    }
+    build::copy_pinned(&exe, &bin, &link::digest(&exe)?)?;
+    for path in sources(&root)? {
+        let destination = stage.path().join(&path);
+        fs::create_dir_all(destination.parent().expect("source parent"))?;
+        scaffold::create(&destination, &read_source(&root, &path)?)?;
+    }
+    let index = inventory(stage.path(), &bin)?;
+    let body = link::serde_json::to_vec_pretty(&index)?;
+    scaffold::create(&stage.path().join(INVENTORY), &body)?;
+    package::publish(stage.path(), &destination)?;
+    println!(
+        "sdk={}\nindex_sha256={}",
+        destination.display(),
+        hash(&body)
+    );
+    Ok(())
+}
+
+fn inventory(root: &Path, exe: &Path) -> io::Result<Inventory> {
+    let exe = build::regular_file(exe)?;
+    if fs::metadata(&exe)?.len() > cache::MAX_EXE {
+        return Err(invalid("SDK executable exceeds 128 MiB"));
+    }
+    let mut files = BTreeMap::from([(executable_name(), link::digest(&exe)?)]);
+    for path in sources(root)? {
+        let digest = hash(&read_source(root, &path)?);
+        files.insert(path, digest);
+    }
+    Ok(Inventory {
+        format: 1,
+        target: TARGET.into(),
+        files,
+    })
+}
+
+fn read_source(root: &Path, path: &str) -> io::Result<Vec<u8>> {
+    cache::read_bounded(&root.join(path), MAX_SOURCE)
+        .map_err(|error| io::Error::new(error.kind(), format!("SDK source {path}: {error}")))
+}
+
+fn sources(root: &Path) -> io::Result<Vec<String>> {
+    let mut paths = Vec::new();
+    for name in CRATES {
+        let base = format!("crates/{name}");
+        paths.push(format!("{base}/Cargo.toml"));
+        let script = format!("{base}/build.rs");
+        if name == "link" || cache::exists(&root.join(&script))? {
+            paths.push(script);
+        }
+        walk(root, &format!("{base}/src"), 0, &mut paths)?;
+        build::regular_file(&root.join(format!("{base}/src/lib.rs")))?;
+    }
+    paths.sort_unstable();
+    Ok(paths)
+}
+
+fn walk(root: &Path, relative: &str, depth: usize, paths: &mut Vec<String>) -> io::Result<()> {
+    if depth > 16 {
+        return Err(invalid("SDK source tree exceeds depth limit"));
+    }
+    for entry in fs::read_dir(cache::absolute_tree(&root.join(relative), false)?)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid("SDK source filename must be UTF-8"))?;
+        let path = format!("{relative}/{name}");
+        let info = fs::symlink_metadata(entry.path())?;
+        if build::symlink(&info) {
+            return Err(invalid("SDK source tree contains a symlink"));
+        }
+        if info.is_dir() {
+            walk(root, &path, depth + 1, paths)?;
+        } else if info.is_file() && paths.len() < MAX_FILES {
+            paths.push(path);
+        } else {
+            return Err(invalid("invalid or oversized SDK source tree"));
+        }
+    }
+    Ok(())
+}

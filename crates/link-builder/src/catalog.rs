@@ -1,0 +1,380 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use link::distribution::{hash, MAX_INSTALLS};
+use link::serde::{Deserialize, Serialize};
+use toml_edit::{value, DocumentMut, Item, Table};
+
+use crate::{
+    build,
+    cache::{self, Cache, Key},
+    edit, fetch,
+    install::{self, Named, Project},
+    invalid, package, prepare, scaffold, usage,
+};
+
+const INDEX: &str = "catalog.json";
+const MAX_INDEX: usize = 128 * 1024;
+
+#[derive(Deserialize, Serialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+struct Index {
+    format: u32,
+    target: String,
+    providers: Vec<Entry>,
+    aliases: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+struct Entry {
+    name: String,
+    version: String,
+    contract_sha256: String,
+    provider_sha256: String,
+}
+
+impl Entry {
+    fn key(&self) -> io::Result<Key> {
+        Key::new(&self.contract_sha256, &self.provider_sha256)
+    }
+}
+
+pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
+    match args {
+        [cmd, output, flags @ ..] if cmd == "export" && !output.is_empty() => {
+            export(Path::new(output), install::manifest(flags)?)
+        }
+        [cmd, input, pin, flags @ ..] if cmd == "import" && !input.is_empty() => {
+            let (manifest, replace) = match flags {
+                [flag, rest @ ..] if flag == "--replace" => (install::manifest(rest)?, true),
+                [rest @ .., flag] if flag == "--replace" => (install::manifest(rest)?, true),
+                _ => (install::manifest(flags)?, false),
+            };
+            import(Path::new(input), cache::word(pin)?, manifest, replace)
+        }
+        _ => Err(usage()),
+    }
+}
+
+fn read_spec(path: &Path) -> io::Result<(Option<Vec<u8>>, DocumentMut)> {
+    let original = if cache::exists(path)? {
+        Some(cache::read_bounded(path, link_codegen::MAX_INPUT)?)
+    } else {
+        None
+    };
+    let doc = match &original {
+        Some(raw) => std::str::from_utf8(raw)
+            .map_err(io::Error::other)?
+            .parse::<DocumentMut>()
+            .map_err(io::Error::other)?,
+        None => DocumentMut::new(),
+    };
+    if doc
+        .iter()
+        .any(|(key, _)| !matches!(key, "providers" | "aliases"))
+        || doc.get("providers").is_some_and(|item| {
+            item.as_table_like()
+                .is_none_or(|table| table.len() > MAX_INSTALLS)
+        })
+        || doc.get("aliases").is_some_and(|item| {
+            item.as_table_like()
+                .is_none_or(|table| table.len() > MAX_INSTALLS)
+        })
+    {
+        return Err(invalid("invalid Link.toml provider catalog"));
+    }
+    if let Some(aliases) = doc.get("aliases").and_then(Item::as_table_like) {
+        for (name, _) in aliases.iter() {
+            let (provider, _) = prepare::catalog_alias(&doc, name)?
+                .ok_or_else(|| invalid("invalid catalog alias"))?;
+            if doc
+                .get("providers")
+                .and_then(|table| table.get(provider))
+                .is_none()
+            {
+                return Err(invalid("catalog alias has no canonical provider"));
+            }
+        }
+    }
+    Ok((original, doc))
+}
+
+fn export(output: &Path, manifest: &Path) -> io::Result<()> {
+    let host = install::current_host()?;
+    let project = Project::open(manifest)?;
+    let (_, spec) = read_spec(&project.root.join("Link.toml"))?;
+    let providers = spec
+        .get("providers")
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| invalid("expected a providers table in Link.toml"))?;
+    let destination = package::absolute_destination(&std::env::current_dir()?.join(output))?;
+    if cache::exists(&destination)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "catalog output already exists",
+        ));
+    }
+    let stage = cache::private_temp(
+        destination.parent().expect("absolute destination"),
+        ".link-catalog-",
+    )?;
+    let root = stage.path();
+    fs::create_dir(root.join("contracts"))?;
+    fs::create_dir(root.join("providers"))?;
+    let cache = Cache::open(&host)?;
+    let mut index = Index {
+        format: 1,
+        target: host.clone(),
+        providers: Vec::new(),
+        aliases: BTreeMap::new(),
+    };
+    for (name, _) in providers.iter() {
+        let Some(selection) = fetch::candidate(&project.root, name, &host)? else {
+            continue;
+        };
+        let key = selection.key;
+        let (named, source) = cache.read(&key)?;
+        if named.artifact.name != name {
+            return Err(invalid(
+                "catalog provider identity does not match the cache",
+            ));
+        }
+        if let Some(aliases) = spec.get("aliases").and_then(Item::as_table_like) {
+            for (alias, _) in aliases
+                .iter()
+                .filter(|(_, item)| item.as_str() == Some(name))
+            {
+                verify_alias(alias, name, &named)?;
+                index.aliases.insert(alias.into(), name.into());
+            }
+        }
+        install::write_immutable(&contract(root, &key), &named.bytes)?;
+        build::copy_pinned(&source, &executable(root, &key), &key.provider)?;
+        index.providers.push(Entry {
+            name: name.into(),
+            version: named.artifact.package_version,
+            contract_sha256: key.contract,
+            provider_sha256: key.provider,
+        });
+    }
+    if index.providers.is_empty() {
+        return Err(invalid(format!(
+            "no authorized catalog providers for {host}"
+        )));
+    }
+    index.providers.sort_by(|a, b| a.name.cmp(&b.name));
+    let body = link::serde_json::to_vec_pretty(&index)?;
+    if body.len() > MAX_INDEX {
+        return Err(invalid("catalog index exceeds size limit"));
+    }
+    scaffold::create(&root.join(INDEX), &body)?;
+    package::publish(root, &destination)?;
+    println!(
+        "catalog={}\nindex_sha256={}",
+        destination.display(),
+        hash(&body)
+    );
+    Ok(())
+}
+
+fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result<()> {
+    let host = install::current_host()?;
+    let root = cache::absolute_tree(&std::env::current_dir()?.join(input), false)?;
+    let raw = cache::read_bounded(&root.join(INDEX), MAX_INDEX)?;
+    if !link::distribution::valid_pin(pin) || !hash(&raw).eq_ignore_ascii_case(pin) {
+        return Err(invalid("catalog index SHA-256 mismatch"));
+    }
+    let index: Index = link::serde_json::from_slice(&raw)?;
+    if index.format != 1
+        || index.target != host
+        || index.providers.is_empty()
+        || index.providers.len() > MAX_INSTALLS
+        || index.aliases.len() > MAX_INSTALLS
+    {
+        return Err(invalid(
+            "unsupported catalog format, target, or entry count",
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    let mut contracts = BTreeSet::new();
+    let mut executables = BTreeSet::new();
+    for entry in &index.providers {
+        install::module_name(&entry.name)?;
+        let key = entry.key()?;
+        let named = Named::read(&contract(&root, &key), Some(&key.contract))?;
+        if named.artifact.name != entry.name || named.artifact.package_version != entry.version {
+            return Err(invalid(
+                "catalog name or package version does not match the contract",
+            ));
+        }
+        let exe = cache::verify_executable(&executable(&root, &key), &key.provider)?;
+        contracts.insert(format!("{}.json", key.contract));
+        executables.insert(executable_filename(&key));
+        if entries
+            .insert(entry.name.as_str(), (key, named, exe))
+            .is_some()
+        {
+            return Err(invalid("duplicate catalog provider"));
+        }
+    }
+    for (alias, provider) in &index.aliases {
+        if entries.contains_key(alias.as_str()) {
+            return Err(invalid("catalog alias collides with a provider"));
+        }
+        let (_, named, _) = entries
+            .get(provider.as_str())
+            .ok_or_else(|| invalid("catalog alias has no canonical provider"))?;
+        verify_alias(alias, provider, named)?;
+    }
+    exact(
+        &root,
+        &["catalog.json", "contracts", "providers"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    )?;
+    exact(&root.join("contracts"), &contracts)?;
+    exact(&root.join("providers"), &executables)?;
+
+    let project = Project::open(manifest)?;
+    let path = project.root.join("Link.toml");
+    let (original, mut spec) = read_spec(&path)?;
+    for (name, (key, _, _)) in &entries {
+        if spec
+            .get("aliases")
+            .and_then(|aliases| aliases.get(name))
+            .is_some()
+        {
+            return Err(invalid("catalog provider collides with an existing alias"));
+        }
+        let prior = if original.is_some()
+            && spec
+                .get("providers")
+                .and_then(|table| table.get(name))
+                .is_some()
+        {
+            fetch::candidate(&project.root, name, &host)?
+        } else {
+            None
+        };
+        if let Some(prior) = prior {
+            if &prior.key == key {
+                continue;
+            }
+            if !replace {
+                return Err(invalid(format!(
+                    "catalog target for {name} conflicts; review pins and use --replace"
+                )));
+            }
+        }
+        let providers = edit::child(spec.as_table_mut(), "providers", true)?
+            .as_table_like_mut()
+            .expect("checked providers");
+        let provider = edit::child(providers, name, true)?
+            .as_table_like_mut()
+            .expect("checked provider");
+        let targets = edit::child(provider, "targets", true)?
+            .as_table_like_mut()
+            .expect("checked targets");
+        let mut target = Table::new();
+        target.insert("contract_sha256", value(&key.contract));
+        target.insert("provider_sha256", value(&key.provider));
+        targets.insert(&host, Item::Table(target));
+        if providers.len() > MAX_INSTALLS {
+            return Err(invalid("too many catalog providers"));
+        }
+    }
+    for (alias, canonical) in &index.aliases {
+        if spec
+            .get("providers")
+            .and_then(|providers| providers.get(alias))
+            .is_some()
+        {
+            return Err(invalid("catalog alias collides with an existing provider"));
+        }
+        let aliases = edit::child(spec.as_table_mut(), "aliases", true)?
+            .as_table_like_mut()
+            .expect("checked aliases");
+        if aliases
+            .get(alias)
+            .is_some_and(|current| current.as_str() != Some(canonical))
+            && !replace
+        {
+            return Err(invalid(
+                "catalog alias conflicts; review aliases and use --replace",
+            ));
+        }
+        aliases.insert(alias, value(canonical));
+        if aliases.len() > MAX_INSTALLS {
+            return Err(invalid("too many catalog aliases"));
+        }
+    }
+    let revised = spec.to_string();
+    if revised.len() > link_codegen::MAX_INPUT {
+        return Err(invalid("merged Link.toml exceeds size limit"));
+    }
+    let cache = Cache::open(&host)?;
+    for (key, named, exe) in entries.values() {
+        cache.put(named, exe, &key.provider)?;
+    }
+    match original {
+        Some(original) if original == revised.as_bytes() => {}
+        Some(original) => edit::replace(&path, &original, revised.as_bytes())?,
+        None if !revised.is_empty() => scaffold::create(&path, revised.as_bytes())?,
+        None => {}
+    }
+    println!("imported={}\ntarget={host}", entries.len());
+    Ok(())
+}
+
+fn verify_alias(alias: &str, provider: &str, named: &Named) -> io::Result<()> {
+    let valid = prepare::prepared(alias).is_some_and(|(canonical, prefix)| {
+        canonical == provider
+            && !prefix.is_empty()
+            && named
+                .artifact
+                .methods
+                .iter()
+                .any(|method| method.name.starts_with(prefix))
+    });
+    if !valid {
+        return Err(invalid("invalid prepared alias in catalog"));
+    }
+    Ok(())
+}
+
+fn exact(root: &Path, expected: &BTreeSet<String>) -> io::Result<()> {
+    let mut seen = BTreeSet::new();
+    for entry in fs::read_dir(cache::absolute_tree(root, false)?)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid("catalog filename must be UTF-8"))?;
+        if !expected.contains(&name) || build::symlink(&fs::symlink_metadata(entry.path())?) {
+            return Err(invalid("unexpected or symlinked catalog payload"));
+        }
+        seen.insert(name);
+    }
+    if &seen != expected {
+        return Err(invalid("missing catalog payload"));
+    }
+    Ok(())
+}
+
+fn contract(root: &Path, key: &Key) -> PathBuf {
+    root.join("contracts")
+        .join(format!("{}.json", key.contract))
+}
+
+fn executable_filename(key: &Key) -> String {
+    format!("{}{}", key.provider, std::env::consts::EXE_SUFFIX)
+}
+
+fn executable(root: &Path, key: &Key) -> PathBuf {
+    root.join("providers").join(executable_filename(key))
+}

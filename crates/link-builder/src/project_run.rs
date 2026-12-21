@@ -16,6 +16,7 @@ use crate::{build, cache, install, invalid, usage};
 struct Options<'a> {
     manifest: &'a Path,
     release: bool,
+    forge: bool,
     once: bool,
     args: &'a [OsString],
 }
@@ -24,6 +25,7 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
     let mut opts = Options {
         manifest: Path::new("Cargo.toml"),
         release: false,
+        forge: false,
         once: false,
         args: &[],
     };
@@ -32,6 +34,10 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
         input = match input {
             [flag, rest @ ..] if flag == "--release" && !opts.release => {
                 opts.release = true;
+                rest
+            }
+            [flag, rest @ ..] if flag == "--forge" && !opts.forge => {
+                opts.forge = true;
                 rest
             }
             [flag, rest @ ..] if flag == "--once" && dev && !opts.once => {
@@ -52,6 +58,9 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
             _ => return Err(usage()),
         };
     }
+    if opts.release && opts.forge {
+        return Err(invalid("--forge does not support --release"));
+    }
     Ok(opts)
 }
 
@@ -59,17 +68,29 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     let opts = options(args, false)?;
     let manifest = build::regular_file(&std::env::current_dir()?.join(opts.manifest))?;
     install::ensure(&manifest)?;
-    let mut command = build::tool("cargo", "CARGO");
+    let mut command = if opts.forge {
+        let mut forge = Command::new("forge");
+        forge.args(["run", "--no-llvm-fallback"]);
+        forge
+    } else {
+        let mut cargo = build::tool("cargo", "CARGO");
+        cargo.arg("run");
+        cargo
+    };
     command
         .current_dir(manifest.parent().expect("manifest parent"))
-        .args(["run", "--offline", "--locked", "-j2", "--manifest-path"])
+        .args(["--offline", "--locked", "-j2", "--manifest-path"])
         .arg(manifest);
     if opts.release {
         command.arg("--release");
     }
     check(
         command.arg("--").args(opts.args).status()?,
-        "offline cargo run",
+        if opts.forge {
+            "strict offline Forge run"
+        } else {
+            "offline cargo run"
+        },
     )
 }
 
@@ -88,6 +109,9 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
         let mut run_args = vec![OsString::from("--manifest-path"), manifest.into_os_string()];
         if opts.release {
             run_args.push("--release".into());
+        }
+        if opts.forge {
+            run_args.push("--forge".into());
         }
         run_args.push("--".into());
         run_args.extend_from_slice(opts.args);
@@ -160,7 +184,14 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
             }
         };
         if rebuild {
-            let result = candidate(&manifest, &target, storage.path(), opts.release);
+            let profile = if opts.forge {
+                build::Profile::ForgeDebug
+            } else if opts.release {
+                build::Profile::OfflineRelease
+            } else {
+                build::Profile::OfflineDebug
+            };
+            let result = candidate(&manifest, &target, storage.path(), profile);
             if done.load(Ordering::Acquire) {
                 break;
             }
@@ -217,7 +248,7 @@ fn candidate(
     manifest: &Path,
     target: &Path,
     storage: &Path,
-    release: bool,
+    profile: build::Profile<'_>,
 ) -> io::Result<(tempfile::TempDir, PathBuf)> {
     install::ensure(manifest)?;
     let output = build::tool("cargo", "CARGO")
@@ -248,11 +279,6 @@ fn candidate(
         .and_then(|pkg| pkg["default_run"].as_str());
     let bin = build::select_bin(&metadata, manifest, default)?;
     let host = install::current_host()?;
-    let profile = if release {
-        build::Profile::OfflineRelease
-    } else {
-        build::Profile::OfflineDebug
-    };
     let source = build::compile(manifest, target, &host, bin, profile)?;
     let dir = cache::private_temp(storage, "run-")?;
     let exe = dir

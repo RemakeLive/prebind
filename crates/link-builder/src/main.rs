@@ -3,6 +3,7 @@
 mod bench;
 mod build;
 mod cache;
+mod catalog;
 mod edit;
 mod fetch;
 mod import;
@@ -14,6 +15,7 @@ mod prepare;
 mod project_info;
 mod project_run;
 mod scaffold;
+mod sdk;
 mod wrap;
 
 use std::env;
@@ -45,7 +47,7 @@ fn main() -> std::process::ExitCode {
             Some("new" | "init") => "LINK-E101",
             Some("check" | "doctor" | "install") => "LINK-E102",
             Some("run") => "LINK-E103",
-            Some("update" | "outdated") => "LINK-E104",
+            Some("update" | "rollback" | "outdated") => "LINK-E104",
             Some("dev") => "LINK-E105",
             Some("add" | "remove") => "LINK-E107",
             Some("export" | "generate" | "import" | "diff" | "recipe" | "test") => "LINK-E111",
@@ -53,6 +55,7 @@ fn main() -> std::process::ExitCode {
             Some("build" | "verify" | "inspect") => "LINK-E113",
             Some("tree" | "info") => "LINK-E114",
             Some("bench") => "LINK-E115",
+            Some("sdk" | "catalog") => "LINK-E116",
             Some("explain") | None => "LINK-E100",
             _ => "LINK-E199",
         };
@@ -72,6 +75,8 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         [cmd, path, args @ ..] if cmd == "new" => scaffold::new(Path::new(path), args),
         [cmd, args @ ..] if cmd == "init" => scaffold::init(args),
         [cmd, args @ ..] if cmd == "run" => project_run::run(args),
+        [cmd, args @ ..] if cmd == "sdk" => sdk::run(args),
+        [cmd, args @ ..] if cmd == "catalog" => catalog::run(args),
         [cmd, args @ ..] if cmd == "wrap" => wrap::run(args),
         [cmd, args @ ..] if cmd == "package" => package::run(args),
         [cmd, args @ ..] if cmd == "check" => project_info::check(install::manifest(args)?),
@@ -81,13 +86,18 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         [cmd, name, args @ ..] if cmd == "info" => {
             project_info::list("info", install::manifest(args)?, Some(name))
         }
-        [cmd, name, args @ ..] if cmd == "update" => {
+        [cmd, name, args @ ..] if cmd == "update" || cmd == "rollback" => {
             let (flags, apply) = match args {
                 [flag, rest @ ..] if flag == "--apply" => (rest, true),
                 [rest @ .., flag] if flag == "--apply" => (rest, true),
                 _ => (args, false),
             };
-            project_info::update(name, install::manifest(flags)?, apply)
+            let direction = if cmd == "rollback" {
+                project_info::Direction::Rollback
+            } else {
+                project_info::Direction::Update
+            };
+            project_info::update(name, install::manifest(flags)?, apply, direction)
         }
         [cmd, name, args @ ..] if cmd == "prepare" => {
             let (flags, refresh) = match args {
@@ -173,7 +183,7 @@ fn explain(code: &str) -> io::Result<()> {
         "LINK-E101" => "Project setup failed. Use a standalone Cargo package with no conflicting Link dependency or Cargo alias.",
         "LINK-E102" => "Installation is missing, stale, or invalid. Check pins and project metadata, then run cargo link install and rebuild.",
         "LINK-E103" => "The project did not run. Check cargo link check and the offline Cargo diagnostics.",
-        "LINK-E104" => "Provider update was unavailable or rejected. Check trusted Link.toml pins, cache content, and contract compatibility.",
+        "LINK-E104" => "Provider update or rollback was unavailable or rejected. Check trusted Link.toml pins, cache content, and contract compatibility.",
         "LINK-E105" => "Project watch, build, or launch failed. Fix the reported configuration or source problem and retry.",
         "LINK-E106" => "Provider preparation failed. See docs/catalog.md for supported names and make the trusted checkout's locked build dependencies available offline.",
         "LINK-E107" => "Provider metadata could not be edited. Check the explicit catalog or cache pins and any conflicting provider entry.",
@@ -185,6 +195,7 @@ fn explain(code: &str) -> io::Result<()> {
         "LINK-E113" => "Provider build or binary verification failed. Check the exact target, executable, independently authorized pin, and offline Cargo diagnostics.",
         "LINK-E114" => "Project provider inspection failed. Check the provider name, selected manifest, and cargo link check.",
         "LINK-E115" => "The requested benchmark command failed. Read its usage and inspect the explicitly pinned inputs.",
+        "LINK-E116" => "SDK or catalog transfer failed. Use a new export directory, valid host payloads, and an independently trusted catalog index pin.",
         "LINK-E199" => "A Link command failed. Read the included diagnostic and verify its inputs.",
         _ => return Err(invalid("unknown Link diagnostic code")),
     };
@@ -240,6 +251,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     const PACKAGE: &str = "package [--release] [--bin NAME] [--out NEW_DIR] [--manifest-path Cargo.toml] | package verify DIR INDEX_SHA256";
+    const DISTRIBUTION: &str = "sdk export NEW_DIR | catalog export NEW_DIR [--manifest-path PATH] | catalog import DIR INDEX_SHA256 [--manifest-path PATH] [--replace]";
     io::Error::new(ErrorKind::InvalidInput,
-        format!("usage: cargo link new PATH [--profile micro|lite|standard] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
+        format!("usage: cargo link new PATH [--profile micro|lite|standard] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release|--forge] [-- args] | dev [--once] [--release|--forge] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | rollback NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | {DISTRIBUTION} | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
 }

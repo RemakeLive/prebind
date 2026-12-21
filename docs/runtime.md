@@ -80,6 +80,28 @@ its libraries, thread stacks, or mappings; too low a limit can prevent
 startup. This is not a sandbox and does not change what the executable
 is otherwise permitted to do.
 
+## Linux process isolation
+
+For a Standard runtime, opt in with
+`Runtime::spawn_isolated(exe, pin, timeout)`. Link checks the executable pin
+and starts the provider through the trusted `/usr/bin/bwrap`. The provider
+still uses the ordinary framed stdin/stdout protocol and call deadlines.
+The sandbox requires Linux namespace support and permission to create the
+namespaces. If Bubblewrap is missing, setup fails, or the provider cannot
+start inside it, the call fails without falling back to direct execution.
+Other platforms, including Windows, return `Unsupported`.
+
+The provider starts in a private `/tmp` with an empty environment, a
+minimal `/dev`, and no access to the host network, including host loopback.
+It can read `/usr`, the system library directories that exist (`/lib` and
+`/lib64`), and its pinned executable mounted at `/provider`. It does not
+see the host's `/home`, `/etc`, `/proc`, or temporary files. This does not
+support desktop providers or programs that need host services or libraries
+outside the mounted paths. It does not impose resource quotas or replace
+trust in the host kernel, Bubblewrap, or system files. As with a normal
+pin, keep the executable in a trusted location between verification and
+launch.
+
 ## Caller-driven probes and retry
 
 If the provider advertises a reviewed `ping` method with no arguments and a

@@ -60,13 +60,77 @@ impl Runtime {
         Self::spawn_with_limit(path, pin, timeout, None)
     }
 
+    /// Start a pinned provider in Linux namespaces using `/usr/bin/bwrap`.
+    /// The provider gets an empty environment, no host network, read-only
+    /// system libraries and `/usr`, a minimal `/dev`, and a private `/tmp`.
+    /// Keep the pinned executable in a trusted location between verification
+    /// and launch. No resource quotas are set. Never falls back to direct
+    /// execution; returns `Unsupported` on non-Linux targets.
+    pub fn spawn_isolated(path: &Path, pin: &str, timeout: Duration) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            process::check_timeout(timeout)?;
+            let path = process::verified_path(path, pin)?;
+            let mut command = std::process::Command::new("/usr/bin/bwrap");
+            command.env_clear().args([
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--cap-drop",
+                "ALL",
+                "--clearenv",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+            ]);
+            for directory in ["/lib", "/lib64"] {
+                if Path::new(directory).is_dir() {
+                    command.args(["--ro-bind", directory, directory]);
+                }
+            }
+            command
+                .args([
+                    "--dev",
+                    "/dev",
+                    "--tmpfs",
+                    "/tmp",
+                    "--chdir",
+                    "/tmp",
+                    "--ro-bind",
+                ])
+                .arg(&path)
+                .args(["/provider", "--", "/provider"]);
+            let child = process::spawn_piped(&mut command).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("could not start /usr/bin/bwrap: {error}"),
+                )
+            })?;
+            let remote = Remote::from_child(child, timeout)?;
+            Self::from_remote(remote).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("isolated provider handshake failed: {error}"),
+                )
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (path, pin, timeout);
+            Err(ErrorKind::Unsupported.into())
+        }
+    }
+
     pub(crate) fn spawn_with_limit(
         path: &Path,
         pin: &str,
         timeout: Duration,
         address_space: Option<u64>,
     ) -> Result<Self> {
-        let mut remote = Remote::spawn(path, pin, timeout, address_space)?;
+        Self::from_remote(Remote::spawn(path, pin, timeout, address_space)?)
+    }
+
+    fn from_remote(mut remote: Remote<RuntimeMetrics>) -> Result<Self> {
         let result = (|| {
             let Reply::Hello {
                 protocol: PROTOCOL,
@@ -106,6 +170,7 @@ impl Runtime {
     }
 
     /// OS child process ID if a standard process provider has not exited.
+    /// For isolated sessions this is the Bubblewrap launcher PID.
     pub fn provider_pid(&mut self) -> Option<u32> {
         match &mut self.backend {
             Backend::Remote(remote) => {

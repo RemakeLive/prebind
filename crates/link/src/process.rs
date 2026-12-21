@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -60,7 +60,7 @@ pub(crate) fn write_frame(writer: &mut impl Write, binary: bool, body: &[u8]) ->
     writer.flush()
 }
 
-pub(crate) fn spawn_pinned(path: &Path, pin: &str, address_space: Option<u64>) -> Result<Child> {
+pub(crate) fn verified_path(path: &Path, pin: &str) -> Result<PathBuf> {
     if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -74,6 +74,11 @@ pub(crate) fn spawn_pinned(path: &Path, pin: &str, address_space: Option<u64>) -
             "executable pin mismatch or non-file",
         ));
     }
+    Ok(path)
+}
+
+pub(crate) fn spawn_pinned(path: &Path, pin: &str, address_space: Option<u64>) -> Result<Child> {
+    let path = verified_path(path, pin)?;
     let mut command = match address_space {
         None => Command::new(&path),
         Some(0) => return Err(ErrorKind::InvalidInput.into()),
@@ -96,7 +101,18 @@ pub(crate) fn spawn_pinned(path: &Path, pin: &str, address_space: Option<u64>) -
         #[cfg(not(target_os = "linux"))]
         Some(_) => return Err(ErrorKind::Unsupported.into()),
     };
+    spawn_piped(&mut command)
+}
+
+pub(crate) fn spawn_piped(command: &mut Command) -> Result<Child> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
+}
+
+pub(crate) fn check_timeout(timeout: Duration) -> Result<()> {
+    if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "invalid timeout"));
+    }
+    Ok(())
 }
 
 pub(crate) fn reap(mut child: Child, grace: Duration) {
@@ -157,10 +173,11 @@ impl<M: Meter> Remote<M> {
         timeout: Duration,
         address_space: Option<u64>,
     ) -> Result<Self> {
-        if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "invalid timeout"));
-        }
-        let mut child = spawn_pinned(path, pin, address_space)?;
+        check_timeout(timeout)?;
+        Self::from_child(spawn_pinned(path, pin, address_space)?, timeout)
+    }
+
+    pub(crate) fn from_child(mut child: Child, timeout: Duration) -> Result<Self> {
         let input = child.stdin.take().expect("piped stdin");
         let output = child.stdout.take().expect("piped stdout");
         Self::from_io(output, input, Some(child), timeout)

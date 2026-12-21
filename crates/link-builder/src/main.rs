@@ -8,6 +8,7 @@ mod fetch;
 mod import;
 mod install;
 mod modules_dev;
+mod package;
 mod portable;
 mod prepare;
 mod project_info;
@@ -31,7 +32,9 @@ fn main() -> std::process::ExitCode {
         &args[..]
     };
     if let Err(error) = run(args) {
-        let code = if args.first().is_some_and(|word| word == "wrap") {
+        let code = if args.first().is_some_and(|word| word == "package") {
+            "LINK-E109"
+        } else if args.first().is_some_and(|word| word == "wrap") {
             "LINK-E108"
         } else if args.first().is_some_and(|word| word == "prepare") {
             "LINK-E106"
@@ -65,6 +68,7 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         [cmd, args @ ..] if cmd == "init" => scaffold::init(install::manifest(args)?),
         [cmd, args @ ..] if cmd == "run" => project_run::run(args),
         [cmd, args @ ..] if cmd == "wrap" => wrap::run(args),
+        [cmd, args @ ..] if cmd == "package" => package::run(args),
         [cmd, args @ ..] if cmd == "check" => project_info::check(install::manifest(args)?),
         [cmd, args @ ..] if cmd == "tree" || cmd == "outdated" => {
             project_info::list(cache::word(cmd)?, install::manifest(args)?, None)
@@ -164,6 +168,7 @@ fn explain(code: &str) -> io::Result<()> {
         "LINK-E106" => "Provider preparation failed. See docs/catalog.md for supported names and make the trusted checkout's locked build dependencies available offline.",
         "LINK-E107" => "Provider metadata could not be edited. Check the explicit catalog or cache pins and any conflicting provider entry.",
         "LINK-E108" => "Rust wrapper generation failed. Use an explicit locked Cargo package or direct dependency, review unsupported signatures, and select a new output directory.",
+        "LINK-E109" => "Package creation or verification failed. Use a locked native project, a new output directory, and an independently trusted bundle.json SHA-256 pin.",
         "LINK-E199" => "A Link command failed. Read the included diagnostic and verify its inputs.",
         _ => return Err(invalid("unknown Link diagnostic code")),
     };
@@ -218,6 +223,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 fn usage() -> io::Error {
+    const PACKAGE: &str = "package [--release] [--bin NAME] [--out NEW_DIR] [--manifest-path Cargo.toml] | package verify DIR INDEX_SHA256";
     io::Error::new(ErrorKind::InvalidInput,
-        "usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]")
+        format!("usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME | {PACKAGE} | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
 }

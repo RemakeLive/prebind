@@ -22,6 +22,8 @@ only stages an executable; inspect and demo run the trusted provider.
 
 - **Prepared catalog:** `cargo link prepare NAME` stages reviewed, pinned
   local providers. See the [Toolbox and Studio aliases](docs/catalog.md).
+- **Relocatable application bundles:** [`cargo link package`](docs/package.md)
+  builds offline and records the exact files, provider pins and dependency inventory.
 
 - **Shared interface:** declare a trait with `#[link::library]` and generate a
   client, service dispatcher, and direct wrapper. Use a pinned `Runtime` or

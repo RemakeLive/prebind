@@ -1,7 +1,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -154,6 +154,7 @@ pub(crate) enum Profile<'a> {
     OfflineRelease,
     OfflineDebug,
     Watch(&'a [PathBuf]),
+    Packaged(bool),
 }
 
 pub(crate) fn compile(
@@ -168,6 +169,8 @@ pub(crate) fn compile(
         Profile::Release | Profile::OfflineRelease => ("--release", "release", None),
         Profile::OfflineDebug => ("--offline", "debug", None),
         Profile::Watch(sources) => ("--offline", "debug", Some(sources)),
+        Profile::Packaged(true) => ("--release", "release", None),
+        Profile::Packaged(false) => ("--offline", "debug", None),
     };
     let suffix = if target.contains("-windows-") {
         ".exe"
@@ -186,8 +189,11 @@ pub(crate) fn compile(
     }
     let mut command = tool("cargo", "CARGO");
     command.arg("build");
-    if matches!(profile, Profile::OfflineRelease) {
+    if matches!(profile, Profile::OfflineRelease | Profile::Packaged(true)) {
         command.arg("--offline");
+    }
+    if matches!(profile, Profile::Packaged(_)) {
+        command.env("LINK_PACKAGED", "1");
     }
     let mut child = command
         .current_dir(directory)
@@ -274,7 +280,7 @@ pub(crate) fn select_bin<'a>(
 }
 
 fn artifact(
-    reader: impl BufRead,
+    mut reader: impl BufRead,
     manifest: &Path,
     bin: &str,
     expected: &Path,
@@ -282,10 +288,18 @@ fn artifact(
 ) -> io::Result<PathBuf> {
     let mut reported = None;
     let mut duplicate = false;
-    for line in reader.lines() {
-        let line = line?;
+    const MAX_MESSAGE: u64 = 8 * 1024 * 1024;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if (&mut reader).take(MAX_MESSAGE + 1).read_line(&mut line)? == 0 {
+            break;
+        }
+        if line.len() as u64 > MAX_MESSAGE {
+            return Err(invalid("Cargo build message exceeds its size limit"));
+        }
         let Ok(event) = serde_json::from_str::<Value>(&line) else {
-            eprintln!("{line}");
+            eprint!("{line}");
             continue;
         };
         match event["reason"].as_str() {

@@ -463,10 +463,15 @@ fn stale(message: impl Into<String>) -> io::Error {
 pub(crate) fn ensure(manifest: &Path) -> io::Result<()> {
     let host = current_host()?;
     let project = Project::open(manifest)?;
-    match check_open(&project, &host) {
-        Ok(_) => Ok(()),
+    ensure_open(&project, &host).map(|_| ())
+}
+
+pub(crate) fn ensure_open(project: &Project, host: &str) -> io::Result<Option<Lock>> {
+    match check_open(project, host) {
+        Ok(lock) => Ok(lock),
         Err(error) if error.get_ref().is_some_and(|detail| detail.is::<Stale>()) => {
-            install_open(&project, &host)
+            install_open(project, host)?;
+            check_open(project, host)
         }
         Err(error) => Err(error),
     }

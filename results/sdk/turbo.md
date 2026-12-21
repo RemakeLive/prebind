@@ -57,6 +57,34 @@ graph and recomputes every pin. The median outside interval with Forge and
 Turbo fell to 50.10 ms. This experiment does not apply to `fast-pin`,
 which uses a different digest implementation.
 
+## Lean Micro preset
+
+With the `3b66438` SDK, Linux x86-64 and stable Rust 1.100.1, I compared
+the default Micro scaffold against `new --profile micro --lean`. Both
+used `dev --backend auto --turbo`, a fresh target per watcher and the same
+pinned Studio catalog. Cargo built the first launch and direct rustc
+handled every edit. No persistent provider or compiler wrapper was used.
+
+| Preset | Initial build | Edit build | Stage | Outside watcher | Edit to result |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default | 2500.5 | 209.3 | 106.1 | 343.2 | 732.2 |
+| Lean | 1795.3 | 160.4 | 24.4 | 43.2 | 306.1 |
+
+Milliseconds, medians across four sessions per preset, five verified edits
+per session, in ABBA BAAB order. Initial builds are excluded from edits.
+The combined preset reduced median edit-to-result time by 58% in this
+run. It trades away dev debug information and optimizes `hmac-sha256`;
+the matrix does not isolate the effect of each change. Even the fastest
+lean edit (270.3 ms) missed the 200 ms goal.
+
+Use a clean Cargo home with cached dependencies and no Cargo config
+overrides, and put the active toolchain's `bin` directory first on `PATH`.
+The benchmark rejects any edit that falls back to Cargo. [Raw samples](watch-lean.json).
+
+```sh
+bun tooling/bench/watch.ts "$SDK/bin/cargo-link" "$CATALOG" "$PIN" --lean-matrix
+```
+
 ## Temporary staging
 
 On Linux x86-64 with Btrfs, nightly `080cc2714`, Cargo Turbo, full

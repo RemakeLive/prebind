@@ -149,54 +149,16 @@ impl<'a> Context<'a> {
     }
 
     pub fn adapter_record(&mut self, module: &Module, ty: &Type) -> io::Result<AdapterItem> {
-        let expected =
-            || invalid("expected an unshadowed scalar, Vec<u8>, or a public flat record");
-        let Type::Path(ty) = ty else {
-            return Err(expected());
-        };
-        let path = self
-            .path(&ty.path, module)
-            .filter(|path| {
-                ty.qself.is_none() && !path.split("::").any(|part| part.starts_with("__wrap_"))
-            })
-            .ok_or_else(expected)?;
-        let Some(Decl::Struct(decl)) = self.declaration(&path) else {
-            return Err(expected());
-        };
-        let syn::Fields::Named(fields) = &decl.fields else {
-            return Err(expected());
-        };
-        if !(1..=16).contains(&fields.named.len()) {
-            return Err(invalid(
-                "adapter records require 1–16 public named scalar or Vec<u8> fields",
-            ));
-        }
-        let (scope, _) = path.rsplit_once("::").unwrap_or(("", &path));
-        let defined_in = &self.modules[scope];
         let mut byte_cost = String::from("0usize");
-        for field in &fields.named {
-            let name = field.ident.as_ref().expect("named field").to_string();
-            crate::identifier(&name)?;
-            if name.starts_with("__wrap_") {
-                return Err(invalid("reserved adapter field prefix"));
-            }
-            if adapter_bytes(defined_in, &field.ty) {
-                write!(byte_cost, ".saturating_add(__wrap_value.{name}.len())").unwrap();
-                continue;
-            }
-            let width = match adapter_item(defined_in, &field.ty)? {
-                Primitive::Bool | Primitive::I8 | Primitive::U8 => "1",
-                Primitive::I16 | Primitive::U16 => "2",
-                Primitive::I32 | Primitive::U32 => "4",
-                Primitive::I64 | Primitive::U64 => "8",
-                Primitive::String => {
-                    write!(byte_cost, ".saturating_add(__wrap_value.{name}.len())").unwrap();
-                    continue;
-                }
-                _ => unreachable!(),
-            };
-            write!(byte_cost, ".saturating_add({width})").unwrap();
-        }
+        let mut remaining = 32;
+        let path = self.adapter_fields(
+            module,
+            ty,
+            "__wrap_value",
+            &mut Vec::new(),
+            &mut remaining,
+            &mut byte_cost,
+        )?;
         let plan = self.dto(&path, 0)?;
         Ok(AdapterItem {
             source_type: format!("::link_wrap_source::{path}"),
@@ -204,6 +166,81 @@ impl<'a> Context<'a> {
             shape: plan.shape,
             byte_cost: Some(byte_cost),
         })
+    }
+
+    fn adapter_fields(
+        &self,
+        module: &Module,
+        ty: &Type,
+        access: &str,
+        ancestors: &mut Vec<String>,
+        remaining: &mut usize,
+        cost: &mut String,
+    ) -> io::Result<String> {
+        let expected =
+            || invalid("expected an unshadowed scalar, Vec<u8>, or a directly named public record");
+        let Type::Path(ty) = ty else {
+            return Err(expected());
+        };
+        let path = self
+            .path(&ty.path, module)
+            .filter(|path| {
+                ty.qself.is_none()
+                    && !module.glob
+                    && !path.split("::").any(|part| part.starts_with("__wrap_"))
+            })
+            .ok_or_else(expected)?;
+        if ancestors.contains(&path) {
+            return Err(invalid("recursive adapter record"));
+        }
+        if ancestors.len() >= 4 {
+            return Err(invalid("adapter records exceed 4 record levels"));
+        }
+        let Some(Decl::Struct(decl)) = self.declaration(&path) else {
+            return Err(expected());
+        };
+        let syn::Fields::Named(fields) = &decl.fields else {
+            return Err(expected());
+        };
+        if !(1..=16).contains(&fields.named.len()) {
+            return Err(invalid("adapter records require 1–16 public named fields"));
+        }
+        *remaining = remaining
+            .checked_sub(fields.named.len())
+            .ok_or_else(|| invalid("adapter records exceed 32 expanded fields"))?;
+        let (scope, _) = path.rsplit_once("::").unwrap_or(("", &path));
+        let defined_in = &self.modules[scope];
+        ancestors.push(path.clone());
+        for field in &fields.named {
+            if !scan::public(&field.vis) {
+                return Err(invalid("DTO field is private"));
+            }
+            let name = field.ident.as_ref().expect("named field").to_string();
+            crate::identifier(&name)?;
+            if name.starts_with("__wrap_") {
+                return Err(invalid("reserved adapter field prefix"));
+            }
+            let access = format!("{access}.{name}");
+            let scalar = adapter_item(defined_in, &field.ty);
+            if matches!(scalar, Ok(Primitive::String)) || adapter_bytes(defined_in, &field.ty) {
+                write!(cost, ".saturating_add({access}.len())").unwrap();
+                continue;
+            }
+            let Ok(scalar) = scalar else {
+                self.adapter_fields(defined_in, &field.ty, &access, ancestors, remaining, cost)?;
+                continue;
+            };
+            let width = match scalar {
+                Primitive::Bool | Primitive::I8 | Primitive::U8 => "1",
+                Primitive::I16 | Primitive::U16 => "2",
+                Primitive::I32 | Primitive::U32 => "4",
+                Primitive::I64 | Primitive::U64 => "8",
+                _ => unreachable!(),
+            };
+            write!(cost, ".saturating_add({width})").unwrap();
+        }
+        ancestors.pop();
+        Ok(path)
     }
 
     pub fn specialization(text: &str) -> io::Result<Plan> {
@@ -775,4 +812,89 @@ fn result<'a>(module: &Module, ty: &'a Type) -> Option<[&'a Type; 2]> {
         return None;
     }
     type_arguments(&ty.path).ok()?.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record_module(
+        records: impl IntoIterator<Item = syn::ItemStruct>,
+    ) -> BTreeMap<String, Module> {
+        let mut module = Module::default();
+        for item in records {
+            module
+                .types
+                .insert(item.ident.to_string(), Decl::Struct(item));
+        }
+        BTreeMap::from([(String::new(), module)])
+    }
+
+    #[test]
+    fn adapter_records_reject_cycles_before_dto_conversion() {
+        let modules = record_module([
+            syn::parse_quote!(
+                pub struct A {
+                    pub b: B,
+                }
+            ),
+            syn::parse_quote!(
+                pub struct B {
+                    pub a: A,
+                }
+            ),
+        ]);
+        let mut context = Context::new("test", &modules);
+        let Err(error) = context.adapter_record(&modules[""], &syn::parse_quote!(A)) else {
+            panic!("recursive adapter record was accepted");
+        };
+        assert_eq!(error.to_string(), "recursive adapter record");
+        assert!(context.built.is_empty());
+    }
+
+    #[test]
+    fn adapter_records_accept_four_levels_and_exactly_32_expanded_fields() -> io::Result<()> {
+        let modules = record_module([
+            syn::parse_quote!(
+                pub struct Root {
+                    pub first: Mid,
+                    pub second: Mid,
+                }
+            ),
+            syn::parse_quote!(
+                pub struct Mid {
+                    pub tail: Tail,
+                }
+            ),
+            syn::parse_quote!(
+                pub struct Tail {
+                    pub leaf: Leaf,
+                }
+            ),
+            syn::parse_quote!(
+                pub struct Leaf {
+                    pub a: bool,
+                    pub b: bool,
+                    pub c: bool,
+                    pub d: bool,
+                    pub e: bool,
+                    pub f: bool,
+                    pub g: bool,
+                    pub h: bool,
+                    pub i: bool,
+                    pub j: bool,
+                    pub k: bool,
+                    pub l: bool,
+                    pub m: String,
+                }
+            ),
+        ]);
+        let mut context = Context::new("test", &modules);
+        let adapter = context.adapter_record(&modules[""], &syn::parse_quote!(Root))?;
+        let cost = adapter.byte_cost.unwrap();
+        assert_eq!(cost.matches(".saturating_add(1)").count(), 24);
+        assert!(cost.contains("__wrap_value.first.tail.leaf.m.len()"));
+        assert!(cost.contains("__wrap_value.second.tail.leaf.m.len()"));
+        Ok(())
+    }
 }

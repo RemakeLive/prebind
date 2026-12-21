@@ -81,14 +81,18 @@ preempt a producer or roll back its effects.
 
 For either adapter, `T` may be an unshadowed bare `bool`, `i8`, `i16`,
 `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, owned `String`, or `Vec<u8>`.
-It may also be a directly named public struct with 1–16 public named fields
-of those same types. Generated bindings preserve the record's name,
+It may also be a directly named public struct with 1–16 public named
+fields, each of those types or another such struct. Records may nest up to
+four levels including the root, with at most 32 field occurrences across
+the expanded record. Nested record fields count toward the limit, and
+each use of a repeated record counts separately. Recursive records are
+not supported. Generated bindings preserve each record's name,
 documentation, and field order, and expose `Vec<u8>` as `link::Bytes`,
-not as a list of integers. The budget counts UTF-8 string bytes, raw bytes,
-and each record scalar's fixed byte width (one byte for `bool`), not
-serialization overhead. Aliases, imported names, nested records, borrowed
-values, other collections, tuples, floats, and pointer-sized integers are
-not supported.
+not as a list of integers. The byte budget sums UTF-8 string bytes, raw
+bytes, and each scalar's fixed byte width (one byte for `bool`) across
+all leaf fields, not serialization overhead. Aliases, imported names,
+borrowed values, other collections, tuples, floats, and pointer-sized
+integers are not supported.
 Neither option accepts conditional declarations,
 shadowed traits, borrowed inputs, extra bounds, generic functions, or
 conflicts with another adapter for the same path.

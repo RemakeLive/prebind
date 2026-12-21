@@ -314,22 +314,37 @@ pub mod domain {
             pub done: bool,
         }
     }
+    pub struct Pair {
+        pub first: crate::domain::report::Notice,
+        pub second: crate::domain::report::Notice,
+    }
 }
 fn notice_text(bytes: u32) -> String {
     let mut text = "é".repeat((bytes / 2) as usize);
     if bytes % 2 != 0 { text.push('x'); }
     text
 }
-pub fn records() -> impl Iterator<Item = crate::domain::report::Notice> {
-    (0..3).map(|index| crate::domain::report::Notice {
-        text: match index {
-            0 => notice_text(65525),
-            1 => notice_text(65526),
-            _ => "再見".into(),
+fn pair(first: String, second: String, index: u64) -> crate::domain::Pair {
+    crate::domain::Pair {
+        first: crate::domain::report::Notice {
+            text: first,
+            payload: vec![0, 255],
+            id: u64::MAX - 2 * index,
+            done: false,
         },
-        payload: vec![0, 255],
-        id: u64::MAX - index,
-        done: index == 2,
+        second: crate::domain::report::Notice {
+            text: second,
+            payload: vec![255, 0],
+            id: u64::MAX - 2 * index - 1,
+            done: true,
+        },
+    }
+}
+pub fn records() -> impl Iterator<Item = crate::domain::Pair> {
+    (0..3).map(|index| match index {
+        0 => pair(notice_text(32757), notice_text(32757), index),
+        1 => pair(notice_text(32757), notice_text(32758), index),
+        _ => pair("café 世界".into(), "再見".into(), index),
     })
 }
 pub mod callbacks {
@@ -347,14 +362,11 @@ pub mod callbacks {
             callback(super::binary_data(bytes, if index % 2 == 0 { 0 } else { 255 }));
         }
     }
-    pub fn records(count: u32, bytes: u32, mut callback: impl FnMut(crate::domain::report::Notice)) {
+    pub fn records(count: u32, bytes: u32, mut callback: impl FnMut(crate::domain::Pair)) {
         for index in 0..count {
-            callback(crate::domain::report::Notice {
-                text: if bytes == 0 { "café 世界".into() } else { super::notice_text(bytes) },
-                payload: vec![0, 255],
-                id: u64::MAX - u64::from(index),
-                done: index + 1 == count,
-            });
+            let (first, second) = if bytes == 0 { ("café 世界".into(), "再見".into()) }
+            else { (super::notice_text(bytes), super::notice_text(bytes)) };
+            callback(super::pair(first, second, u64::from(index)));
         }
     }
 }
@@ -408,7 +420,21 @@ pub mod invalid_records {
     pub type Alias = crate::domain::report::Notice;
     pub use crate::domain::report::Notice as Reexport;
     pub struct PrivateField { text: String }
-    pub struct Nested { pub value: crate::domain::report::Notice }
+    pub struct Nested { pub value: Alias }
+    pub struct NestedPrivate { pub value: PrivateField }
+    pub struct NestedShadowed { pub value: crate::shadow_items::ShadowedRecord }
+    pub struct NestedContainer { pub value: Option<crate::domain::report::Notice> }
+    pub struct LevelFive { pub value: bool }
+    pub struct LevelFour { pub value: LevelFive }
+    pub struct LevelThree { pub value: LevelFour }
+    pub struct LevelTwo { pub value: LevelThree }
+    pub struct LevelOne { pub value: LevelTwo }
+    pub struct Fifteen {
+        pub a: bool, pub b: bool, pub c: bool, pub d: bool, pub e: bool,
+        pub f: bool, pub g: bool, pub h: bool, pub i: bool, pub j: bool,
+        pub k: bool, pub l: bool, pub m: bool, pub n: bool, pub o: bool,
+    }
+    pub struct Expanded { pub first: Fifteen, pub second: Fifteen, pub extra: bool }
     pub struct FloatField { pub value: f32 }
     pub struct AliasedField { pub value: super::Text }
     pub struct ListField { pub values: Vec<u32> }
@@ -425,6 +451,11 @@ pub mod invalid_records {
     pub fn reexport() -> impl Iterator<Item = Reexport> { std::iter::empty() }
     pub fn private_field(_callback: impl FnMut(PrivateField)) {}
     pub fn nested() -> impl Iterator<Item = Nested> { std::iter::empty() }
+    pub fn nested_private() -> impl Iterator<Item = NestedPrivate> { std::iter::empty() }
+    pub fn nested_shadowed() -> impl Iterator<Item = NestedShadowed> { std::iter::empty() }
+    pub fn nested_container(_callback: impl FnMut(NestedContainer)) {}
+    pub fn deep() -> impl Iterator<Item = LevelOne> { std::iter::empty() }
+    pub fn expanded(_callback: impl FnMut(Expanded)) {}
     pub fn float(_callback: impl FnMut(FloatField)) {}
     pub fn alias_field(_callback: impl FnMut(AliasedField)) {}
     pub fn list() -> impl Iterator<Item = ListField> { std::iter::empty() }
@@ -436,7 +467,9 @@ pub mod invalid_records {
     pub fn shadowed() -> impl Iterator<Item = crate::shadow_items::ShadowedRecord> { std::iter::empty() }
     pub mod imports {
         use crate::domain::report::Notice;
+        pub struct Imported { pub notice: Notice }
         pub fn imported() -> impl Iterator<Item = Notice> { std::iter::empty() }
+        pub fn nested_imported(_callback: impl FnMut(Imported)) {}
     }
 }
 pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
@@ -489,6 +522,12 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--stream", "invalid_records::imports::imported"],
         &["--events", "invalid_records::private_field"],
         &["--stream", "invalid_records::nested"],
+        &["--stream", "invalid_records::nested_private"],
+        &["--stream", "invalid_records::nested_shadowed"],
+        &["--events", "invalid_records::nested_container"],
+        &["--stream", "invalid_records::deep"],
+        &["--events", "invalid_records::expanded"],
+        &["--events", "invalid_records::imports::nested_imported"],
         &["--stream", "invalid_records::shadowed"],
         &["--events", "invalid_records::float"],
         &["--events", "invalid_records::alias_field"],
@@ -507,12 +546,18 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         let result = wrap(&out, flags)?;
         assert!(!result.status.success(), "{flags:?}");
         assert!(!out.exists(), "{flags:?}");
-        if matches!(flags[1], "conditional" | "conditional_events") {
+        let expected = match flags[1] {
+            "conditional" | "conditional_events" => {
+                Some("conditional declarations are not resolved")
+            }
+            "invalid_records::deep" => Some("adapter records exceed 4 record levels"),
+            "invalid_records::expanded" => Some("adapter records exceed 32 expanded fields"),
+            "invalid_records::nested_private" => Some("DTO field is private"),
+            _ => None,
+        };
+        if let Some(expected) = expected {
             let stderr = String::from_utf8_lossy(&result.stderr);
-            assert!(
-                stderr.contains("conditional declarations are not resolved"),
-                "{stderr}"
-            );
+            assert!(stderr.contains(expected), "{stderr}");
         }
     }
     let wrapper = root.join("selected");
@@ -575,14 +620,27 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         assert_eq!(field.shape, Shape::Primitive(primitive));
     }
     assert_eq!(fields.len(), 4);
+    let pair = artifact
+        .types
+        .iter()
+        .find(|def| def.name == "Pair")
+        .expect("Pair DTO");
+    let link_codegen::DefinitionKind::Struct(fields) = &pair.kind else {
+        panic!("expected Pair struct");
+    };
+    assert_eq!(fields.len(), 2);
+    for (field, name) in fields.iter().zip(["first", "second"]) {
+        assert_eq!(field.name, name);
+        assert_eq!(field.shape, Shape::Ref(notice.id.clone()));
+    }
     for (method, shape) in [
         (
             "records_next",
-            Shape::Optional(Box::new(Shape::Ref(notice.id.clone()))),
+            Shape::Optional(Box::new(Shape::Ref(pair.id.clone()))),
         ),
         (
             "callbacks_records_events",
-            Shape::List(Box::new(Shape::Ref(notice.id.clone()))),
+            Shape::List(Box::new(Shape::Ref(pair.id.clone()))),
         ),
         (
             "binary_next",
@@ -670,26 +728,36 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             assert!(binary.next()?.is_none());
             binary.close()?;
             let mut records = RecordsStream::open(&mut api)?;
-            let first: Notice = records.next()?.unwrap();
-            assert_eq!(first.text, "é".repeat(32762) + "x");
-            assert_eq!(&first.payload[..], &[0, 255]);
-            assert_eq!((first.id, first.done), (u64::MAX, false));
+            let exact: Pair = records.next()?.unwrap();
+            let text = "é".repeat(16378) + "x";
+            assert_eq!(exact.first.text, text);
+            assert_eq!(exact.second.text, text);
+            assert_eq!(&exact.first.payload[..], &[0, 255]);
+            assert_eq!(&exact.second.payload[..], &[255, 0]);
+            assert_eq!((exact.first.id, exact.first.done), (u64::MAX, false));
+            assert_eq!((exact.second.id, exact.second.done), (u64::MAX - 1, true));
             assert_eq!(records.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
             let after = records.next()?.unwrap();
-            assert_eq!((after.text.as_str(), after.id, after.done), ("再見", u64::MAX - 2, true));
-            assert_eq!(&after.payload[..], &[0, 255]);
+            assert_eq!((after.first.text.as_str(), after.first.id, after.first.done), ("café 世界", u64::MAX - 4, false));
+            assert_eq!((after.second.text.as_str(), after.second.id, after.second.done), ("再見", u64::MAX - 5, true));
             assert!(records.next()?.is_none());
             records.close()?;
-            let notices: Vec<Notice> = api.callbacks_records_events(2, 0)?;
-            assert_eq!(notices.iter().map(|item| (item.text.as_str(), item.id, item.done)).collect::<Vec<_>>(),
-                       [("café 世界", u64::MAX, false), ("café 世界", u64::MAX - 1, true)]);
-            assert!(notices.iter().all(|item| item.payload.as_ref() == [0, 255]));
-            let exact = api.callbacks_records_events(2, 32757)?;
+            let pairs: Vec<Pair> = api.callbacks_records_events(2, 0)?;
+            assert_eq!(pairs.iter().flat_map(|item| [&item.first, &item.second])
+                .map(|item| (item.text.as_str(), item.id, item.done)).collect::<Vec<_>>(),
+                [("café 世界", u64::MAX, false), ("再見", u64::MAX - 1, true),
+                 ("café 世界", u64::MAX - 2, false), ("再見", u64::MAX - 3, true)]);
+            for pair in pairs {
+                assert_eq!(&pair.first.payload[..], &[0, 255]);
+                assert_eq!(&pair.second.payload[..], &[255, 0]);
+            }
+            let exact = api.callbacks_records_events(2, 16373)?;
             assert_eq!(exact.len(), 2);
-            assert!(exact.iter().all(|item| item.text == "é".repeat(16378) + "x"));
-            assert_eq!(api.callbacks_records_events(2, 32758).unwrap_err().to_string(),
+            let text = "é".repeat(8186) + "x";
+            assert!(exact.iter().all(|item| item.first.text == text && item.second.text == text));
+            assert_eq!(api.callbacks_records_events(2, 16374).unwrap_err().to_string(),
                        "event adapter exceeded 64 KiB of record data");
-            assert_eq!(api.callbacks_records_events(1, 0)?[0].text, "café 世界");
+            assert_eq!(api.callbacks_records_events(1, 0)?[0].second.text, "再見");
             let blobs: Vec<link::Bytes> = api.callbacks_binary_events(2, 32768)?;
             assert_eq!(blobs.len(), 2);
             assert_eq!(&blobs[0][..], &[0, 255].repeat(16384));

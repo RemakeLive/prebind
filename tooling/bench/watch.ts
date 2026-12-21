@@ -5,20 +5,26 @@ import { resolve } from "node:path";
 
 const [cli, catalog, pin, mode, ...extra] = Bun.argv.slice(2);
 if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length ||
-    (mode && !["--turbo-matrix", "--digest-matrix", "--direct-matrix"].includes(mode)))
-  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix]");
-const dir = mkdtempSync(resolve(mode === "--direct-matrix" ? tmpdir() : "target", "watch-"));
+    (mode && !["--turbo-matrix", "--digest-matrix", "--direct-matrix", "--session-matrix"].includes(mode)))
+  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix|--session-matrix]");
+const session = mode === "--session-matrix";
+const isolated = session || mode === "--direct-matrix";
+const dir = mkdtempSync(resolve(isolated ? tmpdir() : "target", "watch-"));
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", RUSTC_WRAPPER: "",
-  LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: mode === "--direct-matrix" ? undefined : "0" };
+  LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: isolated ? undefined : "0" };
 const rows = [];
 // Reverse the second pass so each configuration has the same mean run position.
-const order = mode === "--direct-matrix" ? [2, 3, 6, 6, 3, 2] :
+// Bits: Forge, Turbo, direct, auto, persistent.
+const order = session ? [2, 3, 6, 10, 26, 26, 10, 6, 3, 2] :
+  mode === "--direct-matrix" ? [2, 3, 6, 6, 3, 2] :
   mode ? [0, 3, 1, 2, 2, 1, 3, 0] : [0, 1, 1, 0];
 const stages = ["prepare_us", "verify_us", "select_us", "build_us", "stage_us", "restart_us"];
 for (const [i, variant] of order.entries()) {
   const forge = Boolean(variant & 1);
   const turbo = Boolean(variant & 2);
   const direct = Boolean(variant & 4);
+  const auto = Boolean(variant & 8);
+  const persist = Boolean(variant & 16);
   const cwd = `${dir}/app${i}`;
   const command = (...args: string[]) => [resolve(cli), "link", ...args];
   function link(...args: string[]) {
@@ -26,7 +32,7 @@ for (const [i, variant] of order.entries()) {
     if (!p.success) throw Error(p.stderr.toString());
   }
   link("new", cwd, "--profile", "micro");
-  if (mode === "--digest-matrix" || mode === "--direct-matrix")
+  if (mode === "--digest-matrix" || isolated)
     appendFileSync(`${cwd}/Cargo.toml`, '\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n');
   link("catalog", "import", resolve(catalog), pin);
   link("add", "sqlite");
@@ -46,7 +52,8 @@ fn main() -> link::Result<()> {
 `);
   }
   edit(0);
-  const flags = [...(forge ? ["--forge"] : direct ? ["--backend", "rustc"] : []),
+  const flags = [...(forge ? ["--forge"] : direct || auto ? ["--backend", auto ? "auto" : "rustc"] : []),
+    ...(persist ? ["--persist", "sqlite"] : []),
     ...(turbo ? ["--turbo"] : []), ...(mode ? ["--timings"] : [])];
   const proc = Bun.spawn(command("dev", ...flags), {
     cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe",
@@ -98,12 +105,12 @@ fn main() -> link::Result<()> {
   if (timings.length !== editsMs.length + 1) throw Error(`unexpected launch count: ${log}`);
   for (const [n, t] of timings.entries()) {
     const sum = stages.reduce((a, key) => a + t[key], 0);
-    if (t.backend !== (forge ? "forge" : direct && n > 0 ? "rustc" : "cargo") || t.turbo !== turbo ||
+    if (t.backend !== (forge ? "forge" : (direct || auto) && n > 0 ? "rustc" : "cargo") || t.turbo !== turbo ||
         t.metadata_hit !== (turbo && n > 0) ||
         [...stages, "debounce_us", "total_us"].some(k => !Number.isSafeInteger(t[k]) || t[k] < 0) ||
         sum > t.total_us || t.total_us - sum >= stages.length)
       throw Error(`inconsistent stage profile for launch ${n}: ${JSON.stringify(t)}`);
   }
-  rows.push({ forge, turbo, ...(direct && { direct }), editsMs, launches: timings });
+  rows.push({ forge, turbo, ...(direct && { direct }), ...(session && { auto, persist }), editsMs, launches: timings });
 }
 console.log(JSON.stringify({ pin, mode, rows }, null, 2));

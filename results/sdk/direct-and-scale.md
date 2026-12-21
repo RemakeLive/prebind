@@ -1,5 +1,30 @@
 # Direct compiler replay and Micro binding scale
 
+## Follow-up: automatic selection and persistent Studio
+
+Linux x86-64, `fda1354`, [raw session timings](session-watch.json).
+Run `bun tooling/bench/watch.ts "$SDK/bin/cargo-link" "$CATALOG" "$PIN" --session-matrix`
+with the clean Cargo environment described below. Each row uses Turbo, two
+sessions in mirrored order and five verified SQLite edits per session.
+
+| Requested backend | Build phase (ms) | Restart phase (ms) | Edit to result (ms) |
+|---|---:|---:|---:|
+| Cargo | 360.5 | 0.4 | 615.1 |
+| Forge | 262.1 | 0.4 | 488.5 |
+| rustc | 237.0 | 0.4 | 505.4 |
+| auto | 226.4 | 0.5 | 470.7 |
+| auto with `--persist sqlite` | 260.5 | 9.6 | 567.0 |
+
+Columns are separate medians. Both `auto` variants and strict `rustc`
+actually used Cargo first and direct rustc for every edit. The difference
+between `auto` and `rustc` is not evidence of a faster compiler. The
+persistent variant kept the provider process, **not** the database:
+each app still opened, queried and closed its own in-memory database.
+For this short workload persistence cost more than it saved. Restart
+measures through the launch of the replacement app, not its first call.
+
+## Earlier experiments
+
 Linux x86-64, Link `95eec7c`, offline SDK, previously built native providers.
 These experiments do not count building the providers as consumer build time.
 

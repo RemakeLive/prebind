@@ -270,6 +270,24 @@ pub(crate) fn configuration(
             let methods: Vec<_> = methods.iter().map(String::as_str).collect();
             named.artifact = named.artifact.select_methods(&methods)?;
         }
+        for alias in &provider.aliases {
+            if let Some((canonical, prefix)) = crate::prepare::prepared(alias) {
+                if prefix.is_empty()
+                    || canonical != name
+                    || named.as_ref().is_none_or(|named| {
+                        !named
+                            .artifact
+                            .methods
+                            .iter()
+                            .any(|method| method.name.starts_with(prefix))
+                    })
+                {
+                    return Err(invalid(format!(
+                        "prepared alias {alias} has no selected operations in {name}"
+                    )));
+                }
+            }
+        }
         configured.push(Configured {
             name,
             version: provider.version,

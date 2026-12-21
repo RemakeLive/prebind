@@ -60,16 +60,12 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         .remove("--manifest-path")
         .map_or(Path::new("Cargo.toml"), Path::new);
     let project = Project::open(manifest)?;
-    let prefix = if options_map.is_empty() && cached.is_none() {
+    let alias = if options_map.is_empty() && cached.is_none() {
         crate::prepare::aliased(&project.root, requested)?
     } else {
         None
     };
-    let name = if prefix.is_some() {
-        "studio"
-    } else {
-        requested
-    };
+    let (name, prefix) = alias.map_or((requested, None), |(name, prefix)| (name, Some(prefix)));
     if prefix.is_some() && methods.is_some() {
         return Err(invalid(
             "prepared aliases select their own methods; use the canonical provider for --methods",
@@ -211,7 +207,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
                 != Some(pin)
             {
                 return Err(invalid(
-                    "prepared alias requires the same configured Studio pin for this host",
+                    "prepared alias requires the same configured provider pin for this host",
                 ));
             }
             let aliases = entry

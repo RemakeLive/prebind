@@ -1,0 +1,81 @@
+# Prepared Rust providers
+
+`cargo link prepare NAME` builds a reviewed provider from the trusted Link
+checkout using its locked dependencies and the local Cargo cache. It records
+host-specific contract and executable pins in your project's `Link.toml`.
+`cargo link add NAME` selects that explicit mapping. Neither command fetches
+from the network. A missing offline build dependency is an error, not a reason
+to select another provider.
+
+```sh
+cargo link new /absolute/path/demo
+cd /absolute/path/demo
+cargo link prepare csv
+cargo link add csv
+cargo link prepare markdown
+cargo link add markdown
+cargo link info csv
+```
+
+Replace `src/main.rs` with:
+
+```rust
+use link::prelude::*;
+link::import!();
+
+fn main() -> Result<()> {
+    let rows = csv::with(|api| api.csv_parse_ref("name,count\nAda,3\n"))?;
+    let html = markdown::with(|api| api.markdown_render_ref("**ready**"))?;
+    println!("{rows:?}\n{html}");
+    Ok(())
+}
+```
+
+Run `cargo link run`. Both aliases select methods in a single pinned `toolbox`
+provider and share a thread-local session through `with`; `connect()` still
+opens a separate session. Additional prepared aliases extend the selected
+method union. Use `cargo link prepare toolbox` and `cargo link add toolbox`
+instead to select every Toolbox method. `cargo link check` verifies the
+installed selection without executing the provider.
+
+| Prepared name | Selected operations |
+| --- | --- |
+| `csv`, `markdown` | Parse CSV into rows (no implicit header); render Markdown to an HTML string |
+| `xml`, `html` | Summarize XML element and text counts; extract plain text, omitting script, style, template and noscript content |
+| `toml`, `json` | Convert TOML to compact JSON (date/time values represented as strings); parse and normalize JSON |
+| `url`, `mime` | Parse or resolve URL text without a network request; guess MIME from a file extension without opening a file |
+| `date`, `uuid` | RFC3339 to signed Unix milliseconds and back to UTC; UUID bytes and canonical text |
+| `zstd`, `brotli`, `gzip` | Compress bytes; decompress up to an explicit caller limit |
+| `zip`, `tar` | List names only; no extraction, links, traversal, special files or extended TAR entries |
+| `hex`, `base64`, `blake3`, `sha256` | Encode/decode bytes or return the binary digest |
+| `websocket` | Exchange one text message with an explicitly named numeric loopback endpoint |
+
+`studio` remains separate, with `sqlite`, `image`, `http`, `regex`, and `wav`
+aliases. `webview` remains its own provider.
+
+## Limits and trust
+
+- Toolbox engines build in `examples/toolbox/provider`, not in the SDK or
+  application. An alias is a selection, not a security boundary: all selected
+  aliases share the same trusted executable and process.
+- Most parse and compression inputs are capped at 256 KiB. Parsed output has
+  count and depth guards; HTML/JSON rendering and decompression are capped at
+  384 KiB, with a lower 128 KiB gzip output cap. ZIP/TAR lists cap entries at
+  256, require portable relative names, and do not read or extract entry bodies.
+  Zstandard decompression caps its window at 1 MiB. Brotli uses the standard
+  window format (up to 16 MiB), not the large-window extension.
+- XML does not resolve entities and rejects DTDs, processing instructions,
+  and entity references (including `&amp;`). Markdown raw HTML is escaped,
+  but **the returned HTML is not sanitized**. Treat Markdown and any rendered
+  links as untrusted. Do not insert the output into a privileged WebView or
+  use it as executable content. HTML extraction only returns text.
+- Dates reject leap seconds and nonzero sub-millisecond precision instead of
+  rounding. UTC formatting supports years 0000–9999.
+- WebSocket endpoints must be exactly `ws://127.0.0.1:PORT/` or
+  `ws://[::1]:PORT/`. There are no hostname lookups, TLS, proxies, redirects,
+  configurable headers or arbitrary routes. Each call opens and closes one
+  socket, with a total deadline of at most five seconds and a 32 KiB message
+  limit. It is not a general HTTP or remote-network adapter.
+
+See `cargo link explain LINK-E106` for setup failures. For provider
+distribution and explicitly authorized fetching, see [Distribution](distribution.md).

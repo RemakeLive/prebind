@@ -13,35 +13,74 @@ use crate::{
 
 const WEBVIEW: &str = include_str!("../../link-webview/src/desktop.rs");
 const STUDIO: &str = include_str!("../../../recipes/studio.toml");
+const TOOLBOX: &str = include_str!("../../../examples/toolbox/provider/src/contract.rs");
 
-pub(crate) fn alias_prefix(name: &str) -> Option<&'static str> {
+pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
-        "sqlite" => "db_",
-        "image" => "image_",
-        "http" => "http_",
-        "regex" => "regex_",
-        "wav" => "audio_",
+        "webview" => ("webview", ""),
+        "studio" => ("studio", ""),
+        "toolbox" => ("toolbox", ""),
+        "sqlite" => ("studio", "db_"),
+        "image" => ("studio", "image_"),
+        "http" => ("studio", "http_"),
+        "regex" => ("studio", "regex_"),
+        "wav" => ("studio", "audio_"),
+        "csv" => ("toolbox", "csv_"),
+        "markdown" => ("toolbox", "markdown_"),
+        "xml" => ("toolbox", "xml_"),
+        "html" => ("toolbox", "html_"),
+        "toml" => ("toolbox", "toml_"),
+        "url" => ("toolbox", "url_"),
+        "mime" => ("toolbox", "mime_"),
+        "date" => ("toolbox", "date_"),
+        "uuid" => ("toolbox", "uuid_"),
+        "zstd" => ("toolbox", "zstd_"),
+        "brotli" => ("toolbox", "brotli_"),
+        "zip" => ("toolbox", "zip_"),
+        "tar" => ("toolbox", "tar_"),
+        "hex" => ("toolbox", "hex_"),
+        "blake3" => ("toolbox", "blake3_"),
+        "websocket" => ("toolbox", "websocket_"),
+        "gzip" => ("toolbox", "gzip_"),
+        "base64" => ("toolbox", "base64_"),
+        "sha256" => ("toolbox", "sha256_"),
+        "json" => ("toolbox", "json_"),
         _ => return None,
     })
 }
 
-pub(crate) fn aliased(root: &Path, name: &str) -> io::Result<Option<&'static str>> {
-    let Some(prefix) = alias_prefix(name) else {
-        return Ok(None);
-    };
+pub(crate) fn aliased(root: &Path, name: &str) -> io::Result<Option<(&'static str, &'static str)>> {
     let Some(bytes) = scaffold::optional(&root.join("Link.toml"))? else {
         return Ok(None);
     };
     let catalog = parse(&bytes)?;
-    let alias = catalog
-        .get("aliases")
-        .and_then(Item::as_table_like)
-        .and_then(|aliases| aliases.get(name));
-    match alias {
-        None => Ok(None),
-        Some(alias) if alias.as_str() == Some("studio") => Ok(Some(prefix)),
-        _ => Err(invalid("invalid prepared Studio alias in Link.toml")),
+    catalog_alias(&catalog, name)
+}
+
+pub(crate) fn catalog_alias(
+    catalog: &DocumentMut,
+    name: &str,
+) -> io::Result<Option<(&'static str, &'static str)>> {
+    let Some(aliases) = catalog.get("aliases") else {
+        return Ok(None);
+    };
+    let aliases = aliases
+        .as_table_like()
+        .ok_or_else(|| invalid("expected a Link.toml aliases table"))?;
+    let Some(alias) = aliases.get(name) else {
+        return Ok(None);
+    };
+    let selected = prepared(name)
+        .filter(|(provider, prefix)| !prefix.is_empty() && alias.as_str() == Some(provider));
+    if selected.is_none()
+        || catalog
+            .get("providers")
+            .and_then(|table| table.get(name))
+            .is_some()
+    {
+        return Err(invalid("invalid or colliding prepared alias in Link.toml"));
     }
+    Ok(selected)
 }
 
 fn parse(bytes: &[u8]) -> io::Result<DocumentMut> {
@@ -52,22 +91,20 @@ fn parse(bytes: &[u8]) -> io::Result<DocumentMut> {
 }
 
 pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
-    let (provider, source, bin) = match name {
-        "webview" => (
-            "webview",
-            "examples/webview/provider/Cargo.toml",
-            "webview-provider",
-        ),
-        name if name == "studio" || alias_prefix(name).is_some() => (
-            "studio",
+    let (provider, prefix) = prepared(name).ok_or_else(|| {
+        invalid("unknown prepared provider or alias; see docs/catalog.md for the allowlist")
+    })?;
+    let (source, bin) = match provider {
+        "webview" => ("examples/webview/provider/Cargo.toml", "webview-provider"),
+        "studio" => (
             "examples/recipes/provider/Cargo.toml",
             "link-studio-provider",
         ),
-        _ => {
-            return Err(invalid(
-                "prepare supports webview, studio, sqlite, image, http, regex, or wav",
-            ))
-        }
+        "toolbox" => (
+            "examples/toolbox/provider/Cargo.toml",
+            "link-toolbox-provider",
+        ),
+        _ => unreachable!("fixed preparation entries"),
     };
     let host = install::current_host()?;
     let project = Project::open(manifest)?;
@@ -84,11 +121,29 @@ pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
     {
         return Err(invalid("unexpected table in Link.toml"));
     }
-    let artifact = if provider == "webview" {
-        link_codegen::export(WEBVIEW, "Desktop", "1.0.0")?
-    } else {
-        link_codegen::recipe(STUDIO)?.artifact
+    let artifact = match provider {
+        "webview" => link_codegen::export(WEBVIEW, "Desktop", "1.0.0")?,
+        "studio" => link_codegen::recipe(STUDIO)?.artifact,
+        "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.0.0")?,
+        _ => unreachable!("fixed preparation entries"),
     };
+    if !prefix.is_empty()
+        && !artifact
+            .methods
+            .iter()
+            .any(|method| method.name.starts_with(prefix))
+    {
+        return Err(invalid("prepared alias has no matching operations"));
+    }
+    catalog_alias(&spec, name)?;
+    if name != provider
+        && spec
+            .get("providers")
+            .and_then(|table| table.get(name))
+            .is_some()
+    {
+        return Err(invalid("a named provider already uses this alias"));
+    }
     let bytes = link::serde_json::to_vec_pretty(&artifact)?;
     let providers = edit::child(spec.as_table_mut(), "providers", true)?
         .as_table_like_mut()
@@ -127,22 +182,6 @@ pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
         cache::print_key(&key, &host);
     }
     if name != provider {
-        let aliases = edit::child(spec.as_table_mut(), "aliases", true)?
-            .as_table_like_mut()
-            .expect("checked aliases");
-        if aliases
-            .get(name)
-            .is_some_and(|existing| existing.as_str() != Some(provider))
-        {
-            return Err(invalid("existing Link.toml alias conflicts"));
-        }
-        if spec
-            .get("providers")
-            .and_then(|providers| providers.get(name))
-            .is_some()
-        {
-            return Err(invalid("a named provider already uses this alias"));
-        }
         edit::child(spec.as_table_mut(), "aliases", true)?
             .as_table_like_mut()
             .expect("checked aliases")

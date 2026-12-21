@@ -1,0 +1,27 @@
+[package]
+name = "link-toolbox-provider"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+link = { path = "../../../crates/link" }
+link-common = { path = "../../../crates/link-common" }
+blake3 = "=1.8.9"
+brotli = "=9.1.5"
+brotli-decompressor = "=6.4.2"
+chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+csv = "=1.4.0"
+mime_guess = "=2.0.5"
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
+quick-xml = "=0.38.4"
+scraper = { version = "=0.23.1", default-features = false }
+tar = { version = "=0.4.47", default-features = false }
+toml = "=0.8.23"
+tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
+url = "=2.5.8"
+uuid = "=1.29.3"
+zip = { version = "=9.9.0", default-features = false }
+zstd = "=0.13.3"

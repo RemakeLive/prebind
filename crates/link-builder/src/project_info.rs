@@ -81,12 +81,20 @@ pub(crate) fn list(mode: &str, path: &Path, name: Option<&OsStr>) -> io::Result<
                 if mode == "info" {
                     println!("  target={host}\n  provider_sha256={}", entry.pin);
                     if let Some(named) = entry.named {
+                        let prefix = name
+                            .and_then(crate::prepare::prepared)
+                            .filter(|(canonical, prefix)| {
+                                *canonical == entry.name && !prefix.is_empty()
+                            })
+                            .map(|(_, prefix)| prefix);
                         println!(
                             "  package_version={}\n  contract_sha256={}",
                             named.artifact.package_version, named.sha256
                         );
                         for method in &named.artifact.methods {
-                            println!("  method={}", method.name);
+                            if prefix.is_none_or(|prefix| method.name.starts_with(prefix)) {
+                                println!("  method={}", method.name);
+                            }
                         }
                     }
                 }

@@ -33,6 +33,8 @@ fn main() -> std::process::ExitCode {
     if let Err(error) = run(args) {
         let code = if args.first().is_some_and(|word| word == "wrap") {
             "LINK-E108"
+        } else if args.first().is_some_and(|word| word == "prepare") {
+            "LINK-E106"
         } else if error.kind() == ErrorKind::InvalidInput {
             "LINK-E100"
         } else {
@@ -42,7 +44,6 @@ fn main() -> std::process::ExitCode {
                 Some("run") => "LINK-E103",
                 Some("update" | "outdated") => "LINK-E104",
                 Some("dev") => "LINK-E105",
-                Some("prepare") => "LINK-E106",
                 Some("add" | "remove") => "LINK-E107",
                 _ => "LINK-E199",
             }
@@ -160,7 +161,7 @@ fn explain(code: &str) -> io::Result<()> {
         "LINK-E103" => "The project did not run. Check cargo link check and the offline Cargo diagnostics.",
         "LINK-E104" => "Provider update was unavailable or rejected. Check trusted Link.toml pins, cache content, and contract compatibility.",
         "LINK-E105" => "Project watch, build, or launch failed. Fix the reported configuration or source problem and retry.",
-        "LINK-E106" => "Provider preparation failed. Check the supported names and install the trusted checkout's local build dependencies.",
+        "LINK-E106" => "Provider preparation failed. See docs/catalog.md for supported names and make the trusted checkout's locked build dependencies available offline.",
         "LINK-E107" => "Provider metadata could not be edited. Check the explicit catalog or cache pins and any conflicting provider entry.",
         "LINK-E108" => "Rust wrapper generation failed. Use an explicit locked Cargo package or direct dependency, review unsupported signatures, and select a new output directory.",
         "LINK-E199" => "A Link command failed. Read the included diagnostic and verify its inputs.",

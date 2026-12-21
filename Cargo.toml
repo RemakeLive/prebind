@@ -36,6 +36,7 @@ exclude = [
     "examples/resources/app",
     "examples/resources/provider",
     "examples/studio",
+    "examples/toolbox/provider",
     "examples/webview/app",
     "examples/webview/provider",
     "examples/webview/source",

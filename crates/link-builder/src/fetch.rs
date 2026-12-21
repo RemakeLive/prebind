@@ -18,6 +18,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 pub(crate) struct Selection {
     pub key: Key,
+    provider: String,
     release: Option<Release>,
 }
 
@@ -51,6 +52,7 @@ pub(crate) fn candidate(root: &Path, name: &str, host: &str) -> io::Result<Optio
     {
         return Err(invalid("invalid Link.toml provider catalog"));
     }
+    let name = crate::prepare::catalog_alias(&spec, name)?.map_or(name, |(provider, _)| provider);
     let Some(entry) = providers.get(name) else {
         return Ok(None);
     };
@@ -103,7 +105,11 @@ pub(crate) fn candidate(root: &Path, name: &str, host: &str) -> io::Result<Optio
             ))
         }
     };
-    Ok(Some(Selection { key, release }))
+    Ok(Some(Selection {
+        key,
+        provider: name.into(),
+        release,
+    }))
 }
 
 fn field<'a>(target: &'a dyn TableLike, key: &str) -> io::Result<&'a str> {
@@ -128,7 +134,11 @@ pub(crate) fn run(name: &OsStr, manifest: &Path) -> io::Result<()> {
     let name = cache::word(name)?;
     let host = install::current_host()?;
     let project = Project::open(manifest)?;
-    let Selection { key, release } = selection(&project.root, name, &host)?;
+    let Selection {
+        key,
+        provider: canonical,
+        release,
+    } = selection(&project.root, name, &host)?;
     let release = release
         .ok_or_else(|| invalid("fetch requires explicit GitHub release settings in Link.toml"))?;
     let download = cache::private_temp(&project.root, ".link-fetch-")?;
@@ -142,7 +152,7 @@ pub(crate) fn run(name: &OsStr, manifest: &Path) -> io::Result<()> {
     )?;
     release.download(&release.provider_asset, &provider, cache::MAX_EXE)?;
     let named = Named::read(&contract, Some(&key.contract))?;
-    if named.artifact.name != name {
+    if named.artifact.name != canonical {
         return Err(invalid(
             "downloaded contract does not name the selected provider",
         ));

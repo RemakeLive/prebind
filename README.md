@@ -20,6 +20,9 @@ only stages an executable; inspect and demo run the trusted provider.
 
 ## Consume a provider
 
+- **Prepared catalog:** `cargo link prepare NAME` stages reviewed, pinned
+  local providers. See the [Toolbox and Studio aliases](docs/catalog.md).
+
 - **Shared interface:** declare a trait with `#[link::library]` and generate a
   client, service dispatcher, and direct wrapper. Use a pinned `Runtime` or
   resolve a registered provider by exact name and major version. Alternatively,

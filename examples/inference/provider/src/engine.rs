@@ -92,7 +92,7 @@ impl Config {
     }
 }
 
-fn regular(path: &Path) -> Result<()> {
+pub(super) fn regular(path: &Path) -> Result<()> {
     if !path.is_absolute()
         || path
             .components()

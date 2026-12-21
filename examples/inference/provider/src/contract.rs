@@ -4,4 +4,6 @@ use link::Result;
 pub trait Inference {
     fn model_shape(&mut self) -> Result<(Vec<u32>, Vec<u32>)>;
     fn model_predict(&mut self, input: Vec<f32>) -> Result<Vec<f32>>;
+    fn tokenize(&mut self, text: String) -> Result<Vec<u32>>;
+    fn detokenize(&mut self, ids: Vec<u32>) -> Result<String>;
 }

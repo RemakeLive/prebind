@@ -183,7 +183,7 @@ options. Each conversion uses a private temporary directory, a three-second
 subprocess deadline, and a 512 KiB output cap; failures discard partial
 output.
 
-## Inference 1.0.0
+## Inference 1.1.0
 
 `cargo link prepare inference` and `cargo link add inference` select the
 canonical `inference` provider. It does not install or download a model or
@@ -209,6 +209,22 @@ input and one `float32` output, each with rank 1–4, positive extents, and
 at most 16,384 elements. Inputs and outputs must be finite. Calls share a
 single CPU session configured with one intra-op and one inter-op thread.
 A runtime or output fault invalidates the session without retry.
+
+Tokenization is an independent opt-in in the same provider. Set
+`LINK_INFERENCE_TOKENIZER` to a trusted absolute path to a local,
+nonsymlink Tokenizers JSON file and `LINK_INFERENCE_TOKENIZER_SHA256`
+to its independently authorized pin. The first valid tokenization call
+loads the pinned file, up to 16 MiB. The JSON must not configure padding
+or truncation. No tokenizer, model, or ONNX Runtime library is bundled
+or downloaded; neither Python nor ONNX assets are needed for tokenizing.
+
+`tokenize(text)` returns token IDs without automatically inserting
+special tokens. `detokenize(ids)` retains special tokens and rejects
+unknown IDs. Calls accept or return at most 4,096 IDs and 16 KiB of UTF-8
+text; detokenization also caps the combined text of the input tokens
+before decoding. Round trips follow the configured tokenizer and need
+not preserve whitespace or normalization. Policy or initialization
+failure in either session does not disable the other.
 
 ## Gateway 1.0.0
 

@@ -212,7 +212,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
         "gateway" => gateway()?,
         "compute" => link_codegen::export(COMPUTE, "Compute", "1.0.0")?,
         "media" => link_codegen::export(MEDIA, "Media", "1.0.0")?,
-        "inference" => link_codegen::export(INFERENCE, "Inference", "1.0.0")?,
+        "inference" => link_codegen::export(INFERENCE, "Inference", "1.1.0")?,
         _ => unreachable!("fixed preparation entries"),
     };
     if !prefix.is_empty()

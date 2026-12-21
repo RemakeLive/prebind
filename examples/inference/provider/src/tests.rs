@@ -9,6 +9,8 @@ use ort::value::{Shape, SymbolicDimensions, TensorElementType, ValueType};
 use super::*;
 use crate::engine::Dimensions;
 
+mod tokenizer_fixture;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -37,6 +39,15 @@ impl Fixture {
             model: Some(model),
             model_pin: Some(hash(bytes)),
             override_set: false,
+        })
+    }
+
+    fn tokenizer(&self, bytes: &[u8]) -> Result<tokenizer::Config> {
+        let path = self.0.join("tokenizer.json");
+        fs::write(&path, bytes)?;
+        Ok(tokenizer::Config {
+            path: Some(path),
+            pin: Some(hash(bytes)),
         })
     }
 }
@@ -119,7 +130,7 @@ fn model(op: &str, dims: &[Option<u64>], inputs: usize, outputs: usize) -> Vec<u
 
 #[test]
 fn incomplete_config_and_invalid_input_do_not_start_the_engine() {
-    let mut provider = Provider::Pending(Config::default());
+    let mut provider = ModelProvider::Pending(Config::default());
     for input in [
         vec![],
         vec![f32::NAN],
@@ -130,7 +141,7 @@ fn incomplete_config_and_invalid_input_do_not_start_the_engine() {
             provider.model_predict(input).unwrap_err().kind(),
             ErrorKind::InvalidInput
         );
-        assert!(matches!(provider, Provider::Pending(_)));
+        assert!(matches!(provider, ModelProvider::Pending(_)));
     }
     assert_eq!(
         provider.model_shape().unwrap_err().kind(),
@@ -143,6 +154,160 @@ fn incomplete_config_and_invalid_input_do_not_start_the_engine() {
 }
 
 #[test]
+fn tokenizer_is_lazy_and_independent_with_bounded_unicode_roundtrips() -> Result<()> {
+    let mut denied = tokenizer::Session::new(tokenizer::Config::default());
+    assert_eq!(
+        denied.encode("café").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    let fixture = Fixture::new()?;
+    let config = fixture.tokenizer(&link::serde_json::to_vec(&tokenizer_fixture::wordlevel())?)?;
+    let path = config.path.clone().unwrap();
+    let mut provider = Provider {
+        model: ModelProvider::Pending(Config::default()),
+        tokenizer: tokenizer::Session::new(config),
+    };
+    assert_eq!(
+        provider
+            .tokenize("é".repeat(8 * 1024 + 1))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        provider.detokenize(vec![5; 4097]).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert!(matches!(provider.tokenizer, tokenizer::Session::Pending(_)));
+    assert_eq!(
+        provider.model_shape().unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(matches!(provider.tokenizer, tokenizer::Session::Pending(_)));
+    assert_eq!(provider.tokenize("café 世界".into())?, [1, 2]);
+    assert_eq!(
+        provider.detokenize(vec![3, 1, 2, 4])?,
+        "[CLS] café 世界 [SEP]"
+    );
+    fs::remove_file(path)?;
+    assert_eq!(provider.tokenize("世界 café".into())?, [2, 1]);
+    assert_eq!(provider.detokenize(vec![2, 1])?, "世界 café");
+
+    assert_eq!(provider.tokenize("é".repeat(8 * 1024))?, [0]);
+    assert_eq!(provider.tokenize("a ".repeat(4096))?, vec![5; 4096]);
+    assert!(provider
+        .tokenize("a ".repeat(4097))
+        .unwrap_err()
+        .to_string()
+        .contains("output exceeds 4096"));
+    assert_eq!(provider.detokenize(vec![5; 4096])?.len(), 8191);
+    assert!(provider
+        .detokenize(vec![1; 4096])
+        .unwrap_err()
+        .to_string()
+        .contains("input exceeds 16 KiB of token text"));
+    assert!(provider
+        .detokenize(vec![1; 3000])
+        .unwrap_err()
+        .to_string()
+        .contains("output exceeds 16 KiB"));
+    assert_eq!(
+        provider.detokenize(vec![u32::MAX]).unwrap_err().to_string(),
+        "Unknown tokenizer ID"
+    );
+    assert_eq!(provider.detokenize(vec![1, 2])?, "café 世界");
+    Ok(())
+}
+
+#[test]
+fn tokenizer_verifies_file_pin_and_rejects_invalid_json_padding_and_truncation() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut config = fixture.tokenizer(b"not valid JSON: private file contents")?;
+    config.pin = Some("0".repeat(64));
+    let mut session = tokenizer::Session::new(config);
+    assert_eq!(
+        session.encode("café").unwrap_err().to_string(),
+        "Tokenizer pin mismatch"
+    );
+    assert!(matches!(
+        session,
+        tokenizer::Session::Failed(ErrorKind::PermissionDenied)
+    ));
+    let config = fixture.tokenizer(b"not valid JSON: private file contents")?;
+    let mut session = tokenizer::Session::new(config);
+    assert_eq!(
+        session.encode("café").unwrap_err().to_string(),
+        "Invalid tokenizer JSON"
+    );
+    for (field, setting) in [
+        (
+            "padding",
+            link::json!({"strategy":{"Fixed":99999999},"direction":"Right","pad_to_multiple_of":null,"pad_id":0,"pad_type_id":0,"pad_token":"[UNK]"}),
+        ),
+        (
+            "truncation",
+            link::json!({"max_length":99999999,"strategy":"LongestFirst","stride":0,"direction":"Right"}),
+        ),
+    ] {
+        let mut value = tokenizer_fixture::wordlevel();
+        value[field] = setting;
+        let config = fixture.tokenizer(&link::serde_json::to_vec(&value)?)?;
+        let error = tokenizer::Session::new(config).encode("café").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Tokenizer truncation and padding are not supported"
+        );
+    }
+    let bytes = link::serde_json::to_vec(&tokenizer_fixture::wordlevel())?;
+    let mut config = fixture.tokenizer(&bytes)?;
+    config.path = Some("relative.json".into());
+    assert_eq!(
+        tokenizer::Session::new(config)
+            .encode("café")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    #[cfg(unix)]
+    {
+        let path = fixture.0.join("tokenizer.json");
+        let alias = fixture.0.join("alias");
+        let dir = fixture.0.join("dir");
+        fs::create_dir(&dir)?;
+        let dir_alias = fixture.0.join("dir-alias");
+        std::os::unix::fs::symlink(&dir, &dir_alias)?;
+        fs::write(dir.join("tokenizer.json"), &bytes)?;
+        std::os::unix::fs::symlink(&path, &alias)?;
+        for path in [alias, dir_alias.join("tokenizer.json")] {
+            let config = tokenizer::Config {
+                path: Some(path),
+                pin: Some(hash(&bytes)),
+            };
+            assert_eq!(
+                tokenizer::Session::new(config)
+                    .encode("café")
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::PermissionDenied
+            );
+        }
+    }
+    let config = fixture.tokenizer(&bytes)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(config.path.as_ref().unwrap())?
+        .set_len(16 * 1024 * 1024 + 1)?;
+    assert_eq!(
+        tokenizer::Session::new(config)
+            .encode("café")
+            .unwrap_err()
+            .to_string(),
+        "Tokenizer JSON exceeds 16 MiB"
+    );
+    Ok(())
+}
+
+#[test]
 fn verifies_both_pins_and_model_limits_before_loading_runtime() -> Result<()> {
     let fixture = Fixture::new()?;
     let runtime = fixture.0.join("not-a-runtime");
@@ -151,11 +316,11 @@ fn verifies_both_pins_and_model_limits_before_loading_runtime() -> Result<()> {
     let pin = link::digest(&runtime)?;
     let mut config = fixture.config(&runtime, pin.clone(), &bytes)?;
     config.model_pin = Some("0".repeat(64));
-    let error = Provider::Pending(config).model_shape().unwrap_err();
+    let error = ModelProvider::Pending(config).model_shape().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     assert!(error.to_string().contains("model pin mismatch"));
     let config = fixture.config(&runtime, "0".repeat(64), &bytes)?;
-    let error = Provider::Pending(config).model_shape().unwrap_err();
+    let error = ModelProvider::Pending(config).model_shape().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     assert!(error.to_string().contains("Runtime pin mismatch"));
 
@@ -274,7 +439,7 @@ fn pinned_onnx_runtime_runs_relu_and_validates_real_model_shapes() -> Result<()>
     let config = fixture.config(&library, pin, &test_model)?;
     let (verified, bytes) = config.verify()?;
     let environment = engine::environment(verified)?;
-    let mut provider = Provider::Ready(Box::new(Model::load(&environment, &bytes)?));
+    let mut provider = ModelProvider::Ready(Box::new(Model::load(&environment, &bytes)?));
     assert_eq!(provider.model_shape()?, (vec![1, 4], vec![1, 4]));
     for input in [vec![-1.0, 2.0, -3.0, 4.0], vec![0.0, -0.5, 1.5, 100.0]] {
         let expected: Vec<_> = input.iter().map(|&n: &f32| n.max(0.0)).collect();
@@ -301,12 +466,12 @@ fn pinned_onnx_runtime_runs_relu_and_validates_real_model_shapes() -> Result<()>
     }
     assert!(Model::load(&environment, &wrap_graph(&[])).is_err());
     let bad_output = Model::load(&environment, &model("Exp", &[Some(4)], 1, 1))?;
-    let mut fault = Provider::Ready(Box::new(bad_output));
+    let mut fault = ModelProvider::Ready(Box::new(bad_output));
     assert_eq!(
         fault.model_predict(vec![100.0; 4]).unwrap_err().kind(),
         ErrorKind::InvalidData
     );
-    assert!(matches!(fault, Provider::Failed(_)));
+    assert!(matches!(fault, ModelProvider::Failed(_)));
     assert!(fault.model_predict(vec![0.0; 4]).is_err());
     println!("Pinned ONNX Runtime API {}: CPU ReLU passed; malformed, dynamic, extra I/O, and non-finite output rejected", ort::MINOR_VERSION);
     Ok(())

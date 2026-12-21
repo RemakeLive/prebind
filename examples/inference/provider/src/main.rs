@@ -5,6 +5,7 @@ mod engine;
 mod onnx;
 #[cfg(test)]
 mod tests;
+mod tokenizer;
 
 use std::io::{self, ErrorKind};
 
@@ -13,13 +14,13 @@ use link::Result;
 use contract::{Inference, InferenceService};
 use engine::{Config, Model, MAX_ELEMENTS};
 
-enum Provider {
+enum ModelProvider {
     Pending(Config),
     Ready(Box<Model>),
     Failed(ErrorKind),
 }
 
-impl Provider {
+impl ModelProvider {
     fn model(&mut self) -> Result<&mut Model> {
         if matches!(self, Self::Pending(_)) {
             let Self::Pending(config) = std::mem::replace(self, Self::Failed(ErrorKind::Other))
@@ -40,9 +41,7 @@ impl Provider {
             Self::Pending(_) => unreachable!(),
         }
     }
-}
 
-impl Inference for Provider {
     fn model_shape(&mut self) -> Result<(Vec<u32>, Vec<u32>)> {
         let model = self.model()?;
         Ok((model.input.extents.clone(), model.output.extents.clone()))
@@ -72,6 +71,32 @@ impl Inference for Provider {
     }
 }
 
+struct Provider {
+    model: ModelProvider,
+    tokenizer: tokenizer::Session,
+}
+
+impl Inference for Provider {
+    fn model_shape(&mut self) -> Result<(Vec<u32>, Vec<u32>)> {
+        self.model.model_shape()
+    }
+
+    fn model_predict(&mut self, input: Vec<f32>) -> Result<Vec<f32>> {
+        self.model.model_predict(input)
+    }
+
+    fn tokenize(&mut self, text: String) -> Result<Vec<u32>> {
+        self.tokenizer.encode(&text)
+    }
+
+    fn detokenize(&mut self, ids: Vec<u32>) -> Result<String> {
+        self.tokenizer.decode(&ids)
+    }
+}
+
 fn main() -> Result<()> {
-    link::serve(InferenceService(Provider::Pending(Config::from_env())))
+    link::serve(InferenceService(Provider {
+        model: ModelProvider::Pending(Config::from_env()),
+        tokenizer: tokenizer::Session::new(tokenizer::Config::from_env()),
+    }))
 }

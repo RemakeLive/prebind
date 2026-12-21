@@ -148,6 +148,61 @@ Use that file with the normal SDK or `client-lite.rs` with the
 inside the Link call result; `find` copies the match text instead of
 exporting Rust's borrowed match type.
 
+## Install a local wrapper into Micro
+
+Micro generates its own bindings when you install the contract. For
+example, suppose a local Cargo package named `stream_source` exposes a
+supported `records` iterator. Wrap and build it separately:
+
+```sh
+cargo link wrap /absolute/path/stream_source/Cargo.toml \
+  --stream records --out /absolute/path/stream_source-link
+cargo generate-lockfile --offline --manifest-path /absolute/path/stream_source-link/Cargo.toml
+cargo build --offline --locked -j2 --manifest-path /absolute/path/stream_source-link/Cargo.toml
+```
+
+Review the generated `contract.json` and authorize the exact built
+executable's SHA-256 through a trusted channel or a reviewed local build.
+Use the contract's `name` for `cargo link add`; it must be a lowercase
+Rust module identifier such as `stream_source`, not `stream-source` or
+the wrapper executable's name. A digest supplied with an untrusted download
+does not authorize it.
+
+```sh
+cargo link new microapp --profile micro --lean
+cd microapp
+cargo link add stream_source \
+  --contract /absolute/path/stream_source-link/contract.json \
+  --provider /absolute/path/stream_source-link/target/debug/stream_source-link \
+  --sha256 "$PROVIDER_SHA256"
+cargo link install
+cargo link check
+```
+
+Add `.exe` to the provider executable path on Windows. In the Micro app,
+include the installed modules instead of copying `client-lite.rs` or
+adding the original crate as a Cargo dependency:
+
+```rust
+include!("../.link/modules.rs");
+
+fn main() -> link::Result<()> {
+    stream_source::with(|api| {
+        let mut records = stream_source::RecordsStream::open(api)?;
+        while let Some(record) = records.next()? {
+            println!("{record:?}");
+        }
+        records.close()
+    })
+}
+```
+
+Use `cargo link package --out /absolute/path/bundle`, then retain its
+printed `index_sha256` to [verify the package after relocating it](package.md).
+The package carries the verified provider and installed generation; it
+does not need the wrapper's source, original build output, or install
+cache at runtime.
+
 ## Supported subset
 
 - Public safe free functions; scalars, `String`, owned lists, optional

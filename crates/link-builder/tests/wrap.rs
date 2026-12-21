@@ -148,6 +148,151 @@ fn consumer(
     Ok(())
 }
 
+fn packaged_micro_consumer(
+    root: &Path,
+    wrapper: &Path,
+    provider: &Path,
+    name: &str,
+) -> io::Result<()> {
+    let cli = |cwd: &Path| {
+        let mut cli = Command::new(CLI);
+        cli.current_dir(cwd)
+            .env("LINK_CACHE_DIR", root.join("micro-cache"))
+            .env("CARGO_TARGET_DIR", root.join("micro-target"));
+        cli
+    };
+    ok(command(cli(root).args([
+        "new",
+        "microapp",
+        "--profile",
+        "micro",
+        "--lean",
+    ]))?);
+    let app = root.join("microapp");
+    let manifest = app.join("Cargo.toml");
+    let initial = fs::read(&manifest)?;
+    let pin = link::digest(provider)?;
+    let wrong_pin = format!(
+        "{}{}",
+        if pin.starts_with('0') { '1' } else { '0' },
+        &pin[1..]
+    );
+    let add = |pin: &str| {
+        command(
+            cli(&app)
+                .args(["add", name, "--contract"])
+                .arg(wrapper.join("contract.json"))
+                .arg("--provider")
+                .arg(provider)
+                .args(["--sha256", pin]),
+        )
+    };
+    let rejected = add(&wrong_pin)?;
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success());
+    assert!(
+        stderr.contains(&format!("configured pin mismatch for {name}")),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&manifest)?, initial);
+    ok(add(&pin)?);
+    ok(command(cli(&app).arg("install"))?);
+    assert!(ok(command(cli(&app).arg("check"))?).contains("installation=verified"));
+    fs::write(
+        app.join("src/main.rs"),
+        r#"
+include!("../.link/modules.rs");
+
+fn main() -> link::Result<()> {
+    stream_source::with(|api| {
+        let mut records = stream_source::RecordsStream::open(api)?;
+        let exact: stream_source::Pair = records.next()?.unwrap();
+        let text = "é".repeat(16378) + "x";
+        assert_eq!(exact.first.text, text);
+        assert_eq!(exact.second.text, text);
+        assert_eq!(&exact.second.payload[..], &[255, 0]);
+        assert_eq!(records.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+        let after = records.next()?.unwrap();
+        assert_eq!((after.first.text.as_str(), after.second.text.as_str()), ("café 世界", "再見"));
+        assert!(records.next()?.is_none());
+        records.close()?;
+
+        let pairs = api.callbacks_records_events(2, 0)?;
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].first.text, "café 世界");
+        assert_eq!(pairs[1].second.text, "再見");
+        assert_eq!(pairs[1].first.id, u64::MAX - 2);
+        let blobs: Vec<link::Bytes> = api.callbacks_binary_events(2, 32768)?;
+        assert_eq!(blobs.len(), 2);
+        assert_eq!(&blobs[0][..], &[0, 255].repeat(16384));
+        assert_eq!(&blobs[1][..], &[255, 0].repeat(16384));
+        Ok(())
+    })?;
+    stream_source::reset()?;
+    println!("relocated Micro Lean wrapper passed");
+    Ok(())
+}
+"#,
+    )?;
+    let bundle = root.join("bundle");
+    let report = ok(command(cli(&app).args(["package", "--out"]).arg(&bundle))?);
+    let bundle_pin = report
+        .lines()
+        .find_map(|line| line.strip_prefix("index_sha256="))
+        .expect("package index pin in stdout");
+    let lock = fs::read_to_string(app.join("Cargo.lock"))?;
+    let packages = lock
+        .lines()
+        .filter_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+        .collect::<Vec<_>>();
+    assert!(packages.contains(&"link-lite") && packages.contains(&"hmac-sha256"));
+    for package in packages {
+        assert!(
+            ![
+                name,
+                "stream_source-link",
+                "link-builder",
+                "link-codegen",
+                "link-resources"
+            ]
+            .contains(&package)
+                && !package.starts_with("serde")
+                && !package.ends_with("-serde"),
+            "unexpected Micro dependency: {package}",
+        );
+    }
+    let relocated = root.join("relocated");
+    fs::rename(bundle, &relocated)?;
+    let aside = root.join("originals");
+    fs::create_dir(&aside)?;
+    for original in [app.as_path(), wrapper, provider] {
+        fs::rename(
+            original,
+            aside.join(original.file_name().expect("fixture name")),
+        )?;
+        assert!(!original.exists());
+    }
+    let isolated = root.join("isolated");
+    fs::create_dir(&isolated)?;
+    let fresh_cache = isolated.join("cache");
+    let verify = command(
+        cli(&isolated)
+            .env("LINK_CACHE_DIR", &fresh_cache)
+            .args(["package", "verify"])
+            .arg(&relocated)
+            .arg(bundle_pin),
+    )?;
+    assert!(ok(verify).contains("package=verified"));
+    assert!(!fresh_cache.exists());
+    let exe = relocated.join(format!("microapp{}", std::env::consts::EXE_SUFFIX));
+    assert!(ok(Command::new(exe)
+        .current_dir(isolated)
+        .env("LINK_CACHE_DIR", fresh_cache)
+        .output()?)
+    .contains("relocated Micro Lean wrapper passed"));
+    Ok(())
+}
+
 #[test]
 fn explicit_tokio_async_adapters_work_with_both_pinned_clients() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -272,7 +417,7 @@ fn selected_lazy_streams_and_callback_events_work_with_both_pinned_clients() -> 
     let source = root.join("stream-source");
     fs::create_dir_all(source.join("src"))?;
     let manifest = source.join("Cargo.toml");
-    fs::write(&manifest, "[package]\nname = \"stream-source\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[workspace]\n[features]\nselected = []\n")?;
+    fs::write(&manifest, "[package]\nname = \"stream_source\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[workspace]\n[features]\nselected = []\n")?;
     fs::write(
         source.join("src/lib.rs"),
         r#"
@@ -662,7 +807,7 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         );
     }
     let target = root.join("build");
-    let provider = build(&wrapper, &target, "stream-source-link")?;
+    let provider = build(&wrapper, &target, "stream_source-link")?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -773,10 +918,10 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             assert_eq!(api.callbacks_text_events(1024, 0)?.len(), 1024);
             assert_eq!(api.callbacks_text_events(1025, 0).unwrap_err().to_string(), "event adapter exceeded 1024 values");
             assert_eq!(api.callbacks_text_events(1, 2)?, ["éé"]);
-        "#,
+            "#,
         )?;
     }
-    Ok(())
+    packaged_micro_consumer(&root, &wrapper, &provider, &artifact.name)
 }
 
 #[test]

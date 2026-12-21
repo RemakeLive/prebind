@@ -250,21 +250,10 @@ fn candidate(
     storage: &Path,
     profile: build::Profile<'_>,
 ) -> io::Result<(tempfile::TempDir, PathBuf)> {
-    install::ensure(manifest)?;
-    let output = build::tool("cargo", "CARGO")
-        .current_dir(manifest.parent().unwrap())
-        .args([
-            "metadata",
-            "--no-deps",
-            "--format-version=1",
-            "--locked",
-            "--offline",
-            "--manifest-path",
-        ])
-        .arg(manifest)
-        .output()?;
-    check(output.status, "offline Cargo metadata")?;
-    let metadata: link::Value = link::serde_json::from_slice(&output.stdout)?;
+    let project = install::Project::open_for_dev(manifest)?;
+    let host = install::current_host()?;
+    install::ensure_open(&project, &host)?;
+    let metadata = project.dev_metadata();
     let default = metadata["packages"]
         .as_array()
         .into_iter()
@@ -277,9 +266,9 @@ fn candidate(
             })
         })
         .and_then(|pkg| pkg["default_run"].as_str());
-    let bin = build::select_bin(&metadata, manifest, default)?;
-    let host = install::current_host()?;
-    let source = build::compile(manifest, target, &host, bin, profile)?;
+    let bin = build::select_bin(metadata, manifest, default)?.to_owned();
+    drop(project);
+    let source = build::compile(manifest, target, &host, &bin, profile)?;
     let dir = cache::private_temp(storage, "run-")?;
     let exe = dir
         .path()

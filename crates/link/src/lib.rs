@@ -82,6 +82,7 @@ mod process;
 mod registry;
 mod runtime;
 mod scalars;
+pub mod supervisor;
 mod transport;
 
 pub use binary::{dispatch_binary, BinaryDispatcher, BinaryTransport, MAX_BATCH};
@@ -96,12 +97,13 @@ pub use distribution::installed_bindings;
 pub use frame_limit::MAX_FRAME;
 #[cfg(feature = "macros")]
 pub use link_macros::{data, error, exports, library, LinkType};
-pub use metrics::{RuntimeMetrics, RuntimeSnapshot};
+pub use metrics::{MethodSnapshot, RuntimeMetrics, RuntimeSnapshot, LATENCY_THRESHOLDS_US};
 pub use registry::{Client, Registry};
 pub use runtime::{serve, serve_io, Runtime};
 pub use scalars::{Date, Duration, Timestamp, Uuid};
 pub use serde;
 pub use serde_json::{self, json, Value};
+pub use supervisor::{RestartPolicy, Supervisor};
 
 /// Version of the subprocess framing and handshake protocol.
 pub const PROTOCOL_VERSION: u32 = transport::PROTOCOL;

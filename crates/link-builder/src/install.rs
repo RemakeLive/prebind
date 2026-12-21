@@ -175,6 +175,7 @@ impl Profile {
 pub(crate) struct Project {
     pub manifest: PathBuf,
     pub root: PathBuf,
+    metadata: Option<Value>,
     _lock: fs::File,
 }
 
@@ -189,8 +190,19 @@ impl Project {
         Ok(Self {
             manifest,
             root,
+            metadata: None,
             _lock: lock,
         })
+    }
+
+    pub(crate) fn open_for_dev(manifest: &Path) -> io::Result<Self> {
+        let mut project = Self::open(manifest)?;
+        project.metadata = Some(cargo_metadata(&project)?);
+        Ok(project)
+    }
+
+    pub(crate) fn dev_metadata(&self) -> &Value {
+        self.metadata.as_ref().expect("opened for dev")
     }
 
     pub(crate) fn profile(&self) -> io::Result<Profile> {
@@ -199,11 +211,7 @@ impl Project {
     }
 }
 
-pub(crate) fn configuration(
-    project: &Project,
-    host: &str,
-    cache: &mut Option<Cache>,
-) -> io::Result<Option<Vec<Configured>>> {
+pub(crate) fn cargo_metadata(project: &Project) -> io::Result<Value> {
     let manifest = &project.manifest;
     let root = &project.root;
     let metadata = build::tool("cargo", "CARGO")
@@ -224,7 +232,23 @@ pub(crate) fn configuration(
             String::from_utf8_lossy(&metadata.stderr).trim()
         )));
     }
-    let metadata: Value = serde_json::from_slice(&metadata.stdout)?;
+    Ok(serde_json::from_slice(&metadata.stdout)?)
+}
+
+pub(crate) fn configuration(
+    project: &Project,
+    host: &str,
+    cache: &mut Option<Cache>,
+) -> io::Result<Option<Vec<Configured>>> {
+    let manifest = &project.manifest;
+    let root = &project.root;
+    let queried;
+    let metadata = if let Some(metadata) = &project.metadata {
+        metadata
+    } else {
+        queried = cargo_metadata(project)?;
+        &queried
+    };
     let workspace = metadata["workspace_root"]
         .as_str()
         .ok_or_else(|| invalid("missing Cargo workspace root"))?;

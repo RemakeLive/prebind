@@ -1,0 +1,206 @@
+#![forbid(unsafe_code)]
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use link::{json, Contract, Field, Method, RestartPolicy, Supervisor, Type};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn fixture() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_link-supervisor-fixture"))
+}
+
+fn contract() -> Contract {
+    Contract {
+        name: "supervisor_fixture".into(),
+        version: 1,
+        methods: vec![
+            Method {
+                name: "terminate".into(),
+                params: vec![],
+                output: Type::Unit,
+            },
+            Method {
+                name: "increment".into(),
+                params: vec![Field {
+                    name: "amount".into(),
+                    ty: Type::U32,
+                }],
+                output: Type::U32,
+            },
+        ],
+    }
+}
+
+fn copy(dir: &Path) -> io::Result<PathBuf> {
+    let path = dir.join(fixture().file_name().expect("fixture basename"));
+    fs::copy(fixture(), &path)?;
+    Ok(path)
+}
+
+#[test]
+fn loss_is_never_replayed_and_a_new_generation_has_no_old_session_state() -> io::Result<()> {
+    let source = fixture();
+    let mut supervisor = Supervisor::spawn(
+        source,
+        &link::digest(source)?,
+        contract(),
+        TIMEOUT,
+        RestartPolicy {
+            max_restarts: 1,
+            cooldown: Duration::from_secs(60),
+        },
+    )?;
+    let initial_pid = supervisor.with(|runtime, generation| {
+        assert_eq!(generation, 1);
+        let metrics = runtime.observe();
+        let ids = runtime.bind(contract(), ["increment"])?;
+        assert_eq!(runtime.call_typed::<u32>(ids[0], (4u32,))?, 4);
+        assert!(runtime.call("unknown", json!({})).is_err());
+        assert!(runtime.call("increment", json!({"wrong": 8})).is_err());
+        assert!(runtime.call_typed::<u32>(ids[0], ("wrong",)).is_err());
+        let result = runtime.call("ordinary_error", json!({})).unwrap_err();
+        assert_eq!(result.to_string(), "ordinary fixture error");
+        assert_eq!(runtime.call("increment", json!({"amount": 2}))?, json!(6));
+        let methods = metrics.methods();
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods["increment"].completed, 2);
+        assert_eq!(methods["increment"].failed, 0);
+        assert_eq!(methods["increment"].latency_buckets.iter().sum::<u64>(), 2);
+        assert_eq!(methods["ordinary_error"].failed, 1);
+        assert_eq!(metrics.to_json()["runtime"]["failed"], 1);
+        assert!(metrics.snapshot().request_bytes > 0);
+        assert!(metrics.snapshot().response_bytes > 0);
+        Ok(runtime.provider_pid().unwrap())
+    })?;
+    assert!(supervisor.health());
+    let mut called = 0;
+    let error = supervisor
+        .with(|runtime, generation| {
+            assert_eq!(generation, 1);
+            assert_eq!(runtime.provider_pid(), Some(initial_pid));
+            called += 1;
+            runtime.call("terminate", json!({}))
+        })
+        .unwrap_err();
+    assert_eq!(called, 1);
+    assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+    assert!(error.to_string().contains("provider closed stdout"));
+    assert!(!supervisor.health());
+    assert_eq!(supervisor.generation(), 1);
+    supervisor.with(|runtime, generation| {
+        assert_eq!(generation, 2);
+        assert_eq!(runtime.call("increment", json!({"amount": 2}))?, json!(2));
+        Ok(())
+    })?;
+    assert!(supervisor
+        .with(|runtime, _| runtime.call("terminate", json!({})))
+        .is_err());
+    assert_eq!(
+        supervisor
+            .with(|_, _| -> io::Result<()> { panic!("breaker invoked operation") })
+            .unwrap_err()
+            .kind(),
+        ErrorKind::WouldBlock
+    );
+    supervisor.restart()?;
+    assert_eq!(supervisor.generation(), 3);
+    assert!(supervisor.health());
+    Ok(())
+}
+
+#[test]
+fn failed_pin_check_consumes_budget_and_explicit_restart_rechecks_contract() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = copy(tmp.path())?;
+    let pin = link::digest(&path)?;
+    let mut invalid_contract = contract();
+    invalid_contract.name = "different_provider".into();
+    assert!(Supervisor::spawn(
+        &path,
+        &pin,
+        invalid_contract,
+        TIMEOUT,
+        RestartPolicy {
+            max_restarts: 1,
+            cooldown: Duration::ZERO
+        }
+    )
+    .is_err());
+    let mut supervisor = Supervisor::spawn(
+        &path,
+        &pin,
+        contract(),
+        TIMEOUT,
+        RestartPolicy {
+            max_restarts: 1,
+            cooldown: Duration::from_secs(60),
+        },
+    )?;
+    supervisor
+        .with(|runtime, _| runtime.call("terminate", json!({})))
+        .unwrap_err();
+    OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(b"changed")?;
+    let unexpected =
+        |_: &mut link::Runtime, _| -> io::Result<()> { panic!("pin failure invoked operation") };
+    assert_eq!(
+        supervisor.with(unexpected).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(supervisor.generation(), 1);
+    assert_eq!(
+        supervisor.with(unexpected).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        supervisor.restart().unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    copy(tmp.path())?;
+    supervisor.restart()?;
+    assert_eq!(supervisor.generation(), 2);
+    Ok(())
+}
+
+#[test]
+fn disabled_automatic_restart_and_zero_cooldown_have_distinct_behavior() -> io::Result<()> {
+    let source = fixture();
+    let pin = link::digest(source)?;
+    for max_restarts in [0, 1] {
+        let mut supervisor = Supervisor::spawn(
+            source,
+            &pin,
+            contract(),
+            TIMEOUT,
+            RestartPolicy {
+                max_restarts,
+                cooldown: Duration::ZERO,
+            },
+        )?;
+        for generation in 1..=3 {
+            let result = supervisor
+                .with(|runtime, actual| {
+                    assert_eq!(actual, generation);
+                    runtime.call("terminate", json!({}))
+                })
+                .unwrap_err();
+            if max_restarts == 0 {
+                assert_eq!(result.kind(), ErrorKind::UnexpectedEof);
+                assert_eq!(
+                    supervisor.with(|_, _| Ok(())).unwrap_err().kind(),
+                    ErrorKind::BrokenPipe
+                );
+                supervisor.restart()?;
+            } else {
+                assert_eq!(result.kind(), ErrorKind::UnexpectedEof);
+            }
+        }
+    }
+    Ok(())
+}

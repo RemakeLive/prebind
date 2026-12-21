@@ -1,0 +1,125 @@
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::{Contract, Runtime};
+
+/// Limits automatic restart attempts after the pinned provider stops.
+#[derive(Clone, Copy, Debug)]
+pub struct RestartPolicy {
+    /// Attempts per budget, including failed pin or handshake checks. Zero disables automatic restarts.
+    pub max_restarts: u32,
+    /// When the budget is exhausted, wait this long after the last attempt ends.
+    pub cooldown: Duration,
+}
+
+/// A pinned process session with bounded recovery between calls, never during a call.
+pub struct Supervisor {
+    runtime: Option<Runtime>,
+    path: PathBuf,
+    pin: String,
+    required: Contract,
+    timeout: Duration,
+    policy: RestartPolicy,
+    generation: u64,
+    attempts: u32,
+    last_attempt: Option<Instant>,
+}
+
+impl Supervisor {
+    /// Verify the executable pin and require the supplied wire contract before returning.
+    pub fn spawn(
+        path: &Path,
+        pin: &str,
+        mut required: Contract,
+        timeout: Duration,
+        policy: RestartPolicy,
+    ) -> io::Result<Self> {
+        required.normalize()?;
+        let path = if path.is_absolute() {
+            path.into()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let runtime = Runtime::spawn(&path, pin, timeout)?;
+        runtime.require(required.clone())?;
+        Ok(Self {
+            runtime: Some(runtime),
+            path,
+            pin: pin.into(),
+            required,
+            timeout,
+            policy,
+            generation: 1,
+            attempts: 0,
+            last_attempt: None,
+        })
+    }
+
+    /// Check whether the current child is still alive without starting a new child.
+    pub fn health(&mut self) -> bool {
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::provider_pid)
+            .is_some()
+    }
+
+    /// Token for the last successful session. Do not reuse handles across generations.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Run the operation at most once. A call that loses its provider is never replayed.
+    pub fn with<T>(&mut self, f: impl FnOnce(&mut Runtime, u64) -> io::Result<T>) -> io::Result<T> {
+        if !self.health() {
+            if self.policy.max_restarts == 0 {
+                return Err(io::Error::new(
+                    ErrorKind::BrokenPipe,
+                    "provider stopped; automatic restart is disabled",
+                ));
+            }
+            if self.attempts >= self.policy.max_restarts {
+                if self
+                    .last_attempt
+                    .is_some_and(|time| time.elapsed() < self.policy.cooldown)
+                {
+                    return Err(io::Error::new(
+                        ErrorKind::WouldBlock,
+                        "provider restart budget exhausted; cooling down",
+                    ));
+                }
+                self.attempts = 0;
+            }
+            self.attempts += 1;
+            let result = self.replace();
+            self.last_attempt = Some(Instant::now());
+            result?;
+        }
+        f(
+            self.runtime.as_mut().expect("live runtime"),
+            self.generation,
+        )
+    }
+
+    /// Replace the current session, bypassing the automatic budget. On success the
+    /// automatic budget resets; on failure there is no live session or new generation.
+    pub fn restart(&mut self) -> io::Result<()> {
+        self.replace()?;
+        self.attempts = 0;
+        self.last_attempt = None;
+        Ok(())
+    }
+
+    fn replace(&mut self) -> io::Result<()> {
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("provider generation exhausted"))?;
+        drop(self.runtime.take());
+        let runtime = Runtime::spawn(&self.path, &self.pin, self.timeout)?;
+        runtime.require(self.required.clone())?;
+        self.runtime = Some(runtime);
+        self.generation = generation;
+        Ok(())
+    }
+}

@@ -26,7 +26,7 @@ only stages an executable; inspect and demo run the trusted provider.
 ## Consume a provider
 
 - **Prepared catalog:** `cargo link prepare NAME` stages reviewed, pinned
-  local providers. See the [Toolbox and Studio aliases](docs/catalog.md).
+  local providers. See the [Toolbox, Services, and Studio aliases](docs/catalog.md).
 - **Relocatable application bundles:** [`cargo link package`](docs/package.md)
   builds offline and records the exact files, provider pins and dependency inventory.
 
@@ -36,6 +36,9 @@ only stages an executable; inspect and demo run the trusted provider.
   mark free functions with `#[link::export]` inside an inline `#[link::exports]`
   module, with [explicit concrete specializations](docs/portable.md#export-free-functions)
   for generic functions.
+- **Process recovery and observation:** use a pinned
+  [`Supervisor`](docs/runtime.md) to recover between calls without replaying
+  requests, or opt into aggregate and per-method runtime metrics.
 - **Local installation:** use `cargo link add` to record a portable contract
   and independently pinned executable, then `cargo link install` and
   `link::import!` to consume it. Hand-authored legacy metadata still works.

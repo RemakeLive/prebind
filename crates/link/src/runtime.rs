@@ -88,7 +88,7 @@ impl Runtime {
     /// Pipe byte counts are available only for a standard process runtime.
     pub fn observe(&mut self) -> RuntimeMetrics {
         self.metrics
-            .get_or_insert_with(RuntimeMetrics::default)
+            .get_or_insert_with(|| RuntimeMetrics::new(&self.contract))
             .clone()
     }
 
@@ -203,6 +203,9 @@ impl Runtime {
         if let Backend::Closed = self.backend {
             return Err(ErrorKind::BrokenPipe.into());
         }
+        if let Backend::InvalidLocal(error) = &self.backend {
+            return Err(invalid(error.to_string()));
+        }
         let method = self
             .contract
             .methods
@@ -210,7 +213,10 @@ impl Runtime {
             .ok_or_else(|| invalid("unknown typed method ID"))?;
         binary::encode_request_into(&mut self.request, id, batch, args)?;
         let count = binary::validate_request(method, &self.request[5..], batch)?;
-        let mut measured = self.metrics.as_ref().map(RuntimeMetrics::begin);
+        let mut measured = self
+            .metrics
+            .as_ref()
+            .map(|metrics| metrics.begin(&method.name));
         let result = match &mut self.backend {
             Backend::Local(service) => binary::dispatch_normalized_into(
                 service.as_mut(),
@@ -287,7 +293,10 @@ impl Runtime {
             Backend::Multiplexed(_) => Err(ErrorKind::Unsupported.into()),
             Backend::Closed => Err(ErrorKind::BrokenPipe.into()),
             Backend::Local(service) => {
-                let mut measured = self.metrics.as_ref().map(RuntimeMetrics::begin);
+                let mut measured = self
+                    .metrics
+                    .as_ref()
+                    .map(|metrics| metrics.begin(&method.name));
                 let result = service
                     .dispatch(name, args)
                     .and_then(|reply| check_output(method, reply));
@@ -304,7 +313,10 @@ impl Runtime {
                         args,
                     },
                 )?;
-                let mut measured = self.metrics.as_ref().map(RuntimeMetrics::begin);
+                let mut measured = self
+                    .metrics
+                    .as_ref()
+                    .map(|metrics| metrics.begin(&method.name));
                 let reply = exchange_frame(
                     remote,
                     false,

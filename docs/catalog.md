@@ -64,6 +64,45 @@ pipeline and return no partial output.
 `studio` remains separate, with `sqlite`, `image`, `http`, `regex`, and `wav`
 aliases. `webview` remains its own provider.
 
+## Services 1.0.0
+
+`cargo link prepare services` builds a separate provider; `cargo link add
+services` selects every method. For a narrower client, prepare and add one
+or more aliases, which share the same pinned process:
+
+| Alias | Operation |
+| --- | --- |
+| `localnet` | Echo bytes through an Axum POST endpoint on ephemeral IPv4 loopback, using Reqwest with no proxy or redirects |
+| `sqlx` | Group and sum up to 1,024 integers using bound parameters and a fresh in-memory SQLite transaction |
+| `photo` | Fit PNG, JPEG, or WebP inside a box up to 256×256 and return PNG |
+| `zipfile` | Pack and read one stored, regular ZIP32 entry with a simple ASCII name, without extracting it |
+| `audio` | Decode bounded PCM or 32-bit floating-point WAV and return its absolute sample peak, without playback |
+| `notify` | Observe creation or modification of a fixture file in a private temporary directory |
+
+For example, from a Micro project:
+
+```sh
+cargo link prepare photo
+cargo link add photo
+cargo link run
+```
+
+In the application, `photo::with(|api| api.photo_thumbnail_ref(input, 128,
+128))` returns PNG bytes. The generated bindings are the same protocol
+for Micro, Lite, and Standard clients.
+
+Services caps byte payloads at 256 KiB. Photo decoding limits either
+dimension to 2,048 pixels and sets a 32 MiB decoder allocation budget;
+how much ancillary memory the codec can account for varies by format.
+ZIP requires a single stored entry without comments, data descriptors, or
+ZIP64. Neither paths nor caller-controlled SQL or URLs cross these service
+methods. HTTP and SQL have a two-second deadline; the HTTP listener accepts
+one connection and is dropped on completion or timeout. File observation
+waits up to two seconds with a bounded event queue and returns `false` if
+it cannot observe the fixture event. It depends on the OS and filesystem
+watcher; on Windows use a user-private TEMP directory. These are local
+examples, not an Internet echo service or a sandbox.
+
 ## Limits and trust
 
 - Toolbox engines build in `examples/toolbox/provider`, not in the SDK or

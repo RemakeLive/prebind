@@ -2,6 +2,40 @@
 
 These are design references, not results from the Link timing harness.
 
+## Choosing a boundary
+
+The concrete comparison is a desktop application that opens a database,
+keeps its handle across many calls, and resizes a PNG. Which parts of that
+job does a tool handle? A binding generator, an RPC library and a codec are
+not interchangeable. The versions below identify technical references, not
+dependencies shipped by Link or head-to-head runtime measurements.
+
+| Tool | What it supplies | Decision for this application |
+|---|---|---|
+| [UniFFI 0.29.4](https://docs.rs/crate/uniffi/0.29.4/source/) | Rust interface metadata, language bindings and object wrappers | Prefer for supported foreign clients calling a native library. Link needs a Rust client that can launch a separately pinned executable without linking its engines. |
+| [Diplomat 0.16.1](https://docs.rs/crate/diplomat-tool/0.16.1/source/README.md) | An explicit Rust FFI surface with generated high-level wrappers | Good model for restricting the public API. A process handle must also become invalid when its session ends. |
+| [wit-bindgen 0.57.1](https://docs.rs/wit-bindgen/0.57.1/wit_bindgen/) | WIT interfaces, imports, exports and component resources | Consider for a constrained Wasm transform. A native WebView still needs host services; generating a binding does not grant those rights. |
+| [napi-rs 3.16.3](https://docs.rs/napi/3.16.3/napi/) | Typed Node-API integration | Suitable when an existing Node host owns deployment. Link's Rust consumer does not require a JS runtime. |
+| [PyO3 0.29.3](https://docs.rs/pyo3/0.29.3/pyo3/) | Python classes, exceptions and Rust/Python conversion | Appropriate for a Python extension. Python object lifetimes are not a wire contract for provider restarts. |
+| [CXX 1.0.206](https://docs.rs/cxx/1.0.206/cxx/) | Checked Rust/C++ declarations and ownership across an in-process bridge | Choose for native C++ integration rather than reimplementing its glue. It does not isolate an engine crash from the caller. |
+| [tarpc 0.37.0](https://docs.rs/tarpc/0.37.0/tarpc/) | Generated asynchronous Rust RPC services over pluggable transports | Prefer for Rust service-to-service RPC without a provider distribution requirement. Link additionally checks executable pins, negotiates the selected subset and orders stateful calls. |
+| [tonic 0.14.9](https://docs.rs/tonic/0.14.9/tonic/) | gRPC transport, streaming and service integration | Prefer for network interoperability. Link only starts local trusted children and does not implement remote authentication or routing. |
+| [Cap'n Proto](https://capnproto.org/encoding.html) | Segmented messages with direct traversal | Useful when consumers can operate on a borrowed message. Owning a resized PNG and writing it through a pipe still costs memory and I/O. |
+| [FlatBuffers 25.12.19](https://docs.rs/flatbuffers/25.12.19/flatbuffers/) | Schema-generated random access to buffers | Useful when inspecting a few fields repeatedly. Not a substitute for resource leases or authorization. |
+| [rkyv 0.8.18](https://docs.rs/rkyv/0.8.18/rkyv/) | Checked access to archived Rust values | Benchmark archived access separately from converting back to owned values. Do not infer zero-copy across the transport from a local read. |
+| [postcard 1.1.3](https://docs.rs/postcard/1.1.3/postcard/) | Compact Serde encoding without self-describing field names | A plausible compact closed-schema alternative. Changing the deployed wire codec also requires compatibility negotiation and new conformance fixtures. |
+
+Only the [codec control](../results/protocol.md#codec-control) measures
+these alternatives directly: encoding 64 KiB and decoding to owned bytes
+took 2,714 ns with postcard, 2,822 ns with MessagePack and 3,118 ns with
+validated rkyv plus a copy. The differences do not establish a win for a
+new RPC protocol. The [image experiment](../results/optimization/README.md)
+instead removed five crossings with a typed pipeline while preserving
+the existing format. The [Micro comparison](../results/sdk/README.md)
+shows why consumer build cost and session startup should be judged separately.
+
+## ABI and isolation references
+
 - [Node-API v26.15.1](https://nodejs.org/download/release/v26.15.1/docs/api/n-api.html#implications-of-abi-stability)
   provides a stable C API for supported versions, not for arbitrary V8, libuv,
   C++ or external library interfaces. The [napi-rs template](https://github.com/napi-rs/package-template/tree/8ba66cecddc12fb390260e1be17cca7500195b37)

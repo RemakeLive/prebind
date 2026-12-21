@@ -95,7 +95,10 @@ inspecting local data, contracts, live state and runtime counters.
 ## P3: Rust SDK release checks
 
 The [versioning policy](versioning.md) distinguishes package releases,
-wire compatibility, deprecation and stricter pinned upgrades. Existing
+wire compatibility, deprecation and stricter pinned upgrades. The
+[build and allocation gates](../results/sdk/README.md) compare Standard,
+Lite and Micro in pairs. The [boundary comparison](prior-art.md#choosing-a-boundary)
+separates binding generators, RPC and local codecs. Existing
 [measurement plans](measurements.md) and [Studio captures](../results/studio.md)
 are independent of versioning acceptance.
 

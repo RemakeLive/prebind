@@ -6,6 +6,8 @@ the default uses generated bindings and pinned resource/catalog processes;
 WebView process for the window. The terminal smoke mode needs no display or
 live module.
 
+![Link Studio image editor with workspace tools, preview and settings](../../results/studio/workbench.png)
+
 ## Build and run
 
 From the repository root, with Cargo dependencies cached:

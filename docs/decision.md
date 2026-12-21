@@ -25,7 +25,10 @@ native loading nor ordinary IPC is sufficient. The
 pure workloads; it does not generalize to arbitrary providers.
 
 For synchronous Rust process clients prefer [Lite](lite.md) when consumer
-compile time matters. Use standard `link` for provider authoring, dynamic
+compile time matters. For frequent clean builds and a long-lived provider,
+try its opt-in Micro backend: [local pairs](../results/sdk/README.md) showed
+a faster clean build but slower startup. Both use the same generated source.
+Use standard `link` for provider authoring, dynamic
 calls and local dispatch; add `link-live` for async and reload. Choose
 composition explicitly when engines can share privileges and failure
 boundaries. [Local evidence](../results/optimization/README.md) shows faster

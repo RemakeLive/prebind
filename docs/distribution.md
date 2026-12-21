@@ -167,6 +167,16 @@ subset without installing it, see [Lite and standard client generation](lite.md#
 
 ## Reuse a pinned provider offline
 
+If `cargo link check` reports a stale installation or mismatched AOT
+modules after an interrupted install, run `cargo link install` from the
+project, then `cargo link check` again. `check` does not rewrite the
+installation. When the configuration and lock agree but the AOT modules
+do not, `run` also refuses to proceed. The explicit install regenerates
+the modules from the configured, pinned providers; do not edit the lock
+or modules by hand. If a cache write was interrupted before publication,
+repeat `cargo link cache put` with the original trusted contract,
+executable, and pin. Incomplete staging directories are not cache entries.
+
 Opt in to the per-user cache by putting an independently authorized provider
 and the named contract into it. No credentials or provider launch are needed
 for `put` or `add`. From the checkout, using the artifact and pin from the

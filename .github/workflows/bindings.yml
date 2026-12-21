@@ -99,6 +99,20 @@ jobs:
           cargo run --locked -j2 --manifest-path examples/resources/app/Cargo.toml -- $path $digest
           exit $LASTEXITCODE
 
+  sdk-compat:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: ['1.98.1', '1.99.1']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "${{ matrix.rust }}" --profile minimal --no-self-update
+      - run: cargo +${{ matrix.rust }} test --locked -j2 -p link -p link-codegen --lib --test versioning
+      - run: cargo +${{ matrix.rust }} test --locked -j2 -p link-portable-example --test supervisor
+      - run: cargo +${{ matrix.rust }} test --locked -j2 -p link-lite --no-default-features --features micro
+
   sdk-cost:
     runs-on: ubuntu-latest
     timeout-minutes: 35

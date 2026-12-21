@@ -765,6 +765,88 @@ fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result
 }
 
 #[test]
+fn interrupted_aot_publication_recovers_only_on_explicit_install() -> io::Result<()> {
+    let f = Fixture::new()?;
+    ok(f.put().output()?);
+    let project = f.root.join("interrupted-aot");
+    ok(f.cli(&f.root)
+        .arg("new")
+        .arg(&project)
+        .args(["--profile", "micro"])
+        .output()?);
+    let cli = |command: &str| f.cli(&project).arg(command).output();
+    ok(f.add(&project).output()?);
+    ok(cli("install")?);
+    let lock = project.join(".link/link.lock");
+    let modules = project.join(".link/modules.rs");
+    let old_lock = fs::read(&lock)?;
+    let old_modules = fs::read(&modules)?;
+
+    let manifest = project.join("Cargo.toml");
+    let mut doc = fs::read_to_string(&manifest)?
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    let aliases = ["other"].into_iter().collect::<toml_edit::Array>();
+    doc["package"]["metadata"]["link"]["echo"]["aliases"] = toml_edit::value(aliases);
+    fs::write(manifest, doc.to_string())?;
+    ok(cli("install")?);
+    let new_lock = fs::read(&lock)?;
+    let new_modules = fs::read(&modules)?;
+    assert_ne!(old_lock, new_lock);
+    assert_ne!(old_modules, new_modules);
+
+    fs::write(&lock, &old_lock)?;
+    rejected(cli("check")?, "stale installation for echo");
+    assert_eq!(fs::read(&lock)?, old_lock);
+    assert_eq!(fs::read(&modules)?, new_modules);
+    ok(cli("install")?);
+    assert!(ok(cli("check")?).contains("installation=verified"));
+    assert_eq!(fs::read(&lock)?, new_lock);
+    assert_eq!(fs::read(&modules)?, new_modules);
+
+    fs::write(&modules, &old_modules)?;
+    for command in ["check", "run"] {
+        rejected(cli(command)?, "installed AOT modules differ");
+        assert_eq!(fs::read(&lock)?, new_lock);
+        assert_eq!(fs::read(&modules)?, old_modules);
+    }
+    ok(cli("install")?);
+    assert!(ok(cli("check")?).contains("installation=verified"));
+    assert_eq!(fs::read(&lock)?, new_lock);
+    assert_eq!(fs::read(&modules)?, new_modules);
+    Ok(())
+}
+
+#[test]
+fn interrupted_cache_put_is_ignored_and_can_be_republished() -> io::Result<()> {
+    let f = Fixture::new()?;
+    ok(f.put().output()?);
+    let entry = f.entry();
+    let staged = entry.with_file_name(".put-interrupted");
+    fs::rename(&entry, &staged)?;
+    let staged_contract = staged.join("contract.json");
+    let corrupt = b"corrupt staging data";
+    overwrite(&staged_contract, corrupt)?;
+
+    let project = f.project("interrupted-cache")?;
+    assert!(!f.add(&project).output()?.status.success());
+    assert!(!entry.exists());
+    assert_eq!(fs::read(&staged_contract)?, corrupt);
+
+    ok(f.put().output()?);
+    assert_eq!(
+        fs::read(entry.join("contract.json"))?,
+        fs::read(&f.contract)?
+    );
+    ok(f.add(&project).output()?);
+    ok(f.cli(&project).arg("install").output()?);
+    assert!(ok(f.cli(&project).arg("check").output()?).contains("installation=verified"));
+    assert_eq!(fs::read(&staged_contract)?, corrupt);
+    assert_eq!(fs::read_dir(staged.join("refs"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
 fn aot_profiles_scaffold_install_run_and_package() -> io::Result<()> {
     let f = Fixture::new()?;
     ok(f.put().output()?);

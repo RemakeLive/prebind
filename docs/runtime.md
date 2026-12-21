@@ -2,25 +2,31 @@
 
 ## Watcher-owned dev sessions
 
-For trusted local Lite and Micro apps, `cargo link dev --persist NAME`
-keeps one installed provider process across successful debug rebuilds on
-Linux and Windows. Use an installed name or alias. The watcher verifies the
-installation on every candidate and gives each launched app a new private
-local lease over stdin. The lease accepts only the app's process ID and
-token. There is no public listener, registry, or service to start separately.
+For trusted local Lite and Micro apps, repeat `cargo link dev --persist NAME`
+to keep up to eight installed provider processes across successful debug
+rebuilds on Linux and Windows. Use an installed canonical name or alias;
+two names resolving to the same provider are rejected. The watcher verifies
+the installation on every candidate and gives each launched app one new
+private local lease per selected provider over stdin. Each lease accepts
+only the app's process ID and token. Multiple leases require a local Link
+Lite SDK whose `Cargo.toml` advertises a sufficient integer `dev-lease-limit`
+in `[package.metadata.link]`. If the SDK or capability cannot be identified,
+select one provider or update the SDK. There is no public listener, registry,
+or separate service.
 
-Generated `with` uses the broker for the selected provider; that lease has
-one active connection. `reset` closes the cached connection, not the
-watcher's provider. Explicit `connect` always starts a fresh pinned provider,
-and unrelated providers continue using direct stdio. `--once`, release
-watching, and Standard projects do not support `--persist`. Normal runs
-and packages do not use leases.
+Generated `with` uses the broker for each selected provider; each lease has
+one active connection. `reset` closes that cached connection, not the
+watcher's provider or any other lease. Explicit `connect` always starts a
+fresh pinned provider, and unrelated providers continue using direct stdio.
+`--once`, release watching, and Standard projects do not support `--persist`.
+Normal runs and packages do not use leases.
 
-A failed edit leaves the old app and lease running. A verified generation or
-pin change replaces the provider before launching the new app. If the
-provider dies, calls fail without replay; a later successful rebuild can
-start a fresh provider. The watcher revokes the old lease on app exit or
-replacement and reaps the provider when the watch ends.
+A failed edit leaves the old app and leases running. A verified generation or
+pin change replaces the whole selected set before launching the new app. If
+a provider dies, its calls fail without replay; a later successful rebuild
+replaces the unhealthy provider without restarting healthy peers. The watcher
+revokes all old leases on app exit or replacement and reaps all providers
+when the watch ends.
 
 Provider state can outlive an app, but client memory and handles do not
 migrate. Close resources explicitly and do not assume a handle survives a

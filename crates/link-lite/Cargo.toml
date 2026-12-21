@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[package.metadata.link]
+dev-lease-limit = 8
+
 [features]
 default = ["standard-hello"]
 standard-hello = ["dep:serde", "dep:serde_json", "dep:sha2"]

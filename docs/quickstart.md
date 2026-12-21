@@ -209,17 +209,19 @@ Use this only with trusted local source and toolchains, and treat cached Cargo
 registry sources as immutable. This does not sandbox rustc or track arbitrary
 external inputs. Captures are not shared across watcher sessions.
 
-On Linux or Windows, a Micro or Lite project can keep **one** installed
-provider alive across successful interactive debug rebuilds:
+On Linux or Windows, a Micro or Lite project can keep up to **eight**
+installed providers alive across successful interactive debug rebuilds:
 
 ```sh
-cargo link dev --turbo --persist sqlite
+cargo link dev --turbo --persist sqlite --persist services
 ```
 
-Use the canonical name or an installed alias. Calls through the generated
-`with` share that provider; explicit `connect` stays a fresh pinned session.
-Other providers and normal runs/packages are unchanged. A changed verified
-installation replaces the provider, and `quit` stops it. See the
+Use the canonical name or an installed alias once per provider. Calls
+through the generated `with` reuse the selected provider; explicit `connect`
+stays a fresh pinned session. Other providers and normal runs/packages are
+unchanged. A changed verified installation replaces all selected providers;
+with no change, a later edit replaces only an unhealthy provider.
+`quit` stops them all. See the
 [persistent dev session limits](runtime.md#watcher-owned-dev-sessions).
 
 ## Inspect and update

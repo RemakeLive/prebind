@@ -1061,20 +1061,32 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn micro_watch_persists_one_authenticated_provider_until_lock_changes() -> io::Result<()> {
+mod watch_test {
+    use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::Child;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    struct Watch(
+    pub(super) struct Watch(
         Child,
         mpsc::Receiver<String>,
         std::cell::RefCell<Vec<String>>,
     );
     impl Watch {
-        fn until(&self, prefix: &str) -> String {
+        pub fn launch(command: &mut Command) -> io::Result<Self> {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let (tx, rx) = mpsc::channel();
+            output(child.stdout.take().unwrap(), tx.clone());
+            output(child.stderr.take().unwrap(), tx);
+            Ok(Self(child, rx, Default::default()))
+        }
+
+        pub fn until(&self, prefix: &str) -> String {
             let deadline = Instant::now() + Duration::from_secs(120);
             let mut seen = self.2.borrow_mut();
             if let Some(index) = seen.iter().position(|line| line.starts_with(prefix)) {
@@ -1094,7 +1106,7 @@ fn micro_watch_persists_one_authenticated_provider_until_lock_changes() -> io::R
             }
         }
 
-        fn quit(&mut self) -> io::Result<()> {
+        pub fn quit(&mut self) -> io::Result<()> {
             self.0
                 .stdin
                 .take()
@@ -1119,12 +1131,17 @@ fn micro_watch_persists_one_authenticated_provider_until_lock_changes() -> io::R
             }
         });
     }
-    fn pid(value: &str, count: u64) -> u32 {
+    pub(super) fn pid(value: &str, count: u64) -> u32 {
         let (pid, state) = value.split_once(':').expect("pid:counter");
         assert_eq!(state.parse::<u64>().unwrap(), count);
         pid.parse().unwrap()
     }
+}
 
+#[cfg(target_os = "linux")]
+#[test]
+fn micro_watch_persists_one_authenticated_provider_until_lock_changes() -> io::Result<()> {
+    use watch_test::{pid, Watch};
     let f = Fixture::new()?;
     let app = f.root.join("app");
     let probe = f.root.join("probe");
@@ -1174,33 +1191,26 @@ fn main() -> link::Result<()> {{
         drop(direct);
     "#,
     )?;
-    let mut child = f
-        .cli(&app)
-        .env("CARGO_HOME", &cargo_home)
-        .env_remove("RUSTC")
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env("LINK_PACKAGED", "1")
-        .env("LINK_BROKER_TEST_PROBE", &probe)
-        .args([
-            "dev",
-            "--persist",
-            "echo",
-            "--turbo",
-            "--backend",
-            "rustc",
-            "--timings",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let (tx, rx) = mpsc::channel();
-    output(child.stdout.take().unwrap(), tx.clone());
-    output(child.stderr.take().unwrap(), tx);
-    let mut watch = Watch(child, rx, Default::default());
+    let mut watch = Watch::launch(
+        f.cli(&app)
+            .env("CARGO_HOME", &cargo_home)
+            .env_remove("RUSTC")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env("LINK_PACKAGED", "1")
+            .env("LINK_BROKER_TEST_PROBE", &probe)
+            .args([
+                "dev",
+                "--persist",
+                "echo",
+                "--turbo",
+                "--backend",
+                "rustc",
+                "--timings",
+            ]),
+    )?;
     let first_timing: link::Value = link::serde_json::from_str(&watch.until("link-dev-timing="))?;
     assert_eq!(first_timing["backend"], "cargo");
     let direct = pid(&watch.until("direct="), 1);
@@ -1301,6 +1311,117 @@ fn main() -> io::Result<()> {
     assert!(!Path::new(&format!("/proc/{broker}")).exists());
     watch.quit()?;
     assert!(!Path::new(&format!("/proc/{replacement}")).exists());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn micro_watch_persists_multiple_providers_and_replaces_only_the_dead_one() -> io::Result<()> {
+    use watch_test::{pid, Watch};
+
+    let f = Fixture::new()?;
+    let toolbox = Fixture::with_contract(
+        &SOURCE
+            .replace(r#""echo""#, r#""toolbox""#)
+            .replace("fn echo(", "fn hex_echo("),
+        "1.0.0",
+    )?;
+    let app = f.root.join("app");
+    ok(f.cli(&f.root)
+        .args(["new", "app", "--profile", "micro"])
+        .output()?);
+    ok(f.put().output()?);
+    ok(f.add(&app).output()?);
+    ok(f.cli(&app)
+        .args(["cache", "put"])
+        .arg(&toolbox.contract)
+        .arg(&toolbox.provider)
+        .arg(&toolbox.pin)
+        .output()?);
+    fs::write(app.join("Link.toml"), format!(
+        "[providers.toolbox.targets.{}]\ncontract_sha256 = \"{}\"\nprovider_sha256 = \"{}\"\n[aliases]\nhex = \"toolbox\"\n",
+        distribution::TARGET, toolbox.contract_pin, toolbox.pin,
+    ))?;
+    ok(f.cli(&app).args(["add", "hex"]).output()?);
+    ok(f.cli(&app).arg("install").output()?);
+    let starts = f.root.join("starts");
+    let mut duplicate = Watch::launch(f.cli(&app).env("ECHO_STARTS", &starts).args([
+        "dev",
+        "--persist",
+        "toolbox",
+        "--persist",
+        "hex",
+    ]))?;
+    let problem = duplicate.until("LINK-E105: keeping the previous application: ");
+    assert!(
+        problem.contains("same canonical provider twice: toolbox"),
+        "{problem}"
+    );
+    duplicate.quit()?;
+    assert!(!starts.exists());
+
+    let source = app.join("src/main.rs");
+    let write = |label: &str, extra: &str| {
+        fs::write(
+            &source,
+            format!(
+                r#"
+include!("../.link/modules.rs");
+fn first() -> link::Result<String> {{ echo::with(|c| c.echo_ref("__dev_tick")) }}
+fn second() -> link::Result<String> {{ hex::with(|c| c.hex_echo_ref("__dev_tick")) }}
+fn main() -> link::Result<()> {{
+    println!("{label}_first={{}}", first()?);
+    println!("{label}_second={{}}", second()?);
+    {extra}
+    loop {{ std::thread::sleep(std::time::Duration::from_millis(15)); }}
+}}
+"#
+            ),
+        )
+    };
+    write("start", "")?;
+    let mut watch = Watch::launch(f.cli(&app).env("ECHO_STARTS", &starts).args([
+        "dev",
+        "--turbo",
+        "--persist",
+        "echo",
+        "--persist",
+        "hex",
+    ]))?;
+    let first = pid(&watch.until("start_first="), 1);
+    let second = pid(&watch.until("start_second="), 1);
+    assert_ne!(first, second);
+    write(
+        "edit",
+        r#"
+        echo::reset()?;
+        println!("reset_first={}", first()?);
+        println!("reset_second={}", second()?);
+    "#,
+    )?;
+    assert_eq!(pid(&watch.until("edit_first="), 2), first);
+    assert_eq!(pid(&watch.until("edit_second="), 2), second);
+    assert_eq!(pid(&watch.until("reset_first="), 3), first);
+    assert_eq!(pid(&watch.until("reset_second="), 3), second);
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 2);
+
+    let outcome = Command::new("kill")
+        .args(["-KILL", &second.to_string()])
+        .status()?;
+    assert!(outcome.success());
+    write("replace", "")?;
+    assert_eq!(pid(&watch.until("replace_first="), 4), first);
+    let replacement = pid(&watch.until("replace_second="), 1);
+    assert_ne!(replacement, second);
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 3);
+    assert!(!Path::new(&format!("/proc/{second}")).exists());
+    watch.quit()?;
+    for pid in [first, replacement] {
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "provider {pid} survived quit"
+        );
+    }
     Ok(())
 }
 

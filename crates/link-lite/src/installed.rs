@@ -5,6 +5,10 @@ use std::path::{Component, Path, PathBuf};
 use crate::{digest, invalid, Result};
 
 const MAX_LOCK: u64 = 128 * 1024;
+#[cfg(any(target_os = "linux", windows))]
+const MAX_DEV_DESCRIPTOR: usize = 4096;
+#[cfg(any(target_os = "linux", windows))]
+const MAX_DEV_LEASES: usize = 8;
 
 pub fn installed_provider(
     dev_root: Option<&str>,
@@ -42,35 +46,55 @@ struct Lease {
 
 #[cfg(any(target_os = "linux", windows))]
 impl Lease {
-    fn read() -> Result<Self> {
+    fn read() -> Result<Vec<Self>> {
         use std::io::Read as _;
         let mut text = String::new();
         std::io::stdin()
             .lock()
-            .take(1025)
+            .take(MAX_DEV_DESCRIPTOR as u64 + 1)
             .read_to_string(&mut text)?;
-        let fields: Vec<_> = text.split_terminator('\n').collect();
-        let ["link-dev-v1", endpoint, token, relative, pin, lock] = fields.as_slice() else {
-            return Err(invalid("invalid dev lease descriptor"));
-        };
-        let hex =
-            |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if text.len() > 1024
-            || !text.ends_with('\n')
-            || !endpoint.strip_prefix("link-dev-").is_some_and(hex)
-            || !hex(token)
-            || !hex(pin)
-            || !hex(lock)
-        {
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Result<Vec<Self>> {
+        if text.len() > MAX_DEV_DESCRIPTOR || !text.ends_with('\n') {
             return Err(invalid("invalid dev lease descriptor"));
         }
-        Ok(Self {
-            endpoint: (*endpoint).into(),
-            token: (*token).into(),
-            relative: (*relative).into(),
-            pin: (*pin).into(),
-            lock: (*lock).into(),
-        })
+        let fields: Vec<_> = text.split_terminator('\n').collect();
+        let (records, remainder) = fields.as_chunks::<6>();
+        if !(1..=MAX_DEV_LEASES).contains(&records.len()) || !remainder.is_empty() {
+            return Err(invalid("invalid dev lease descriptor"));
+        }
+        let hex =
+            |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let mut leases: Vec<Self> = Vec::with_capacity(records.len());
+        for record in records {
+            let ["link-dev-v1", endpoint, token, relative, pin, lock] = record else {
+                return Err(invalid("invalid dev lease descriptor"));
+            };
+            if !endpoint.strip_prefix("link-dev-").is_some_and(hex)
+                || !hex(token)
+                || !hex(pin)
+                || !hex(lock)
+                || !lease_path(relative, pin)
+                || leases.iter().any(|lease| {
+                    lease.lock != *lock
+                        || lease.endpoint.eq_ignore_ascii_case(endpoint)
+                        || lease.token.eq_ignore_ascii_case(token)
+                        || lease.relative.eq_ignore_ascii_case(relative)
+                })
+            {
+                return Err(invalid("invalid dev lease descriptor"));
+            }
+            leases.push(Self {
+                endpoint: (*endpoint).into(),
+                token: (*token).into(),
+                relative: (*relative).into(),
+                pin: (*pin).into(),
+                lock: (*lock).into(),
+            });
+        }
+        Ok(leases)
     }
 
     fn connect(&self) -> Result<crate::Runtime> {
@@ -102,6 +126,87 @@ impl Lease {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
+fn lease_path(path: &str, pin: &str) -> bool {
+    let mut parts = path.split('/');
+    let (Some("artifacts"), Some(target), Some(digest), Some(file), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    !target.is_empty()
+        && target
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && digest == pin
+        && file
+            .strip_suffix("-provider")
+            .or_else(|| file.strip_suffix("-provider.exe"))
+            .is_some_and(|name| {
+                name.len() <= 64
+                    && name.starts_with(|ch: char| ch.is_ascii_lowercase())
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    use super::*;
+
+    fn record(endpoint: u8, token: u8, name: &str, lock: u8) -> String {
+        let pin = "0".repeat(64);
+        format!(
+            "link-dev-v1\nlink-dev-{endpoint:064x}\n{token:064x}\nartifacts/test-target/{pin}/{name}-provider\n{pin}\n{lock:064x}\n"
+        )
+    }
+
+    #[test]
+    fn dev_lease_descriptor_accepts_one_or_eight_records() -> Result<()> {
+        let first = record(0, 1, "first", 9);
+        let one = Lease::parse(&first)?;
+        assert_eq!(one.len(), 1);
+        let many: String = (0..8)
+            .map(|i| record(i, i + 8, &format!("provider_{i}"), 9))
+            .collect();
+        let leases = Lease::parse(&many)?;
+        assert_eq!(leases.len(), 8);
+        assert!(leases[7].relative.ends_with("/provider_7-provider"));
+        Ok(())
+    }
+
+    #[test]
+    fn dev_lease_descriptor_rejects_malformed_batches_before_connecting() {
+        let first = record(0, 1, "first", 9);
+        let second = record(2, 3, "second", 9);
+        for invalid in [
+            String::new(),
+            format!("{first}{}", &second[..second.len() - 1]),
+            format!("{first}link-dev-v1\n"),
+            format!("{first}{}", record(0, 3, "second", 9)),
+            format!("{first}{}", record(2, 1, "second", 9)),
+            format!("{first}{}", record(2, 3, "first", 9)),
+            format!("{first}{}", record(2, 3, "second", 8)),
+            format!(
+                "{first}{}",
+                second.replace("second-provider", "../second-provider")
+            ),
+            format!("{first}{}", second.replace("link-dev-v1", "link-dev-v2")),
+            format!("{first}{}", " ".repeat(MAX_DEV_DESCRIPTOR)),
+            (0..9)
+                .map(|i| record(i, i + 8, &format!("provider_{i}"), 9))
+                .collect(),
+        ] {
+            assert!(Lease::parse(&invalid).is_err());
+        }
+    }
+}
+
 #[doc(hidden)]
 pub fn dev_runtime(
     relative: &str,
@@ -111,14 +216,14 @@ pub fn dev_runtime(
 ) -> Result<Option<crate::Runtime>> {
     #[cfg(any(target_os = "linux", windows))]
     {
-        static LEASE: std::sync::OnceLock<Result<Lease>> = std::sync::OnceLock::new();
-        let lease = LEASE
+        static LEASES: std::sync::OnceLock<Result<Vec<Lease>>> = std::sync::OnceLock::new();
+        let leases = LEASES
             .get_or_init(Lease::read)
             .as_ref()
             .map_err(|error| std::io::Error::new(error.kind(), "invalid or missing dev lease"))?;
-        if lease.relative != relative {
+        let Some(lease) = leases.iter().find(|lease| lease.relative == relative) else {
             return Ok(None);
-        }
+        };
         let path = installed_provider(Some(root), relative, lock)?;
         if lease.pin != pin || lease.lock != lock || digest(&path)? != pin {
             return Err(std::io::Error::new(

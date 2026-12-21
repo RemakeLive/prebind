@@ -25,7 +25,7 @@ struct Options<'a> {
     once: bool,
     turbo: bool,
     timings: bool,
-    persist: Option<&'a str>,
+    persist: Vec<&'a str>,
     args: &'a [OsString],
 }
 
@@ -60,7 +60,7 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
         once: false,
         turbo: false,
         timings: false,
-        persist: None,
+        persist: Vec::new(),
         args: &[],
     };
     let mut explicit = false;
@@ -99,10 +99,15 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
                 opts.timings = true;
                 rest
             }
-            [flag, name, rest @ ..] if flag == "--persist" && opts.persist.is_none() => {
+            [flag, name, rest @ ..] if flag == "--persist" => {
                 let name = cache::word(name)?;
                 install::module_name(name)?;
-                opts.persist = Some(name);
+                if opts.persist.len() == broker::MAX_PROVIDERS || opts.persist.contains(&name) {
+                    return Err(invalid(
+                        "--persist accepts at most 8 distinct provider names",
+                    ));
+                }
+                opts.persist.push(name);
                 rest
             }
             [flag, path, rest @ ..]
@@ -133,7 +138,7 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
             "--backend rustc and auto require interactive debug dev",
         ));
     }
-    if opts.persist.is_some() {
+    if !opts.persist.is_empty() {
         if !dev || opts.once || opts.release {
             return Err(invalid("--persist requires interactive debug dev"));
         }
@@ -211,11 +216,11 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
         (root.join("src"), RecursiveMode::Recursive),
         (root.join(".cargo"), RecursiveMode::Recursive),
     ];
-    if opts.persist.is_some() {
+    if !opts.persist.is_empty() {
         subdirectories.push((root.join(".link"), RecursiveMode::NonRecursive));
     }
     let watch_paths = subdirectories.clone();
-    let watch_lock = opts.persist.is_some();
+    let watch_lock = !opts.persist.is_empty();
     let refresh = Arc::new(AtomicBool::new(false));
     let notice_refresh = refresh.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
@@ -318,11 +323,11 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
                         .current_dir(root)
                         .args(opts.args)
                         .env_remove("LINK_DEV_PERSIST");
-                    let app = if let Some(selection) = candidate.persistence {
-                        broker.launch(root, selection, &mut command, &mut child)
-                    } else {
+                    let app = if candidate.persistence.is_empty() {
                         stop(&mut child);
                         command.stdin(Stdio::null()).spawn()
+                    } else {
+                        broker.launch(root, candidate.persistence, &mut command, &mut child)
                     };
                     match app {
                         Ok(app) => {
@@ -554,10 +559,7 @@ fn candidate(
     let prepared = Instant::now();
     let lock = install::ensure_open(&project, &host)?;
     let verified = Instant::now();
-    let persistence = opts
-        .persist
-        .map(|name| broker::Selection::new(&project, lock, name, &host))
-        .transpose()?;
+    let persistence = broker::Selection::resolve(&project, lock, &opts.persist, &host)?;
     let metadata = project.dev_metadata();
     let default = metadata["packages"]
         .as_array()
@@ -586,7 +588,7 @@ fn candidate(
                 storage,
                 host: &host,
                 bin: &bin,
-                persistent: persistence.is_some(),
+                persistent: !persistence.is_empty(),
             },
             inputs,
             opts.backend,
@@ -606,7 +608,7 @@ fn candidate(
                 &host,
                 &bin,
                 profile,
-                persistence.is_some(),
+                !persistence.is_empty(),
             )?,
             opts.backend,
         )
@@ -654,7 +656,7 @@ struct Candidate {
     dir: tempfile::TempDir,
     executable: PathBuf,
     timing: Timing,
-    persistence: Option<broker::Selection>,
+    persistence: Vec<broker::Selection>,
 }
 
 struct Timing {
@@ -750,6 +752,17 @@ mod tests {
             parse(&["--forge", "--once"], true).unwrap().0,
             Backend::Forge
         );
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+            let mut args = Vec::new();
+            for name in &names[..8] {
+                args.extend([OsString::from("--persist"), OsString::from(name)]);
+            }
+            assert_eq!(options(&args, true).unwrap().persist, &names[..8]);
+            args.extend([OsString::from("--persist"), OsString::from(names[8])]);
+            assert!(options(&args, true).is_err());
+        }
         for (args, dev) in [
             (&["--turbo"][..], false),
             (&["--timings"], false),
@@ -773,7 +786,7 @@ mod tests {
             (&["--persist", "sample"], false),
             (&["--persist", "sample", "--once"], true),
             (&["--persist", "sample", "--release"], true),
-            (&["--persist", "sample", "--persist", "other"], true),
+            (&["--persist", "sample", "--persist", "sample"], true),
         ] {
             assert!(parse(args, dev).is_err(), "{args:?}");
         }

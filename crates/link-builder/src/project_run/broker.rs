@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -12,12 +13,15 @@ use interprocess::local_socket::{
     prelude::*, GenericNamespaced, Listener, ListenerNonblockingMode, ListenerOptions, Stream,
 };
 use link::distribution::{self, DevSession, Lock};
+use toml_edit::{DocumentMut, Item};
 
 use crate::{install, invalid};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(5);
 const BINARY: u32 = 1 << 31;
+const MAX_DESCRIPTOR: usize = 4096;
+pub(super) const MAX_PROVIDERS: usize = 8;
 
 #[derive(Eq, PartialEq)]
 pub(super) struct Selection {
@@ -29,22 +33,19 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    pub(super) fn new(
+    pub(super) fn resolve(
         project: &install::Project,
         lock: Option<Lock>,
-        name: &str,
+        names: &[&str],
         host: &str,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Vec<Self>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
         if !project.profile()?.aot() {
             return Err(invalid("--persist requires a Lite or Micro project"));
         }
         let lock = lock.ok_or_else(|| invalid("--persist requires an installed provider"))?;
-        let entry = lock
-            .index
-            .entries
-            .into_iter()
-            .find(|entry| entry.name == name || entry.aliases.iter().any(|alias| alias == name))
-            .ok_or_else(|| invalid("--persist provider is not installed"))?;
         let raw = lock_bytes(&project.root)?;
         let current: Lock = link::serde_json::from_slice(&raw)?;
         current.validate(host)?;
@@ -53,17 +54,42 @@ impl Selection {
                 "installed generation changed during dev preparation",
             ));
         }
-        Ok(Self {
-            generation: lock.generation,
-            lock_pin: distribution::hash(&raw),
-            executable: distribution::asset(&project.root, Path::new(&entry.path))?,
-            relative: entry.path,
-            pin: entry.sha256,
-        })
+        let lock_pin = distribution::hash(&raw);
+        let mut seen = BTreeSet::new();
+        let selections = names
+            .iter()
+            .map(|&name| {
+                let entry = lock
+                    .index
+                    .entries
+                    .iter()
+                    .find(|entry| {
+                        entry.name == name || entry.aliases.iter().any(|alias| alias == name)
+                    })
+                    .ok_or_else(|| invalid("--persist provider is not installed"))?;
+                if !seen.insert(&entry.name) {
+                    return Err(invalid(format!(
+                        "--persist selects the same canonical provider twice: {}",
+                        entry.name
+                    )));
+                }
+                Ok(Self {
+                    generation: lock.generation.clone(),
+                    lock_pin: lock_pin.clone(),
+                    executable: distribution::asset(&project.root, Path::new(&entry.path))?,
+                    relative: entry.path.clone(),
+                    pin: entry.sha256.clone(),
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        if selections.len() > 1 {
+            check_sdk(project, selections.len())?;
+        }
+        Ok(selections)
     }
 
-    fn verify(&self, root: &Path) -> io::Result<()> {
-        if distribution::hash(&lock_bytes(root)?) != self.lock_pin
+    fn verify(&self, root: &Path, lock_pin: &str) -> io::Result<()> {
+        if lock_pin != self.lock_pin
             || distribution::asset(root, Path::new(&self.relative))? != self.executable
             || link::digest(&self.executable)? != self.pin
         {
@@ -75,79 +101,165 @@ impl Selection {
     }
 }
 
+fn check_sdk(project: &install::Project, count: usize) -> io::Result<()> {
+    let mut deps = project.dev_metadata()["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| {
+            package["manifest_path"].as_str().is_some_and(|path| {
+                Path::new(path)
+                    .canonicalize()
+                    .is_ok_and(|path| path == project.manifest)
+            })
+        })
+        .flat_map(|package| package["dependencies"].as_array().into_iter().flatten())
+        .filter(|dep| dep["name"] == "link-lite" && dep["kind"].is_null());
+    let path = deps
+        .next()
+        .and_then(|dep| dep["path"].as_str())
+        .map(Path::new)
+        .filter(|path| path.is_absolute() && deps.next().is_none())
+        .ok_or_else(|| {
+            invalid("multiple --persist selections require an identifiable local Link Lite SDK")
+        })?;
+    let manifest = path.join("Cargo.toml");
+    let bytes =
+        crate::cache::read_bounded(&manifest, link_codegen::MAX_INPUT).map_err(|error| {
+            invalid(format!(
+                "could not read the local Link Lite SDK manifest: {error}"
+            ))
+        })?;
+    let doc = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| text.parse::<DocumentMut>().ok())
+        .ok_or_else(|| invalid("invalid local Link Lite SDK manifest"))?;
+    let package = doc.get("package").and_then(Item::as_table_like);
+    if package.and_then(|p| p.get("name")).and_then(Item::as_str) != Some("link-lite") {
+        return Err(invalid("expected a local Link Lite SDK manifest"));
+    }
+    let limit = package
+        .and_then(|p| p.get("metadata"))
+        .and_then(|metadata| metadata.get("link"))
+        .and_then(|link| link.get("dev-lease-limit"))
+        .and_then(Item::as_integer)
+        .and_then(|limit| usize::try_from(limit).ok());
+    if limit.is_none_or(|limit| limit < count) {
+        return Err(invalid(format!(
+            "the local Link Lite SDK must advertise dev-lease-limit of at least {count}; update the SDK or select fewer --persist providers"
+        )));
+    }
+    Ok(())
+}
+
 fn lock_bytes(root: &Path) -> io::Result<Vec<u8>> {
     distribution::read_asset(root, Path::new("link.lock"), distribution::MAX_LOCK)
 }
 
 #[derive(Default)]
 pub(super) struct Broker {
-    active: Option<Active>,
-    idle: Option<(Selection, DevSession)>,
+    active: Vec<Active>,
+    idle: Vec<(Selection, DevSession)>,
 }
 
 struct Active {
     selection: Selection,
     stop: Arc<AtomicBool>,
-    worker: JoinHandle<DevSession>,
+    session: Arc<Mutex<DevSession>>,
+    worker: JoinHandle<()>,
+}
+
+impl Active {
+    fn healthy(&self) -> bool {
+        self.session
+            .lock()
+            .is_ok_and(|mut session| session.healthy())
+    }
 }
 
 impl Broker {
     pub(super) fn revoke(&mut self) {
-        if let Some(active) = self.active.take() {
+        for active in &self.active {
             active.stop.store(true, Ordering::Release);
-            self.idle = active
-                .worker
-                .join()
-                .ok()
-                .map(|session| (active.selection, session));
+        }
+        for active in self.active.drain(..) {
+            if active.worker.join().is_ok() {
+                if let Some(session) =
+                    Arc::into_inner(active.session).and_then(|lock| lock.into_inner().ok())
+                {
+                    self.idle.push((active.selection, session));
+                }
+            }
         }
     }
 
     pub(super) fn launch(
         &mut self,
         root: &Path,
-        selection: Selection,
+        selections: Vec<Selection>,
         command: &mut Command,
         previous: &mut Option<Child>,
     ) -> io::Result<Child> {
-        selection.verify(root)?;
-        let endpoint = Endpoint::new(&selection)?;
-        let same = self
-            .active
-            .as_ref()
-            .is_some_and(|active| active.selection == selection)
-            || self
-                .idle
-                .as_ref()
-                .is_some_and(|(previous, _)| previous == &selection);
-        let replacement = (!same)
-            .then(|| DevSession::spawn(&selection.executable, &selection.pin))
-            .transpose()?;
+        let lock_pin = distribution::hash(&lock_bytes(root)?);
+        for selection in &selections {
+            selection.verify(root, &lock_pin)?;
+        }
+        let mut descriptor = String::new();
+        let mut prepared = Vec::with_capacity(selections.len());
+        for selection in selections {
+            let (endpoint, record) = Endpoint::new(&selection)?;
+            if record.len() > MAX_DESCRIPTOR - descriptor.len() {
+                return Err(invalid("dev lease descriptors exceed size limit"));
+            }
+            descriptor.push_str(&record);
+            let healthy = self
+                .active
+                .iter()
+                .any(|active| active.selection == selection && active.healthy())
+                || self
+                    .idle
+                    .iter_mut()
+                    .any(|(previous, session)| previous == &selection && session.healthy());
+            let replacement = (!healthy)
+                .then(|| DevSession::spawn(&selection.executable, &selection.pin))
+                .transpose()?;
+            prepared.push((selection, endpoint, replacement));
+        }
         super::stop(previous);
         self.revoke();
-        let idle = self
-            .idle
-            .take()
-            .and_then(|(_, mut session)| session.healthy().then_some(session));
-        let session = match replacement.or(idle) {
-            Some(session) => session,
-            None => DevSession::spawn(&selection.executable, &selection.pin)?,
-        };
+        let mut idle = std::mem::take(&mut self.idle);
+        let prepared = prepared
+            .into_iter()
+            .map(|(selection, endpoint, replacement)| {
+                let session = if let Some(session) = replacement {
+                    session
+                } else if let Some(index) =
+                    idle.iter().position(|(previous, _)| previous == &selection)
+                {
+                    idle.swap_remove(index).1
+                } else {
+                    return Err(invalid("persistent provider was lost during dev handoff"));
+                };
+                Ok((selection, endpoint, session))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        drop(idle);
         let mut child = command.stdin(Stdio::piped()).spawn()?;
-        let result =
-            endpoint
-                .start(child.id(), selection, session)
-                .and_then(|(active, descriptor)| {
-                    self.active = Some(active);
-                    child
-                        .stdin
-                        .take()
-                        .expect("piped child stdin")
-                        .write_all(descriptor.as_bytes())
-                });
+        let result = (|| {
+            for (selection, endpoint, session) in prepared {
+                self.active
+                    .push(endpoint.start(child.id(), selection, session)?);
+            }
+            child
+                .stdin
+                .take()
+                .expect("piped child stdin")
+                .write_all(descriptor.as_bytes())
+        })();
         if let Err(error) = result {
             super::stop(&mut Some(child));
             self.revoke();
+            self.idle.clear();
             return Err(error);
         }
         Ok(child)
@@ -163,7 +275,6 @@ impl Drop for Broker {
 struct Endpoint {
     listener: Listener,
     token: String,
-    descriptor: String,
 }
 
 fn nonce() -> io::Result<String> {
@@ -178,7 +289,7 @@ fn nonce() -> io::Result<String> {
 }
 
 impl Endpoint {
-    fn new(selection: &Selection) -> io::Result<Self> {
+    fn new(selection: &Selection) -> io::Result<(Self, String)> {
         let name = format!("link-dev-{}", nonce()?);
         let token = nonce()?;
         let descriptor = format!(
@@ -195,26 +306,15 @@ impl Endpoint {
             .map_err(|error| {
                 io::Error::new(error.kind(), "could not create private dev endpoint")
             })?;
-        Ok(Self {
-            listener,
-            token,
-            descriptor,
-        })
+        Ok((Self { listener, token }, descriptor))
     }
 
-    fn start(
-        self,
-        pid: u32,
-        selection: Selection,
-        mut session: DevSession,
-    ) -> io::Result<(Active, String)> {
-        let Self {
-            listener,
-            token,
-            descriptor,
-        } = self;
+    fn start(self, pid: u32, selection: Selection, session: DevSession) -> io::Result<Active> {
+        let Self { listener, token } = self;
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
+        let session = Arc::new(Mutex::new(session));
+        let comm = session.clone();
         let worker = thread::Builder::new()
             .name("link-dev-broker".into())
             .spawn(move || {
@@ -225,7 +325,7 @@ impl Endpoint {
                                 == Some(pid as _)
                                 && !cancelled.load(Ordering::Acquire)
                             {
-                                let _ = serve(&mut stream, &token, &mut session, &cancelled);
+                                let _ = serve(&mut stream, &token, &comm, &cancelled);
                             }
                         }
                         Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(POLL),
@@ -233,16 +333,13 @@ impl Endpoint {
                         Err(_) => break,
                     }
                 }
-                session
             })?;
-        Ok((
-            Active {
-                selection,
-                stop,
-                worker,
-            },
-            descriptor,
-        ))
+        Ok(Active {
+            selection,
+            stop,
+            session,
+            worker,
+        })
     }
 }
 
@@ -302,7 +399,7 @@ fn send(stream: &mut impl Write, body: &[u8], binary: bool, stop: &AtomicBool) -
 fn serve(
     stream: &mut Stream,
     token: &str,
-    session: &mut DevSession,
+    session: &Mutex<DevSession>,
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let mut received = [0; 64];
@@ -320,10 +417,14 @@ fn serve(
     {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    if !session.healthy() {
-        return Err(ErrorKind::BrokenPipe.into());
-    }
-    send(stream, session.hello(), false, stop)?;
+    let hello = {
+        let mut session = session.lock().map_err(|_| ErrorKind::BrokenPipe)?;
+        if !session.healthy() {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
+        session.hello().to_vec()
+    };
+    send(stream, &hello, false, stop)?;
     loop {
         let mut prefix = [0; 4];
         let mut deadline = None;
@@ -338,8 +439,60 @@ fn serve(
         if body[0] > 1 {
             return Err(invalid("invalid dev broker request tag"));
         }
-        cancelled(stop, None)?;
-        let reply = session.exchange(body)?;
+        let reply = {
+            let mut session = session.lock().map_err(|_| ErrorKind::BrokenPipe)?;
+            cancelled(stop, None)?;
+            session.exchange(body)?
+        };
         send(stream, &reply, true, stop)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn multi_lease_requires_support_in_a_detected_path_sdk() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let manifest = root.join("Cargo.toml");
+        fs::write(&manifest, "")?;
+        let sdk = root.join("link-lite");
+        fs::create_dir(&sdk)?;
+        let sdk_manifest = sdk.join("Cargo.toml");
+        let mut project = install::Project::open(&manifest)?;
+        let metadata = |dependencies| {
+            Arc::new(link::json!({
+                "packages": [{"manifest_path": manifest, "dependencies": dependencies}]
+            }))
+        };
+        project.set_dev_metadata(metadata(link::json!([])));
+        assert!(check_sdk(&project, 2).is_err());
+        project.set_dev_metadata(metadata(link::json!([{"name": "link-lite"}])));
+        assert!(check_sdk(&project, 2).is_err());
+        project.set_dev_metadata(metadata(link::json!([{"name": "link-lite", "path": sdk}])));
+        assert!(check_sdk(&project, 2).is_err());
+        let base = "[package]\nname = 'link-lite'\n";
+        for suffix in [
+            "",
+            "\n[package.metadata.link]\ndev-lease-limit = 1\n",
+            "\n[package.metadata.link]\ndev-lease-limit = '8'\n",
+        ] {
+            fs::write(&sdk_manifest, format!("{base}{suffix}"))?;
+            assert!(check_sdk(&project, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("dev-lease-limit of at least 2"));
+        }
+        fs::write(
+            sdk_manifest,
+            format!("{base}\n[package.metadata.link]\ndev-lease-limit = 8\n"),
+        )?;
+        check_sdk(&project, 2)?;
+        check_sdk(&project, 8)?;
+        assert!(check_sdk(&project, 9).is_err());
+        Ok(())
     }
 }

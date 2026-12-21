@@ -192,8 +192,8 @@ impl<'a> Scan<'a> {
                 self.note(path, "skipped", "not publicly reachable");
                 continue;
             }
-            let attributes = if let (Syntax::Fn(_), Some(features)) = (&item, self.features) {
-                feature_gates(attrs, features)
+            let attributes = if matches!(&item, Syntax::Fn(_)) {
+                item_enabled(attrs, self.features)
             } else {
                 attributes(attrs).map(|()| true)
             };
@@ -360,6 +360,13 @@ pub(super) fn public(visibility: &Visibility) -> bool {
     matches!(visibility, Visibility::Public(_))
 }
 
+pub(super) fn item_enabled(attrs: &[Attribute], features: Option<&[&str]>) -> io::Result<bool> {
+    match features {
+        Some(features) => feature_gates(attrs, features),
+        None => attributes(attrs).map(|()| true),
+    }
+}
+
 fn feature_gates(attrs: &[Attribute], features: &[&str]) -> io::Result<bool> {
     let mut enabled = true;
     let mut remaining = MAX_FEATURE_PREDICATES;
@@ -443,7 +450,7 @@ fn feature_children(list: &syn::MetaList) -> io::Result<Punctuated<Meta, Token![
 }
 
 fn unsupported_predicate() -> io::Error {
-    invalid("conditional declarations on free functions only support Cargo feature predicates and all/any/not")
+    invalid("conditional declarations only support Cargo feature predicates and all/any/not")
 }
 
 pub(super) fn attributes(attrs: &[Attribute]) -> io::Result<()> {

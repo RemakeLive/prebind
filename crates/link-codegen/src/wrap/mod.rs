@@ -231,16 +231,30 @@ fn wrap(
                         }
                         continue;
                     }
-                    resources
-                        .entry(path.expect("resolved public struct"))
-                        .or_default()
-                        .extend(block.items.iter().filter_map(|item| {
-                            if let syn::ImplItem::Fn(f) = item {
-                                Some((module, f))
-                            } else {
-                                None
-                            }
-                        }));
+                    let resolved = path.expect("resolved public struct");
+                    let methods = resources.entry(resolved.clone()).or_default();
+                    for item in &block.items {
+                        let syn::ImplItem::Fn(method) = item else {
+                            continue;
+                        };
+                        if !scan::public(&method.vis) {
+                            methods.push((module, method));
+                            continue;
+                        }
+                        match scan::item_enabled(&method.attrs, features) {
+                            Ok(true) => methods.push((module, method)),
+                            Ok(false) => model.note(
+                                format!("{resolved}::{}", method.sig.ident),
+                                "skipped",
+                                "required Cargo feature is disabled",
+                            ),
+                            Err(error) => model.note(
+                                format!("{resolved}::{}", method.sig.ident),
+                                "unsupported",
+                                &error.to_string(),
+                            ),
+                        }
+                    }
                 }
             }
         }
@@ -464,7 +478,6 @@ impl Model {
         path: &str,
         method: &syn::ImplItemFn,
     ) -> io::Result<(Resource, String)> {
-        scan::attributes(&method.attrs)?;
         nongeneric(&method.sig)?;
         let (params, args, _) = arguments(context, module, &method.sig, None, false)?;
         let name = path.rsplit("::").next().expect("resource type");
@@ -709,7 +722,6 @@ impl Model {
         if !scan::public(&method.vis) {
             return Err(invalid("private method"));
         }
-        scan::attributes(&method.attrs)?;
         nongeneric(&method.sig)?;
         let name = method.sig.ident.to_string();
         if matches!(name.as_str(), "close" | "close_once" | "id") {

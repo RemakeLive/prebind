@@ -59,11 +59,19 @@ pub struct Payload { pub id: u64, pub names: Vec<Option<String>> }
 pub enum LookupError { Missing { id: u64 }, Bad(String) }
 pub struct Counter { value: u64 }
 impl Counter {
+    #[cfg(feature = "inactive")]
+    pub fn new(start: u64) -> Self { Self { value: start } }
     pub fn new(start: u64) -> Result<Self, LookupError> {
         if start == 0 { Err(LookupError::Bad("zero".into())) } else { Ok(Self { value: start }) }
     }
     pub fn increment(&mut self, by: u64) -> u64 { self.value += by; self.value }
     pub fn read(&self) -> u64 { self.value }
+    #[cfg(all(feature = "extra", not(feature = "inactive")))]
+    pub fn boosted(&self) -> u64 { self.value + 1 }
+    #[cfg(all(feature = "extra", feature = "inactive"))]
+    pub fn disabled_method(&self) -> u64 { self.value }
+    #[cfg(any(feature = "extra", target_os = "linux"))]
+    pub fn target_method(&self) -> u64 { self.value }
     fn hidden(&self) -> u64 { 0 }
 }
 pub fn leaf(value: u64) -> u64 { value + 1 }
@@ -1195,6 +1203,8 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         "gated_disabled",
         "gated_nested_disabled",
         "gated_target",
+        "disabled_method",
+        "target_method",
     ] {
         assert!(!contract.contains(label), "{label}: {contract}");
     }
@@ -1227,6 +1237,27 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
     };
     assert_eq!(item("gated_nested_disabled")["classification"], "skipped");
     assert_eq!(item("gated_target")["classification"], "unsupported");
+    assert_eq!(
+        item("detail::Counter::boosted")["classification"],
+        "wrapped"
+    );
+    assert_eq!(
+        item("detail::Counter::disabled_method")["classification"],
+        "skipped"
+    );
+    assert_eq!(
+        item("detail::Counter::target_method")["classification"],
+        "unsupported"
+    );
+    assert_eq!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["item"] == "detail::Counter::new" && i["classification"] == "skipped")
+            .count(),
+        1
+    );
     let failure = wrap(&a)?;
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("LINK-E108"));
@@ -1280,9 +1311,20 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
     enabled["methods"].as_array_mut().unwrap().retain(|method| {
         !matches!(
             method["name"].as_str(),
-            Some("gated_plus_two" | "gated_mixed" | "gated_nested_enabled")
+            Some(
+                "gated_plus_two"
+                    | "gated_mixed"
+                    | "gated_nested_enabled"
+                    | "detail_counter_boosted"
+            )
         )
     });
+    for resource in enabled["resources"].as_array_mut().unwrap() {
+        resource["methods"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|method| method["name"].as_str() != Some("boosted"));
+    }
     assert_eq!(enabled, by_name);
     fs::write(source.join("build.rs"), "fn main() {}")?;
     let target = temp.join("build");
@@ -1318,6 +1360,7 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         let mut counter = CounterHandle::new(&mut api, 40)?.unwrap();
         assert_eq!(counter.increment(2)?, 42);
         assert_eq!(counter.read()?, 42);
+        assert_eq!(counter.boosted()?, 43);
         counter.close()?;
         let id = api.detail_counter_new(11)?.unwrap();
         api.detail_counter_close(id.clone())?;

@@ -39,9 +39,9 @@ const catalogPin = pin(run(project, [cli, "catalog", "export", join(work, "catal
 const installed = join(work, "sdk", "bin", `cargo-link${ext}`);
 const app = join(work, "desktop");
 const consume = (cwd: string, ...args: string[]) => run(cwd, [installed, "link", ...args], "consumer-cache");
-consume(work, "new", app, "--profile", "micro");
+consume(work, "new", app, "--profile", "micro", "--lean");
 consume(app, "catalog", "import", join(work, "catalog"), catalogPin);
-for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx", "localnet", "inference", "media"]) consume(app, "add", name);
+for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx", "localnet", "inference", "media", "gateway", "audio"]) consume(app, "add", name);
 const example = readFileSync("docs/desktop-example.rs", "utf8").replace(/\r\n/g, "\n");
 const source = example.replace("use link::prelude::*;\n\nlink::import!();",
   'use link::Result;\ninclude!("../.link/modules.rs");\nmod proof;')
@@ -62,7 +62,17 @@ const source = example.replace("use link::prelude::*;\n\nlink::import!();",
         assert!(denied.to_string().contains("Media GStreamer access denied"));
         Ok(())
     })?;
-    println!("Generated pipeline, pinned tokenization and GStreamer default denial passed; generation={}", proof::GENERATION);
+    audio::with(|api| {
+        assert!(api.audio_play_wav_ref(&[]).unwrap_err().to_string().contains("playback denied by policy"));
+        assert!(api.audio_capture_wav(0).unwrap_err().to_string().contains("capture denied by policy"));
+        Ok(())
+    })?;
+    gateway::with(|api| {
+        assert!(api.redis_get("fixture".into(), "item".into()).unwrap_err().to_string().contains("denied by policy"));
+        assert!(api.redis_subscribe("fixture".into()).unwrap_err().to_string().contains("denied by policy"));
+        Ok(())
+    })?;
+    println!("Generated pipeline, pinned tokenization and GStreamer, audio, and Redis default denial passed; generation={}", proof::GENERATION);
     let db =`);
 if (!source.includes("proof::run") || !source.includes("mod proof;")) throw Error("desktop template drift");
 writeFileSync(join(app, "src/main.rs"), source);
@@ -75,7 +85,7 @@ const bundle = join(work, "relocated");
 const bundlePin = pin(consume(app, "package", "--release", "--out", bundle));
 consume(work, "package", "verify", bundle, bundlePin);
 const lock = readFileSync(join(app, "Cargo.lock"), "utf8");
-if (/^name = "(?:tokenizers|ort(?:-sys)?|wgpu|reqwest|sqlx)"\r?$/m.test(lock))
+if (/^name = "(?:tokenizers|ort(?:-sys)?|wgpu|reqwest|sqlx|rodio|alsa(?:-sys)?|cpal|redis|tokio)"\r?$/m.test(lock))
   throw Error("provider dependencies leaked into the Micro consumer");
 const tokenizer = Buffer.from(JSON.stringify({
   version: "1.0", truncation: null, padding: null, added_tokens: [], normalizer: null,
@@ -85,12 +95,12 @@ const tokenizer = Buffer.from(JSON.stringify({
 const tokenizerPath = join(work, "tokenizer.json");
 writeFileSync(tokenizerPath, tokenizer, { mode: 0o600 });
 const smokeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !/^LINK_(?:MEDIA|INFERENCE)_/i.test(key)));
+  !/^LINK_(?:MEDIA|INFERENCE|SERVICES_AUDIO|GATEWAY)_/i.test(key)));
 smokeEnv.LINK_INFERENCE_TOKENIZER = tokenizerPath;
 smokeEnv.LINK_INFERENCE_TOKENIZER_SHA256 = new Bun.CryptoHasher("sha256").update(tokenizer).digest("hex");
 const message = run(work, [join(bundle, `desktop${ext}`)], "empty-cache", smokeEnv);
 if (!message.includes("WebView, SQLite, image and shared Studio session passed")) throw Error("desktop smoke failed");
-if (!message.includes("Generated pipeline, pinned tokenization and GStreamer default denial passed"))
+if (!message.includes("Generated pipeline, pinned tokenization and GStreamer, audio, and Redis default denial passed"))
   throw Error("typed pipeline or provider-policy smoke failed");
 
 const index = JSON.parse(readFileSync(join(work, "catalog/catalog.json"), "utf8"));

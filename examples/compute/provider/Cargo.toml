@@ -1,0 +1,12 @@
+[package]
+name = "link-compute-provider"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+link = { path = "../../../crates/link" }
+pollster = "=0.4.0"
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "wgsl", "vulkan", "dx12"] }

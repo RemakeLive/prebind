@@ -103,6 +103,24 @@ it cannot observe the fixture event. It depends on the OS and filesystem
 watcher; on Windows use a user-private TEMP directory. These are local
 examples, not an Internet echo service or a sandbox.
 
+## Compute 1.0.0
+
+`cargo link prepare compute` and `cargo link add compute` select the
+canonical `compute` provider. Its handshake does not access a graphics
+adapter. Set `LINK_COMPUTE_GPU=1` in the environment that launches the
+provider to opt in; other values deny all three methods. The first allowed
+call opens a local Vulkan or DX12 adapter and caches the device, queue and
+fixed compute pipelines for that session. `gpu_adapter()` reports the
+adapter, backend and device type, including software adapters if selected by
+the driver. Missing adapters and driver failures return errors; the
+provider does not switch to a Rust CPU implementation.
+
+`gpu_grayscale(rgba)` and `gpu_invert(rgba)` accept 1 to 65,536 packed RGBA8
+pixels (four bytes per pixel, no header) and preserve alpha. Grayscale uses
+`(77*r + 150*g + 29*b + 128) >> 8`; invert flips only RGB. Readback has a
+two-second GPU submission/readback budget. There are no caller-supplied
+shaders, file paths, or window-system requirements.
+
 ## Gateway 1.0.0
 
 `cargo link prepare gateway` and `cargo link add gateway` select the canonical

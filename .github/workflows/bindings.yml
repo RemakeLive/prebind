@@ -19,7 +19,7 @@ jobs:
       - name: Prepare isolated dependency graphs for offline integration tests
         shell: pwsh
         run: |
-          foreach ($manifest in @('examples/resources/provider', 'examples/toolbox/provider', 'examples/services/provider', 'examples/gateway/provider', 'examples/lite', 'examples/recipes/provider')) {
+          foreach ($manifest in @('examples/resources/provider', 'examples/toolbox/provider', 'examples/services/provider', 'examples/gateway/provider', 'examples/compute/provider', 'examples/lite', 'examples/recipes/provider')) {
             cargo fetch --locked --manifest-path "$manifest/Cargo.toml"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -28,6 +28,7 @@ jobs:
       - run: cargo test --offline --locked -j2 -p link-lite --no-default-features --features micro,fast-pin
       - run: cargo test --offline --locked -j2 --manifest-path examples/services/provider/Cargo.toml
       - run: cargo test --offline --locked -j2 --manifest-path examples/gateway/provider/Cargo.toml
+      - run: cargo test --offline --locked -j2 --manifest-path examples/compute/provider/Cargo.toml
       - run: cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
       - run: cargo test --locked -j2 --manifest-path examples/toolbox/provider/Cargo.toml
       - name: Check public SDK documentation

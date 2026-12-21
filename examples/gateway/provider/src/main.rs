@@ -17,7 +17,7 @@ use link::{Bytes, Result};
 use link_resources::{Pool, PoolKey};
 use tokio::runtime::Runtime;
 
-use contract::{Gateway, GatewayService, HttpReply, SocketId};
+use contract::{Gateway, GatewayService, HttpReply, SocketId, SubscriptionId};
 use policy::{selected, Policy};
 
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -28,6 +28,7 @@ struct Adapter {
     http: reqwest::Client,
     sockets: Pool<web::Socket>,
     databases: BTreeMap<String, database::Connection>,
+    subscriptions: Pool<redis::Subscription>,
 }
 
 impl Adapter {
@@ -49,6 +50,7 @@ impl Adapter {
             http,
             sockets: Pool::default(),
             databases: BTreeMap::new(),
+            subscriptions: Pool::default(),
         })
     }
 
@@ -146,6 +148,61 @@ impl Gateway for Adapter {
             &self.runtime,
             redis::put_if_absent(config, &key, &value, ttl_seconds),
         )
+    }
+
+    fn redis_publish(&mut self, endpoint: String, value: Bytes) -> Result<u64> {
+        let config = selected(&self.policy.redis_channels, &endpoint)?;
+        if !config.publish {
+            return Err(denied());
+        }
+        deadline(&self.runtime, redis::publish(config, &value))
+    }
+
+    fn redis_subscribe(&mut self, endpoint: String) -> Result<SubscriptionId> {
+        let config = selected(&self.policy.redis_channels, &endpoint)?;
+        if !config.subscribe {
+            return Err(denied());
+        }
+        self.subscriptions
+            .check_insert(redis::SUBSCRIPTION_BUDGET)?;
+        let subscription = deadline(&self.runtime, redis::Subscription::open(config))?;
+        self.subscriptions
+            .insert(subscription, redis::SUBSCRIPTION_BUDGET)
+            .map(Into::into)
+    }
+
+    fn redis_receive(&mut self, id: SubscriptionId) -> Result<Bytes> {
+        let key = id.into();
+        let subscription = self.subscriptions.get_mut(key)?;
+        let result = deadline(&self.runtime, subscription.receive());
+        if result.is_err() {
+            let _ = self.subscriptions.remove(key);
+        }
+        result
+    }
+
+    fn redis_unsubscribe(&mut self, id: SubscriptionId) -> Result<()> {
+        self.subscriptions.remove(id.into()).map(drop)
+    }
+}
+
+impl From<PoolKey> for SubscriptionId {
+    fn from(key: PoolKey) -> Self {
+        Self {
+            session: key.session,
+            slot: key.slot,
+            generation: key.generation,
+        }
+    }
+}
+
+impl From<SubscriptionId> for PoolKey {
+    fn from(id: SubscriptionId) -> Self {
+        Self {
+            session: id.session,
+            slot: id.slot,
+            generation: id.generation,
+        }
     }
 }
 

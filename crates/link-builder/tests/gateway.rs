@@ -58,14 +58,18 @@ fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
     cli(&["install"], false)?;
     assert!(cli(&["check"], false)?.contains("installation=verified"));
     let info = cli(&["info", "gateway"], false)?;
-    assert!(info.contains("package_version=1.1.0"));
+    assert!(info.contains("package_version=1.2.0"));
     assert!(info.contains("method=redis_get"));
     assert!(info.contains("method=redis_put_if_absent"));
+    assert!(info.contains("method=redis_publish"));
     for method in [
         "gateway.ws_open",
         "gateway.ws_send",
         "gateway.ws_receive",
         "gateway.ws_close",
+        "gateway.redis_subscribe",
+        "gateway.redis_receive",
+        "gateway.redis_unsubscribe",
     ] {
         let output = command(&["pipeline", "check", method], false).output()?;
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -78,6 +82,10 @@ fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
             "{method}: {stderr}"
         );
     }
+    let generated = command(&["pipeline", "generate", "gateway.redis_receive"], false).output()?;
+    assert!(!generated.status.success() && generated.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&generated.stderr)
+        .contains("pipeline does not support resource methods"));
     fs::write(
         app.join("src/main.rs"),
         r#"
@@ -101,12 +109,22 @@ fn main() -> link::Result<()> {
             assert!(api.redis_put_if_absent("artifacts".into(), "item".into(), value.to_vec().into(), 60)?);
             assert!(!api.redis_put_if_absent("artifacts".into(), "item".into(), b"other".to_vec().into(), 60)?);
             assert_eq!(&api.redis_get("artifacts".into(), "item".into())?.unwrap()[..], value);
+            assert!(api.redis_subscribe("sender".into()).unwrap_err().to_string().contains("denied by policy"));
+            assert!(api.redis_publish("listener".into(), value.to_vec().into()).unwrap_err().to_string().contains("denied by policy"));
+            let mut sub = gateway::RedisSubscription::open(api, "listener".into())?;
+            assert_eq!(&sub.receive()?[..], value);
+            sub.close()?;
+            drop(gateway::RedisSubscription::open(api, "listener".into())?);
+            assert_eq!(api.redis_publish("sender".into(), value.to_vec().into())?, 2);
             println!("Gateway Micro loopback passed");
         } else {
             assert!(reply.unwrap_err().to_string().contains("denied by policy"));
             assert!(cached.unwrap_err().to_string().contains("denied by policy"));
             let error = api.redis_put_if_absent("artifacts".into(), "item".into(), value.to_vec().into(), 60).unwrap_err();
             assert!(error.to_string().contains("denied by policy"));
+            let error = gateway::RedisSubscription::open(api, "listener".into()).err().expect("unconfigured subscription should fail");
+            assert!(error.to_string().contains("denied by policy"));
+            assert!(api.redis_publish("sender".into(), value.to_vec().into()).unwrap_err().to_string().contains("denied by policy"));
             println!("Gateway Micro default deny passed");
         }
         Ok(())
@@ -120,11 +138,19 @@ fn main() -> link::Result<()> {
     listener.set_nonblocking(true)?;
     let redis = TcpListener::bind(("127.0.0.1", 0))?;
     redis.set_nonblocking(true)?;
+    let publisher = TcpListener::bind(("127.0.0.1", 0))?;
+    publisher.set_nonblocking(true)?;
+    let subscriber = TcpListener::bind(("127.0.0.1", 0))?;
+    subscriber.set_nonblocking(true)?;
     fs::write(
         &policy,
         link::serde_json::to_vec(&link::json!({
             "http":{"widgets":{"url":format!("http://{}/widgets?exact=1", listener.local_addr()?),"methods":["GET"]}},
-            "redis":{"artifacts":{"address":redis.local_addr()?.to_string(),"prefix":"desk","max_ttl_seconds":60}}
+            "redis":{"artifacts":{"address":redis.local_addr()?.to_string(),"prefix":"desk","max_ttl_seconds":60}},
+            "redis_channels":{
+                "sender":{"address":publisher.local_addr()?.to_string(),"channel":"events","publish":true},
+                "listener":{"address":subscriber.local_addr()?.to_string(),"channel":"events","subscribe":true}
+            }
         }))?,
     )?;
     let server = thread::spawn(move || {
@@ -160,14 +186,39 @@ fn main() -> link::Result<()> {
         }
         Ok(())
     });
+    let event_server = thread::spawn(move || -> io::Result<()> {
+        let end = Instant::now() + Duration::from_secs(30);
+        let ack = b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n";
+        let message = b"*3\r\n$7\r\nmessage\r\n$6\r\nevents\r\n$5\r\n\xc3\xa9\0\r\n\r\n";
+        for attach_message in [true, false] {
+            let mut stream = accept(&subscriber, end)?;
+            let mut request = [0; b"*2\r\n$9\r\nSUBSCRIBE\r\n$6\r\nevents\r\n".len()];
+            stream.read_exact(&mut request)?;
+            assert_eq!(&request, b"*2\r\n$9\r\nSUBSCRIBE\r\n$6\r\nevents\r\n");
+            if attach_message {
+                stream.write_all(&[ack.as_slice(), message.as_slice()].concat())?;
+            } else {
+                stream.write_all(ack)?;
+            }
+            assert_eq!(stream.read(&mut [0])?, 0);
+        }
+        let mut stream = accept(&publisher, end)?;
+        const EXPECTED: &[u8] = b"*3\r\n$7\r\nPUBLISH\r\n$6\r\nevents\r\n$5\r\n\xc3\xa9\0\r\n\r\n";
+        let mut request = [0; EXPECTED.len()];
+        stream.read_exact(&mut request)?;
+        assert_eq!(&request, EXPECTED);
+        stream.write_all(b":2\r\n")
+    });
     let run = std::panic::catch_unwind(|| cli(&["run"], true));
     let served = server.join();
     let redis_served = redis_server.join();
+    let events_served = event_server.join();
     assert!(run
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?
         .contains("Gateway Micro loopback passed"));
     served.expect("loopback HTTP server")?;
     redis_served.expect("loopback RESP server")?;
+    events_served.expect("loopback Redis event server")?;
     assert!(cli(&["check"], false)?.contains("installation=verified"));
     let lock = fs::read_to_string(app.join("Cargo.lock"))?;
     assert!(!lock.lines().any(|line| matches!(

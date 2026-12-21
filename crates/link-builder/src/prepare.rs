@@ -111,7 +111,7 @@ fn parse(bytes: &[u8]) -> io::Result<DocumentMut> {
 fn gateway() -> io::Result<link_codegen::Artifact> {
     use link_codegen::{Resource, ResourceMethod};
 
-    let mut artifact = link_codegen::export(GATEWAY, "Gateway", "1.1.0")?;
+    let mut artifact = link_codegen::export(GATEWAY, "Gateway", "1.2.0")?;
     artifact.resources.push(Resource {
         name: "WebSocket".into(),
         id: "gateway::SocketId".into(),
@@ -130,6 +130,19 @@ fn gateway() -> io::Result<link_codegen::Artifact> {
             },
         ],
         close: "ws_close".into(),
+    });
+    artifact.resources.push(Resource {
+        name: "RedisSubscription".into(),
+        id: "gateway::SubscriptionId".into(),
+        constructor: ResourceMethod {
+            name: "open".into(),
+            method: "redis_subscribe".into(),
+        },
+        methods: vec![ResourceMethod {
+            name: "receive".into(),
+            method: "redis_receive".into(),
+        }],
+        close: "redis_unsubscribe".into(),
     });
     artifact.contract()?;
     Ok(artifact)

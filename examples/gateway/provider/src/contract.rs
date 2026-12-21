@@ -18,6 +18,14 @@ pub struct SocketId {
     pub generation: u64,
 }
 
+#[link::data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubscriptionId {
+    pub session: u64,
+    pub slot: u32,
+    pub generation: u64,
+}
+
 /// Outbound HTTP, WebSocket, database and cache calls to destinations selected by local policy.
 #[link::library(name = "gateway", version = 1)]
 pub trait Gateway {
@@ -46,4 +54,8 @@ pub trait Gateway {
         value: Bytes,
         ttl_seconds: u32,
     ) -> Result<bool>;
+    fn redis_publish(&mut self, endpoint: String, value: Bytes) -> Result<u64>;
+    fn redis_subscribe(&mut self, endpoint: String) -> Result<SubscriptionId>;
+    fn redis_receive(&mut self, id: SubscriptionId) -> Result<Bytes>;
+    fn redis_unsubscribe(&mut self, id: SubscriptionId) -> Result<()>;
 }

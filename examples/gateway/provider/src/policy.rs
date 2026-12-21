@@ -26,6 +26,8 @@ pub(crate) struct Policy {
     pub databases: BTreeMap<String, Database>,
     #[serde(deserialize_with = "aliases")]
     pub redis: BTreeMap<String, RedisCache>,
+    #[serde(deserialize_with = "aliases")]
+    pub redis_channels: BTreeMap<String, RedisChannel>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +66,18 @@ pub(crate) struct RedisCache {
     pub prefix: String,
     #[serde(default)]
     pub max_ttl_seconds: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(crate = "link::serde", deny_unknown_fields)]
+pub(crate) struct RedisChannel {
+    #[serde(deserialize_with = "redis_address")]
+    pub address: SocketAddr,
+    pub channel: String,
+    #[serde(default)]
+    pub publish: bool,
+    #[serde(default)]
+    pub subscribe: bool,
 }
 
 impl Policy {
@@ -132,24 +146,35 @@ impl Policy {
             }
         }
         for entry in policy.redis.values() {
-            let loopback = match entry.address {
-                SocketAddr::V4(address) => *address.ip() == Ipv4Addr::LOCALHOST,
-                SocketAddr::V6(address) => {
-                    *address.ip() == Ipv6Addr::LOCALHOST
-                        && address.scope_id() == 0
-                        && address.flowinfo() == 0
-                }
-            };
-            if !loopback
-                || entry.address.port() == 0
+            if !redis_loopback(entry.address)
                 || !cache_token(&entry.prefix, 32)
                 || entry.max_ttl_seconds > 86_400
             {
                 return Err(invalid("invalid Gateway Redis cache policy"));
             }
         }
+        for entry in policy.redis_channels.values() {
+            if !redis_loopback(entry.address)
+                || !cache_token(&entry.channel, 128)
+                || !(entry.publish || entry.subscribe)
+            {
+                return Err(invalid("invalid Gateway Redis channel policy"));
+            }
+        }
         Ok(policy)
     }
+}
+
+fn redis_loopback(address: SocketAddr) -> bool {
+    address.port() != 0
+        && match address {
+            SocketAddr::V4(address) => *address.ip() == Ipv4Addr::LOCALHOST,
+            SocketAddr::V6(address) => {
+                *address.ip() == Ipv6Addr::LOCALHOST
+                    && address.scope_id() == 0
+                    && address.flowinfo() == 0
+            }
+        }
 }
 
 pub(crate) fn cache_token(value: &str, limit: usize) -> bool {

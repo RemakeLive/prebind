@@ -417,6 +417,285 @@ fn redis_never_retries_and_rejects_bad_or_late_replies() -> io::Result<()> {
     Ok(())
 }
 
+const SUBSCRIBE: &[u8] = b"*2\r\n$9\r\nSUBSCRIBE\r\n$6\r\nevents\r\n";
+const SUBSCRIBE_ACK: &[u8] = b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n";
+const PUBLISH: &[u8] = b"*3\r\n$7\r\nPUBLISH\r\n$6\r\nevents\r\n$5\r\n\xc3\xa9\0\r\n\r\n";
+const MESSAGE: &[u8] = b"*3\r\n$7\r\nmessage\r\n$6\r\nevents\r\n";
+
+fn redis_events_adapter(
+    listener: &TcpListener,
+    publish: bool,
+    subscribe: bool,
+) -> io::Result<Adapter> {
+    Adapter::new(policy(json!({
+        "redis_channels": {"data": {"address": listener.local_addr()?.to_string(), "channel": "events", "publish": publish, "subscribe": subscribe}}
+    })))
+}
+
+#[test]
+fn redis_event_permissions_are_separate_and_fail_before_connect() -> io::Result<()> {
+    for entry in [
+        json!({"address":"127.0.0.1:6379","channel":"events"}),
+        json!({"address":"127.0.0.1:6379","channel":"events","publish":false,"subscribe":false}),
+        json!({"address":"127.0.0.1:0","channel":"events","subscribe":true}),
+        json!({"address":"127.0.0.2:6379","channel":"events","subscribe":true}),
+        json!({"address":"[::1%0]:6379","channel":"events","publish":true}),
+        json!({"address":"localhost:6379","channel":"events","publish":true}),
+        json!({"address":"127.0.0.1:6379","channel":"*","subscribe":true}),
+        json!({"address":"127.0.0.1:6379","channel":"x".repeat(129),"subscribe":true}),
+        json!({"address":"127.0.0.1:6379","channel":"events","publish":true,"patterns":[]}),
+    ] {
+        assert!(Policy::parse(&link::serde_json::to_vec(
+            &json!({"redis_channels":{"data":entry}})
+        )?)
+        .is_err());
+    }
+    let read = policy(json!({"redis_channels": {
+        "data":{"address":"[::1]:6379","channel":"a".repeat(128),"subscribe":true}
+    }}));
+    assert!(!read.redis_channels["data"].publish);
+    let listener = redis_listener()?;
+    let mut publisher = redis_events_adapter(&listener, true, false)?;
+    let mut subscriber = redis_events_adapter(&listener, false, true)?;
+    let mut cache = redis_adapter(&listener, 60)?;
+    for error in [
+        publisher.redis_subscribe("data".into()).unwrap_err(),
+        subscriber
+            .redis_publish("data".into(), Vec::new().into())
+            .unwrap_err(),
+        subscriber.redis_subscribe("events".into()).unwrap_err(),
+        cache.redis_subscribe("data".into()).unwrap_err(),
+        cache
+            .redis_publish("data".into(), Vec::new().into())
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+    assert_eq!(
+        publisher
+            .redis_publish("data".into(), vec![0; 65537].into())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn redis_publish_uses_exact_channel_and_requires_canonical_recipient_count() -> io::Result<()> {
+    let listener = redis_listener()?;
+    let observed = listener.try_clone()?;
+    let mut api = redis_events_adapter(&listener, true, false)?;
+    let replies = [
+        &b":0\r\n"[..],
+        b":9223372036854775807\r\n",
+        b":-1\r\n",
+        b":+1\r\n",
+        b":01\r\n",
+        b":9223372036854775808\r\n",
+        b":184467440737095516160\r\n",
+        b"+OK\r\n",
+        b"",
+    ];
+    let worker = thread::spawn(move || -> io::Result<()> {
+        for reply in replies {
+            redis_request(&listener, PUBLISH)?.write_all(reply)?;
+        }
+        Ok(())
+    });
+    let mut publish = || api.redis_publish("data".into(), "é\0\r\n".as_bytes().to_vec().into());
+    assert_eq!(publish()?, 0);
+    assert_eq!(publish()?, i64::MAX as u64);
+    for _ in &replies[2..] {
+        let error = publish().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "invalid Gateway Redis response");
+    }
+    worker.join().expect("publish fixture")?;
+    assert_eq!(
+        observed.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn redis_subscription_preserves_prefetched_messages_and_rejects_foreign_handles() -> io::Result<()>
+{
+    let listener = redis_listener()?;
+    let mut api = redis_events_adapter(&listener, false, true)?;
+    let mut foreign = Adapter::new(Policy::default())?;
+    let worker = thread::spawn(move || -> io::Result<()> {
+        let mut stream = redis_request(&listener, SUBSCRIBE)?;
+        let first = [
+            SUBSCRIBE_ACK,
+            MESSAGE,
+            b"$5\r\n\xc3\xa9\0\r\n\r\n",
+            MESSAGE,
+            b"$2\r\n\0\xff\r\n",
+            MESSAGE,
+            b"$5\r",
+        ]
+        .concat();
+        stream.write_all(&first)?;
+        thread::sleep(Duration::from_millis(40));
+        stream.write_all(b"\nabc")?;
+        thread::sleep(Duration::from_millis(40));
+        stream.write_all(b"de\r\n")?;
+        assert_eq!(
+            stream.read(&mut [0])?,
+            0,
+            "unsubscribe must drop the connection"
+        );
+        Ok(())
+    });
+    let id = api.redis_subscribe("data".into())?;
+    assert_eq!(
+        foreign.redis_receive(id).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        foreign.redis_unsubscribe(id).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(&api.redis_receive(id)?[..], "é\0\r\n".as_bytes());
+    assert_eq!(&api.redis_receive(id)?[..], &[0, 255]);
+    assert_eq!(&api.redis_receive(id)?[..], b"abcde");
+    api.redis_unsubscribe(id)?;
+    assert_eq!(
+        api.redis_receive(id).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    worker.join().expect("subscription fixture")
+}
+
+#[test]
+fn redis_subscription_rejects_bad_acks_and_revokes_failed_receives() -> io::Result<()> {
+    let listener = redis_listener()?;
+    let observed = listener.try_clone()?;
+    let mut api = redis_events_adapter(&listener, false, true)?;
+    let bad_acks = [
+        &b"*4\r\n"[..],
+        b"*03\r\n",
+        b"*3\r\n$7\r\nmessage\r\n$6\r\nevents\r\n:1\r\n",
+        b"*3\r\n$9\r\nsubscribe\r\n$6\r\nothers\r\n:1\r\n",
+        b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:2\r\n",
+        b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:01\r\n",
+    ];
+    let bad_messages = [
+        &b"*2\r\n"[..],
+        b"*3\r\n$8\r\npmessage\r\n$6\r\nevents\r\n$1\r\nx\r\n",
+        b"*3\r\n$7\r\nmessage\r\n$6\r\nothers\r\n$1\r\nx\r\n",
+        b"*3\r\n$7\r\nmessage\r\n$6\r\nevents\r\n$65537\r\n",
+        b"*3\r\n$7\r\nmessage\r\n$6\r\nevents\r\n$1\r\nx\rx",
+        b"",
+    ];
+    let worker = thread::spawn(move || -> io::Result<()> {
+        for reply in bad_acks {
+            redis_request(&listener, SUBSCRIBE)?.write_all(reply)?;
+        }
+        for reply in bad_messages {
+            redis_request(&listener, SUBSCRIBE)?.write_all(&[SUBSCRIBE_ACK, reply].concat())?;
+        }
+        let mut open = redis_request(&listener, SUBSCRIBE)?;
+        open.write_all(b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:")?;
+        assert_eq!(open.read(&mut [0])?, 0);
+        let mut receive = redis_request(&listener, SUBSCRIBE)?;
+        receive.write_all(&[SUBSCRIBE_ACK, MESSAGE, b"$5\r\nx"].concat())?;
+        assert_eq!(receive.read(&mut [0])?, 0);
+        Ok(())
+    });
+    for _ in bad_acks {
+        let error = api.redis_subscribe("data".into()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+    for _ in bad_messages {
+        let id = api.redis_subscribe("data".into())?;
+        assert_eq!(
+            api.redis_receive(id).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            api.redis_unsubscribe(id).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+    assert_eq!(
+        api.redis_subscribe("data".into()).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    let id = api.redis_subscribe("data".into())?;
+    assert_eq!(
+        api.redis_receive(id).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    assert_eq!(
+        api.redis_receive(id).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    worker.join().expect("subscription error fixture")?;
+    assert_eq!(
+        observed.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn redis_subscription_checks_eight_slot_budget_before_connecting() -> io::Result<()> {
+    let listener = redis_listener()?;
+    let observed = listener.try_clone()?;
+    let mut api = redis_events_adapter(&listener, false, true)?;
+    let (released, reserved) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || -> io::Result<()> {
+        let mut streams = Vec::new();
+        for _ in 0..8 {
+            let mut stream = redis_request(&listener, SUBSCRIBE)?;
+            stream.write_all(SUBSCRIBE_ACK)?;
+            streams.push(stream);
+        }
+        reserved
+            .recv_timeout(TEST_IO)
+            .expect("slot released by test");
+        let mut replacement = redis_request(&listener, SUBSCRIBE)?;
+        replacement.write_all(SUBSCRIBE_ACK)?;
+        for mut stream in streams.into_iter().chain([replacement]) {
+            assert_eq!(stream.read(&mut [0])?, 0);
+        }
+        Ok(())
+    });
+    let mut ids = (0..8)
+        .map(|_| api.redis_subscribe("data".into()))
+        .collect::<io::Result<Vec<_>>>()?;
+    assert!(api
+        .redis_subscribe("data".into())
+        .unwrap_err()
+        .to_string()
+        .contains("storage budget"));
+    assert_eq!(
+        observed.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let old = ids.remove(0);
+    api.redis_unsubscribe(old)?;
+    released.send(()).unwrap();
+    let replacement = api.redis_subscribe("data".into())?;
+    assert_eq!(replacement.slot, old.slot);
+    assert_ne!(replacement.generation, old.generation);
+    assert_eq!(
+        api.redis_receive(old).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    for id in ids.into_iter().chain([replacement]) {
+        api.redis_unsubscribe(id)?;
+    }
+    worker.join().expect("subscription capacity fixture")
+}
+
 fn http_server(
     reply: impl FnOnce(&mut TcpStream) -> io::Result<()> + Send + 'static,
 ) -> io::Result<(String, thread::JoinHandle<io::Result<Vec<String>>>)> {

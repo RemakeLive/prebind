@@ -20,24 +20,17 @@ own. If you already have a build script, call
 The SDK uses an offline Cargo lockfile. Reinitialize paths manually if you
 move the checkout.
 
+You can also run `cargo link new desktop-app` from the checkout root.
+The new app is a standalone Cargo workspace. Run `cargo link` commands
+from the app's root: if the checkout path contains whitespace, the
+generated nested alias uses a relative path back to the checkout.
+
 ## Prepare and add providers
 
 `prepare` explicitly builds allowlisted providers from the trusted checkout
 and records their pins in the application's `Link.toml`. It does not access
 the network. The WebView needs its documented platform build dependencies and
 an available graphical session to open a window.
-
-```sh
-cargo link prepare webview
-cargo link prepare sqlite
-cargo link prepare image
-cargo link add webview
-cargo link add sqlite
-cargo link add image
-cargo link dev --once
-cargo link tree
-cargo link info sqlite
-```
 
 The Studio recipe also supports `prepare http`, `prepare regex` and
 `prepare wav`. These are aliases of one `studio` provider, not distinct
@@ -48,31 +41,40 @@ instead. For independently authorized contracts, use the
 [explicit local or cache workflows](distribution.md).
 
 Scaffolding uses `link::import!()` to import installed modules and alias
-re-exports. For example, replace `src/main.rs` with:
+re-exports. The [desktop example](desktop-example.rs) calls SQLite, resizes a
+PNG, and renders a WebView in one app. From the Link checkout root, create a
+new project and copy both the example and the PNG it embeds at build time:
 
-```rust
-use link::prelude::*;
-
-link::import!();
-
-fn main() -> Result<()> {
-    sqlite::with(|studio| {
-        let mut db = sqlite::Database::open(studio, ":memory:".into())?;
-        let rows = db.query("select 42".into(), vec![], 1)?;
-        assert_eq!(rows, vec![vec![sqlite::Cell::Integer(42)]]);
-        db.close()
-    })?;
-    let window = webview::WindowOptions {
-        title: "Hello from Link".into(),
-        width: 640,
-        height: 360,
-    };
-    let mut view = webview::connect()?;
-    let id = view.open(window)?;
-    view.render(id.clone(), "<h1>Hello from Link</h1>".into(), 1)?;
-    view.close(id)
-}
+```sh
+export CARGO_NET_OFFLINE=true
+cargo link new desktop-app
+cp docs/desktop-example.rs desktop-app/src/main.rs
+cp examples/resources/fixtures/sample.png desktop-app/src/sample.png
+cd desktop-app
+export LINK_CACHE_DIR="$PWD/target/provider-cache"
+cargo link prepare webview
+cargo link prepare sqlite
+cargo link prepare image
+cargo link add webview
+cargo link add sqlite
+cargo link add image
+cargo link dev --once
 ```
+
+On Linux without a desktop session, use
+`GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a cargo link dev --once`
+in place of the last command. The app prints
+`WebView, SQLite, image and shared Studio session passed`. To build and
+[verify a relocatable bundle](package.md), run:
+
+```sh
+cargo link package --release
+cargo link package verify dist/desktop-app INDEX_SHA256
+```
+
+Use the `index_sha256` printed by `package`. The bundle does not need the
+development project, cache, or a separate copy of the embedded PNG.
+Run `cargo link tree` or `cargo link info sqlite` to inspect the installation.
 
 `connect()` launches a fresh session. `with` lazily reuses one session per
 thread per provider; these prepared aliases share the same session. A

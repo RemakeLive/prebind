@@ -518,6 +518,49 @@ fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result
 }
 
 #[test]
+fn scaffold_runs_through_nested_cargo_alias_with_spaces_in_project_path() -> io::Result<()> {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let target = checkout.join("target");
+    fs::create_dir_all(&target)?;
+    let temp = tempfile::Builder::new()
+        .prefix("nested link app ")
+        .tempdir_in(&target)?;
+    let project = temp.path().join("desktop-app");
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let cli = |at: &Path, args: &[&str]| {
+        Command::new(&cargo)
+            .current_dir(at)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("LINK_CACHE_DIR", temp.path().join("provider-cache"))
+            .args(["link"])
+            .args(args)
+            .output()
+    };
+    let relative = project.strip_prefix(&checkout).unwrap().to_str().unwrap();
+    ok(cli(&checkout, &["new", relative])?);
+    assert!(project.join("Cargo.lock").is_file());
+    let config = project.join(".cargo/config.toml");
+    let before = fs::read_to_string(&config)?;
+    assert!(before.contains("link = \"run --offline --locked -j2 -p link-builder --manifest-path "));
+    ok(cli(&project, &["init"])?);
+    assert_eq!(fs::read_to_string(&config)?, before);
+    rejected(cli(&project, &["check"])?, "no Link installation");
+    assert!(ok(cli(&project, &["run"])?).contains("Link project ready"));
+    assert!(ok(cli(&project, &["check"])?).contains("installation=verified"));
+    fs::write(&config, "[alias]\nlink = \"check\"\n")?;
+    let command = Command::new(env!("CARGO_BIN_EXE_link-builder"))
+        .current_dir(&project)
+        .env("CARGO_NET_OFFLINE", "true")
+        .arg("init")
+        .output()?;
+    rejected(command, "conflicts");
+    assert_eq!(fs::read_to_string(config)?, "[alias]\nlink = \"check\"\n");
+    Ok(())
+}
+
+#[test]
 fn scaffold_runs_through_external_cargo_alias_and_preserves_existing_files() -> io::Result<()> {
     let f = Fixture::new()?;
     let initialized = f.root.join("initialized");

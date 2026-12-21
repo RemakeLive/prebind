@@ -61,7 +61,7 @@ fn skeleton(root: &Path) -> io::Result<String> {
             invalid("choose a Cargo package name (ASCII letters, digits, '-' or '_')")
         })?;
     Ok(format!(
-        "[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+        "[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
     ))
 }
 
@@ -69,7 +69,6 @@ fn init_existing(path: &Path) -> io::Result<()> {
     let project = Project::open(path)?;
     let checkout = build::workspace()?;
     let sdk = checkout.join("crates/link");
-    let builder = checkout.join("Cargo.toml");
     let mut manifest = Manifest::read(&project.manifest)?;
     let document = &mut manifest.document;
     if let Some(table) = edit::link_item(document, true)?.as_table_mut() {
@@ -161,6 +160,9 @@ fn init_existing(path: &Path) -> io::Result<()> {
     let aliases = edit::child(cargo_config.as_table_mut(), "alias", true)?
         .as_table_like_mut()
         .expect("validated table");
+    let builder = checkout.join("Cargo.toml");
+    let nested = project.root.strip_prefix(&checkout).ok();
+    let manifest_path = alias_manifest(&builder, nested)?;
     let args = [
         "run",
         "--offline",
@@ -169,22 +171,31 @@ fn init_existing(path: &Path) -> io::Result<()> {
         "-p",
         "link-builder",
         "--manifest-path",
-        path_text(&builder)?,
+        &manifest_path,
         "--",
     ];
+    let command = nested.map(|_| args.join(" "));
     if let Some(alias) = aliases.get("link") {
-        if !alias.as_array().is_some_and(|array| {
-            array
-                .iter()
-                .map(|part| part.as_str())
-                .eq(args.into_iter().map(Some))
-        }) {
+        let owned = match &command {
+            Some(command) => alias.as_str() == Some(command),
+            None => alias.as_array().is_some_and(|array| {
+                array
+                    .iter()
+                    .map(|part| part.as_str())
+                    .eq(args.into_iter().map(Some))
+            }),
+        };
+        if !owned {
             return Err(invalid(
                 "existing Cargo alias 'link' conflicts; keep it or configure Link manually",
             ));
         }
     } else {
-        aliases.insert("link", value(args.into_iter().collect::<Array>()));
+        let alias = match command {
+            Some(command) => value(command),
+            None => value(args.into_iter().collect::<Array>()),
+        };
+        aliases.insert("link", alias);
         files.push((
             config,
             config_original,
@@ -263,6 +274,17 @@ fn init_existing(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn alias_manifest(builder: &Path, nested: Option<&Path>) -> io::Result<String> {
+    let absolute = path_text(builder)?;
+    match nested {
+        Some(relative) if absolute.contains(char::is_whitespace) => Ok(format!(
+            "{}Cargo.toml",
+            "../".repeat(relative.components().count())
+        )),
+        _ => Ok(absolute.to_owned()),
+    }
+}
+
 fn path_text(path: &Path) -> io::Result<&str> {
     path.to_str()
         .ok_or_else(|| invalid("expected a UTF-8 project path"))
@@ -283,4 +305,25 @@ pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp.as_file().sync_all()?;
     temp.persist_noclobber(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whitespace_in_checkout_uses_relative_manifest_only_for_nested_projects() -> io::Result<()> {
+        let checkout = Path::new("Link checkout").join("Cargo.toml");
+        assert_eq!(
+            alias_manifest(&checkout, Some(Path::new("target/desktop-app")))?,
+            "../../Cargo.toml"
+        );
+        assert_eq!(alias_manifest(&checkout, None)?, path_text(&checkout)?);
+        let checkout = Path::new("link-checkout").join("Cargo.toml");
+        assert_eq!(
+            alias_manifest(&checkout, Some(Path::new("target/desktop-app")))?,
+            path_text(&checkout)?
+        );
+        Ok(())
+    }
 }

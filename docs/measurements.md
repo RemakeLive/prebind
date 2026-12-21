@@ -1,5 +1,9 @@
 # Measurement index
 
+[SDK CI budgets](../results/sdk/README.md) cover opt-in mux compilation,
+matched Standard/Lite clients and regression checks. [Bulk IPC](bulk.md#local-control)
+compares a chunked round trip with sealed Linux input.
+
 [Rust optimization results](../results/optimization/README.md) cover
 Standard versus Lite builds, allocation counts, batch latency, image
 pipelines, Studio and module replacement. `cargo link bench --help` lists

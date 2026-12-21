@@ -16,7 +16,20 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
-      - run: cargo test --workspace --locked -j2
+      - name: Prepare isolated dependency graphs for offline integration tests
+        shell: pwsh
+        run: |
+          foreach ($manifest in @('examples/resources/provider', 'examples/toolbox/provider', 'examples/lite', 'examples/recipes/provider')) {
+            cargo fetch --locked --manifest-path "$manifest/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - run: cargo test --workspace --locked -j2 -- --test-threads=1
+      - run: cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
+      - run: cargo test --locked -j2 --manifest-path examples/toolbox/provider/Cargo.toml
+      - name: Check public SDK documentation
+        run: cargo doc --workspace --locked -j2 --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: Build and exercise a local provider
         shell: pwsh
         run: |
@@ -82,3 +95,38 @@ jobs:
           $digest = $pin[0].Substring(7)
           cargo run --locked -j2 --manifest-path examples/resources/app/Cargo.toml -- $path $digest
           exit $LASTEXITCODE
+
+  sdk-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare local Math provider and independent client graphs
+        run: |
+          cargo fetch --locked --manifest-path tooling/bench/client/Cargo.toml
+          cargo fetch --locked --manifest-path tooling/bench/client-lite/Cargo.toml
+          cargo build --locked -j2 --release -p link-builder -p link-portable-example --bin link-builder --bin link-exported-math
+      - name: Capture and gate matched offline pairs
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          cli=target/release/link-builder
+          provider="$PWD/target/release/link-exported-math"
+          pin=$(sha256sum "$provider" | cut -d' ' -f1)
+          rustc -vV
+          cargo -V
+          "$cli" bench compile > target/build-cost.json
+          "$cli" bench runtime "$provider" "$pin" > target/runtime-cost.json
+          "$cli" bench gate target/build-cost.json target/runtime-cost.json
+      - name: Record matched results even if the budget fails
+        if: always()
+        run: |
+          for file in target/build-cost.json target/runtime-cost.json; do
+            if test -s "$file"; then
+              echo "### $file" >> "$GITHUB_STEP_SUMMARY"
+              jq -r '.metrics | to_entries[] | "    \(.key): p50=\(.value.p50) p95=\(.value.p95) n=\(.value.samples | length)"' "$file" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done

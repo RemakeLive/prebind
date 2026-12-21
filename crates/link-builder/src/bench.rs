@@ -11,13 +11,14 @@ use link::serde_json::{self, json, Value};
 
 use crate::{build, invalid};
 
-const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift] | runtime|memory|transport MATH_EXE PIN | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | bulk IDENTITY_EXE PIN [--shared] | compare BEFORE.json AFTER.json MAX_PERCENT";
+const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift] | runtime|memory|transport MATH_EXE PIN | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | bulk IDENTITY_EXE PIN [--shared] | compare BEFORE.json AFTER.json MAX_PERCENT | gate COMPILE.json RUNTIME.json";
 
 pub fn handles(args: &[OsString]) -> bool {
     matches!(
         args.first().and_then(|s| s.to_str()),
         Some(
             "compile"
+                | "gate"
                 | "bulk"
                 | "runtime"
                 | "memory"
@@ -392,15 +393,87 @@ fn bulk(samples: &mut Samples, args: &[OsString]) -> io::Result<()> {
     Ok(())
 }
 
+fn read_report(path: &OsString) -> io::Result<Value> {
+    Ok(serde_json::from_slice(&crate::cache::read_bounded(
+        Path::new(path),
+        16 * 1024 * 1024,
+    )?)?)
+}
+
+fn samples(report: &Value, name: &str, count: usize) -> io::Result<Vec<u64>> {
+    let metric = &report["metrics"][name];
+    let mut values: Vec<u64> = serde_json::from_value(metric["samples"].clone())
+        .map_err(|_| invalid(format!("invalid samples for {name}")))?;
+    values.sort_unstable();
+    if values.len() != count
+        || metric["p50"] != values[(count - 1) / 2]
+        || metric["p95"] != values[(count * 95).div_ceil(100) - 1]
+    {
+        return Err(invalid(format!("inconsistent benchmark evidence: {name}")));
+    }
+    Ok(values)
+}
+
+fn gate(build: &Value, runtime: &Value) -> io::Result<()> {
+    for (report, suite, profile) in [
+        (build, "compile", "default"),
+        (runtime, "runtime", "release"),
+    ] {
+        if report["format"] != 1
+            || report["suite"] != suite
+            || report["profile"] != profile
+            || report["target"] != link::distribution::TARGET
+        {
+            return Err(invalid(format!(
+                "expected native {suite} {profile} capture"
+            )));
+        }
+    }
+    for (mode, max_crates) in [("lite", 18), ("standard", 31)] {
+        if samples(build, &format!("{mode}.compiled"), 3)?
+            .iter()
+            .any(|&v| v == 0 || v > max_crates)
+        {
+            return Err(invalid(format!(
+                "{mode}: review dependency graph; budget {max_crates}"
+            )));
+        }
+        for key in ["fresh_ns", "warm_ns", "edit_ns", "binary_bytes"] {
+            if samples(build, &format!("{mode}.{key}"), 3)?[0] == 0 {
+                return Err(invalid(format!("empty build measurement: {mode}.{key}")));
+            }
+        }
+        for (case, budget) in [
+            ("noop", 0),
+            ("scalar", 0),
+            ("into64k", 0),
+            ("text64k", 2),
+            ("batch16", 2),
+            ("batch256", 2),
+        ] {
+            let name = format!("{mode}.{case}");
+            if samples(runtime, &format!("{name}.ns"), 903)?[0] == 0
+                || samples(runtime, &format!("{name}.allocs"), 903)?[902] > budget
+                || samples(runtime, &format!("{name}.reallocs"), 903)?[902] != 0
+            {
+                return Err(invalid(format!(
+                    "invalid timing or allocator regression: {name}"
+                )));
+            }
+        }
+    }
+    // Compare within this runner, never against a different machine's clock.
+    if samples(build, "lite.fresh_ns", 3)?[1] >= samples(build, "standard.fresh_ns", 3)?[1] {
+        return Err(invalid(
+            "Lite no longer builds faster than standard on this runner",
+        ));
+    }
+    Ok(())
+}
+
 fn compare(args: &[OsString]) -> io::Result<()> {
-    let read = |p: &OsString| -> io::Result<Value> {
-        Ok(serde_json::from_slice(&crate::cache::read_bounded(
-            Path::new(p),
-            16 * 1024 * 1024,
-        )?)?)
-    };
-    let old = read(&args[0])?;
-    let new = read(&args[1])?;
+    let old = read_report(&args[0])?;
+    let new = read_report(&args[1])?;
     let tolerance: u32 = args[2]
         .to_str()
         .and_then(|s| s.parse().ok())
@@ -481,6 +554,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             reload(&mut samples, args)?;
         }
         ("compare", 3) => return compare(args),
+        ("gate", 2) => return gate(&read_report(&args[0])?, &read_report(&args[1])?),
         _ => return Err(invalid(HELP)),
     }
     println!("{}", samples.report(suite, profile));

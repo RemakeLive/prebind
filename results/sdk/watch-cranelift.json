@@ -1,0 +1,743 @@
+{
+  "pin": "7cc35ff39330e818041aa12b70edec55e0eff9320b35bf05a1c001f4e387ac16",
+  "mode": "--cranelift-matrix",
+  "compiler": "rustc 1.101.0-nightly (080cc2714 2026-10-11)\nbinary: rustc\ncommit-hash: 080cc27146389dbb5c8772c476b1937be9c6110f\ncommit-date: 2026-10-11\nhost: x86_64-unknown-linux-gnu\nrelease: 1.101.0-nightly\nLLVM version: 23.1.3",
+  "rows": [
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": false,
+      "editsMs": [
+        488.1769030000005,
+        485.9695190000002,
+        502.2856670000001,
+        499.99379900000076,
+        466.67331900000045
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 2438091,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 24519,
+          "restart_us": 458,
+          "select_us": 21,
+          "stage_us": 116553,
+          "total_us": 2609667,
+          "turbo": true,
+          "verify_us": 30023
+        },
+        {
+          "backend": "cargo",
+          "build_us": 270115,
+          "debounce_us": 15122,
+          "metadata_hit": true,
+          "prepare_us": 12522,
+          "restart_us": 382,
+          "select_us": 21,
+          "stage_us": 118803,
+          "total_us": 431225,
+          "turbo": true,
+          "verify_us": 29378
+        },
+        {
+          "backend": "cargo",
+          "build_us": 269158,
+          "debounce_us": 16028,
+          "metadata_hit": true,
+          "prepare_us": 11209,
+          "restart_us": 415,
+          "select_us": 18,
+          "stage_us": 118322,
+          "total_us": 427344,
+          "turbo": true,
+          "verify_us": 28220
+        },
+        {
+          "backend": "cargo",
+          "build_us": 279762,
+          "debounce_us": 15089,
+          "metadata_hit": true,
+          "prepare_us": 12784,
+          "restart_us": 314,
+          "select_us": 22,
+          "stage_us": 119253,
+          "total_us": 442728,
+          "turbo": true,
+          "verify_us": 30591
+        },
+        {
+          "backend": "cargo",
+          "build_us": 278345,
+          "debounce_us": 18374,
+          "metadata_hit": true,
+          "prepare_us": 13209,
+          "restart_us": 355,
+          "select_us": 21,
+          "stage_us": 117320,
+          "total_us": 438693,
+          "turbo": true,
+          "verify_us": 29441
+        },
+        {
+          "backend": "cargo",
+          "build_us": 244659,
+          "debounce_us": 15211,
+          "metadata_hit": true,
+          "prepare_us": 11806,
+          "restart_us": 377,
+          "select_us": 23,
+          "stage_us": 118907,
+          "total_us": 408207,
+          "turbo": true,
+          "verify_us": 32431
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": true,
+      "editsMs": [
+        463.48584800000026,
+        453.88068699999894,
+        485.0481060000002,
+        447.3738229999999,
+        475.16735700000027
+      ],
+      "launches": [
+        {
+          "backend": "cranelift",
+          "build_us": 2340319,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 25632,
+          "restart_us": 491,
+          "select_us": 22,
+          "stage_us": 107109,
+          "total_us": 2506476,
+          "turbo": true,
+          "verify_us": 32902
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 250347,
+          "debounce_us": 19154,
+          "metadata_hit": true,
+          "prepare_us": 11671,
+          "restart_us": 353,
+          "select_us": 20,
+          "stage_us": 109567,
+          "total_us": 401026,
+          "turbo": true,
+          "verify_us": 29066
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 239962,
+          "debounce_us": 19500,
+          "metadata_hit": true,
+          "prepare_us": 10888,
+          "restart_us": 627,
+          "select_us": 23,
+          "stage_us": 107569,
+          "total_us": 389106,
+          "turbo": true,
+          "verify_us": 30035
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 255383,
+          "debounce_us": 17845,
+          "metadata_hit": true,
+          "prepare_us": 11871,
+          "restart_us": 360,
+          "select_us": 22,
+          "stage_us": 123820,
+          "total_us": 422658,
+          "turbo": true,
+          "verify_us": 31199
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 237035,
+          "debounce_us": 18267,
+          "metadata_hit": true,
+          "prepare_us": 11579,
+          "restart_us": 378,
+          "select_us": 20,
+          "stage_us": 106321,
+          "total_us": 386175,
+          "turbo": true,
+          "verify_us": 30840
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 262829,
+          "debounce_us": 19714,
+          "metadata_hit": true,
+          "prepare_us": 11332,
+          "restart_us": 528,
+          "select_us": 19,
+          "stage_us": 107053,
+          "total_us": 410063,
+          "turbo": true,
+          "verify_us": 28299
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": true,
+      "editsMs": [
+        456.4810669999988,
+        473.5273820000002,
+        453.60170800000014,
+        464.23308,
+        448.0590779999984
+      ],
+      "launches": [
+        {
+          "backend": "cranelift",
+          "build_us": 2404631,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 26512,
+          "restart_us": 491,
+          "select_us": 23,
+          "stage_us": 109467,
+          "total_us": 2573464,
+          "turbo": true,
+          "verify_us": 32338
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 247272,
+          "debounce_us": 16025,
+          "metadata_hit": true,
+          "prepare_us": 11980,
+          "restart_us": 342,
+          "select_us": 24,
+          "stage_us": 106675,
+          "total_us": 396573,
+          "turbo": true,
+          "verify_us": 30277
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 257441,
+          "debounce_us": 19341,
+          "metadata_hit": true,
+          "prepare_us": 11919,
+          "restart_us": 421,
+          "select_us": 22,
+          "stage_us": 107196,
+          "total_us": 410113,
+          "turbo": true,
+          "verify_us": 33111
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 236241,
+          "debounce_us": 19341,
+          "metadata_hit": true,
+          "prepare_us": 10908,
+          "restart_us": 389,
+          "select_us": 28,
+          "stage_us": 111081,
+          "total_us": 389367,
+          "turbo": true,
+          "verify_us": 30718
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 250163,
+          "debounce_us": 18350,
+          "metadata_hit": true,
+          "prepare_us": 12713,
+          "restart_us": 482,
+          "select_us": 23,
+          "stage_us": 107074,
+          "total_us": 402404,
+          "turbo": true,
+          "verify_us": 31947
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 237604,
+          "debounce_us": 19373,
+          "metadata_hit": true,
+          "prepare_us": 10591,
+          "restart_us": 356,
+          "select_us": 20,
+          "stage_us": 108364,
+          "total_us": 386081,
+          "turbo": true,
+          "verify_us": 29145
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": false,
+      "editsMs": [
+        491.5244420000017,
+        493.175728000002,
+        505.9540210000014,
+        488.9306260000012,
+        486.8798599999973
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 2406776,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 24669,
+          "restart_us": 327,
+          "select_us": 26,
+          "stage_us": 118158,
+          "total_us": 2582740,
+          "turbo": true,
+          "verify_us": 32781
+        },
+        {
+          "backend": "cargo",
+          "build_us": 264306,
+          "debounce_us": 18950,
+          "metadata_hit": true,
+          "prepare_us": 12602,
+          "restart_us": 463,
+          "select_us": 21,
+          "stage_us": 117473,
+          "total_us": 425305,
+          "turbo": true,
+          "verify_us": 30437
+        },
+        {
+          "backend": "cargo",
+          "build_us": 271910,
+          "debounce_us": 15696,
+          "metadata_hit": true,
+          "prepare_us": 13310,
+          "restart_us": 336,
+          "select_us": 19,
+          "stage_us": 118267,
+          "total_us": 434011,
+          "turbo": true,
+          "verify_us": 30166
+        },
+        {
+          "backend": "cargo",
+          "build_us": 277871,
+          "debounce_us": 19656,
+          "metadata_hit": true,
+          "prepare_us": 12017,
+          "restart_us": 491,
+          "select_us": 27,
+          "stage_us": 118061,
+          "total_us": 440494,
+          "turbo": true,
+          "verify_us": 32025
+        },
+        {
+          "backend": "cargo",
+          "build_us": 265164,
+          "debounce_us": 16950,
+          "metadata_hit": true,
+          "prepare_us": 13172,
+          "restart_us": 597,
+          "select_us": 19,
+          "stage_us": 119103,
+          "total_us": 428149,
+          "turbo": true,
+          "verify_us": 30091
+        },
+        {
+          "backend": "cargo",
+          "build_us": 263887,
+          "debounce_us": 18992,
+          "metadata_hit": true,
+          "prepare_us": 13408,
+          "restart_us": 292,
+          "select_us": 20,
+          "stage_us": 116933,
+          "total_us": 425074,
+          "turbo": true,
+          "verify_us": 30532
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": true,
+      "editsMs": [
+        461.7242230000011,
+        465.87351900000067,
+        465.14180599999963,
+        475.4578880000008,
+        452.32589799999914
+      ],
+      "launches": [
+        {
+          "backend": "cranelift",
+          "build_us": 2427323,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 24322,
+          "restart_us": 356,
+          "select_us": 20,
+          "stage_us": 108791,
+          "total_us": 2592336,
+          "turbo": true,
+          "verify_us": 31522
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 245351,
+          "debounce_us": 18753,
+          "metadata_hit": true,
+          "prepare_us": 11751,
+          "restart_us": 598,
+          "select_us": 26,
+          "stage_us": 110008,
+          "total_us": 398182,
+          "turbo": true,
+          "verify_us": 30445
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 251285,
+          "debounce_us": 18058,
+          "metadata_hit": true,
+          "prepare_us": 11292,
+          "restart_us": 337,
+          "select_us": 20,
+          "stage_us": 110658,
+          "total_us": 402804,
+          "turbo": true,
+          "verify_us": 29209
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 246793,
+          "debounce_us": 17597,
+          "metadata_hit": true,
+          "prepare_us": 11387,
+          "restart_us": 552,
+          "select_us": 21,
+          "stage_us": 112919,
+          "total_us": 401890,
+          "turbo": true,
+          "verify_us": 30216
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 258802,
+          "debounce_us": 20049,
+          "metadata_hit": true,
+          "prepare_us": 12265,
+          "restart_us": 379,
+          "select_us": 25,
+          "stage_us": 109119,
+          "total_us": 413472,
+          "turbo": true,
+          "verify_us": 32879
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 240836,
+          "debounce_us": 15584,
+          "metadata_hit": true,
+          "prepare_us": 11850,
+          "restart_us": 296,
+          "select_us": 19,
+          "stage_us": 109388,
+          "total_us": 391199,
+          "turbo": true,
+          "verify_us": 28808
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": false,
+      "editsMs": [
+        473.04576200000156,
+        482.08554899999945,
+        477.43890600000304,
+        482.59136600000056,
+        493.75850399999763
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 2540430,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 23917,
+          "restart_us": 520,
+          "select_us": 21,
+          "stage_us": 114727,
+          "total_us": 2713261,
+          "turbo": true,
+          "verify_us": 33643
+        },
+        {
+          "backend": "cargo",
+          "build_us": 250232,
+          "debounce_us": 17399,
+          "metadata_hit": true,
+          "prepare_us": 12236,
+          "restart_us": 290,
+          "select_us": 21,
+          "stage_us": 119617,
+          "total_us": 413710,
+          "turbo": true,
+          "verify_us": 31311
+        },
+        {
+          "backend": "cargo",
+          "build_us": 262334,
+          "debounce_us": 16113,
+          "metadata_hit": true,
+          "prepare_us": 11269,
+          "restart_us": 387,
+          "select_us": 21,
+          "stage_us": 117304,
+          "total_us": 419471,
+          "turbo": true,
+          "verify_us": 28152
+        },
+        {
+          "backend": "cargo",
+          "build_us": 258307,
+          "debounce_us": 16495,
+          "metadata_hit": true,
+          "prepare_us": 11919,
+          "restart_us": 388,
+          "select_us": 21,
+          "stage_us": 116234,
+          "total_us": 417824,
+          "turbo": true,
+          "verify_us": 30952
+        },
+        {
+          "backend": "cargo",
+          "build_us": 264047,
+          "debounce_us": 15104,
+          "metadata_hit": true,
+          "prepare_us": 12218,
+          "restart_us": 578,
+          "select_us": 17,
+          "stage_us": 115535,
+          "total_us": 421400,
+          "turbo": true,
+          "verify_us": 29003
+        },
+        {
+          "backend": "cargo",
+          "build_us": 274356,
+          "debounce_us": 17039,
+          "metadata_hit": true,
+          "prepare_us": 11880,
+          "restart_us": 293,
+          "select_us": 19,
+          "stage_us": 118278,
+          "total_us": 434358,
+          "turbo": true,
+          "verify_us": 29530
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": false,
+      "editsMs": [
+        497.925854000001,
+        477.9651989999984,
+        487.24476100000174,
+        478.9582289999962,
+        474.830962
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 2588584,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 26146,
+          "restart_us": 295,
+          "select_us": 19,
+          "stage_us": 120930,
+          "total_us": 2766507,
+          "turbo": true,
+          "verify_us": 30530
+        },
+        {
+          "backend": "cargo",
+          "build_us": 274932,
+          "debounce_us": 17890,
+          "metadata_hit": true,
+          "prepare_us": 11931,
+          "restart_us": 340,
+          "select_us": 23,
+          "stage_us": 120299,
+          "total_us": 437247,
+          "turbo": true,
+          "verify_us": 29720
+        },
+        {
+          "backend": "cargo",
+          "build_us": 252862,
+          "debounce_us": 20011,
+          "metadata_hit": true,
+          "prepare_us": 11476,
+          "restart_us": 441,
+          "select_us": 22,
+          "stage_us": 120402,
+          "total_us": 415334,
+          "turbo": true,
+          "verify_us": 30129
+        },
+        {
+          "backend": "cargo",
+          "build_us": 264958,
+          "debounce_us": 15184,
+          "metadata_hit": true,
+          "prepare_us": 11890,
+          "restart_us": 620,
+          "select_us": 20,
+          "stage_us": 121949,
+          "total_us": 428362,
+          "turbo": true,
+          "verify_us": 28923
+        },
+        {
+          "backend": "cargo",
+          "build_us": 254698,
+          "debounce_us": 19368,
+          "metadata_hit": true,
+          "prepare_us": 11545,
+          "restart_us": 492,
+          "select_us": 21,
+          "stage_us": 118668,
+          "total_us": 413967,
+          "turbo": true,
+          "verify_us": 28540
+        },
+        {
+          "backend": "cargo",
+          "build_us": 252515,
+          "debounce_us": 17867,
+          "metadata_hit": true,
+          "prepare_us": 10900,
+          "restart_us": 383,
+          "select_us": 19,
+          "stage_us": 120499,
+          "total_us": 413817,
+          "turbo": true,
+          "verify_us": 29499
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "cranelift": true,
+      "editsMs": [
+        466.82435400000395,
+        468.645365999997,
+        448.88069299999916,
+        442.4544909999968,
+        448.9471679999988
+      ],
+      "launches": [
+        {
+          "backend": "cranelift",
+          "build_us": 2172085,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 24117,
+          "restart_us": 406,
+          "select_us": 17,
+          "stage_us": 107795,
+          "total_us": 2334228,
+          "turbo": true,
+          "verify_us": 29806
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 255525,
+          "debounce_us": 18831,
+          "metadata_hit": true,
+          "prepare_us": 12187,
+          "restart_us": 434,
+          "select_us": 21,
+          "stage_us": 106245,
+          "total_us": 404500,
+          "turbo": true,
+          "verify_us": 30085
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 258089,
+          "debounce_us": 19894,
+          "metadata_hit": true,
+          "prepare_us": 11114,
+          "restart_us": 340,
+          "select_us": 20,
+          "stage_us": 106307,
+          "total_us": 404548,
+          "turbo": true,
+          "verify_us": 28675
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 238814,
+          "debounce_us": 18720,
+          "metadata_hit": true,
+          "prepare_us": 12609,
+          "restart_us": 278,
+          "select_us": 18,
+          "stage_us": 106928,
+          "total_us": 387572,
+          "turbo": true,
+          "verify_us": 28923
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 236012,
+          "debounce_us": 15404,
+          "metadata_hit": true,
+          "prepare_us": 10555,
+          "restart_us": 378,
+          "select_us": 21,
+          "stage_us": 106912,
+          "total_us": 382363,
+          "turbo": true,
+          "verify_us": 28482
+        },
+        {
+          "backend": "cranelift",
+          "build_us": 236911,
+          "debounce_us": 17812,
+          "metadata_hit": true,
+          "prepare_us": 11760,
+          "restart_us": 449,
+          "select_us": 19,
+          "stage_us": 109847,
+          "total_us": 387153,
+          "turbo": true,
+          "verify_us": 28165
+        }
+      ]
+    }
+  ]
+}

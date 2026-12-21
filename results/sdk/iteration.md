@@ -87,6 +87,27 @@ The strict Forge Micro unit-test run also passed all 11 tests:
 
 ### End-to-end development loop
 
+The interactive `--backend cranelift` flag targets just the application
+binary, unlike the all-crate experiment above. Using the same nightly
+`080cc2714` on Linux x86-64 and a Micro SQLite consumer, I ran four
+independent watchers per backend with five verified edits each. Both used
+Turbo, optimized `hmac-sha256`, and no persistent provider. Order was
+ABBA BAAB. Medians exclude each initial build.
+
+| Backend | Build stage (ms) | Edit to verified query (ms) |
+| --- | ---: | ---: |
+| Cargo (LLVM) | 264.6 | 487.1 |
+| Cargo rustc (Cranelift) | 247.0 | 462.6 |
+
+The median end-to-end improvement was about 5% on this workload. The
+fastest edit was still 442 ms, above the 200 ms goal. This comparison
+includes the difference between `cargo build` and `cargo rustc`, not
+just code generation. [Raw launches and edit samples](watch-cranelift.json).
+
+```sh
+bun tooling/bench/watch.ts "$SDK/bin/cargo-link" "$CATALOG" "$INDEX_SHA256" --cranelift-matrix
+```
+
 See the [Turbo comparison](turbo.md) for a later instrumented run that
 separates debounce, metadata, verification, compilation and startup costs.
 

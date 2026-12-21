@@ -250,7 +250,8 @@ fn main() -> link::Result<()> {
         assert!(
             ![
                 name,
-                "stream_source-link",
+                "stream-source",
+                "stream-source-link",
                 "link-builder",
                 "link-codegen",
                 "link-resources"
@@ -265,11 +266,12 @@ fn main() -> link::Result<()> {
     fs::rename(bundle, &relocated)?;
     let aside = root.join("originals");
     fs::create_dir(&aside)?;
-    for original in [app.as_path(), wrapper, provider] {
-        fs::rename(
-            original,
-            aside.join(original.file_name().expect("fixture name")),
-        )?;
+    for (original, name) in [
+        (app.as_path(), "app"),
+        (wrapper, "wrapper"),
+        (provider, "provider"),
+    ] {
+        fs::rename(original, aside.join(name))?;
         assert!(!original.exists());
     }
     let isolated = root.join("isolated");
@@ -417,7 +419,7 @@ fn selected_lazy_streams_and_callback_events_work_with_both_pinned_clients() -> 
     let source = root.join("stream-source");
     fs::create_dir_all(source.join("src"))?;
     let manifest = source.join("Cargo.toml");
-    fs::write(&manifest, "[package]\nname = \"stream_source\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[workspace]\n[features]\nselected = []\n")?;
+    fs::write(&manifest, "[package]\nname = \"stream-source\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[workspace]\n[features]\nselected = []\n")?;
     fs::write(
         source.join("src/lib.rs"),
         r#"
@@ -621,19 +623,24 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
 "#,
     )?;
     generate(&source)?;
-    let wrap = |out: &Path, flags: &[&str]| {
-        command(
-            Command::new(CLI)
-                .arg("wrap")
-                .arg(&manifest)
-                .arg("--out")
-                .arg(out)
-                .args(flags),
-        )
+    let wrap = |out: Option<&Path>, flags: &[&str]| {
+        let mut cli = Command::new(CLI);
+        cli.current_dir(&root).arg("wrap").arg(&manifest);
+        if let Some(out) = out {
+            cli.arg("--out").arg(out);
+        }
+        command(cli.args(flags))
     };
     let default = root.join("default");
-    ok(wrap(&default, &[])?);
+    let plain_report = ok(wrap(Some(&default), &[])?);
+    assert!(plain_report.contains("wrapped=stream-source"));
+    assert!(!plain_report.contains("contract_name="));
     let contract = fs::read_to_string(default.join("contract.json"))?;
+    assert_eq!(
+        link_codegen::Artifact::parse(contract.as_bytes())?.name,
+        "stream-source"
+    );
+    assert!(!fs::read_to_string(default.join("Link.toml"))?.contains("contract_name"));
     assert!(!contract.contains("sequence_open"));
     assert!(!contract.contains("callbacks_emit_events"));
     for flags in [
@@ -686,18 +693,28 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--stream", "sequence", "--async", "sequence"],
         &["--stream", "sequence", "--stream", "sequence"],
         &["--events", "callbacks::emit", "--events", "callbacks::emit"],
+        &["--contract-name"],
+        &["--contract-name", "stream-source"],
+        &["--contract-name", "StreamSource"],
+        &["--contract-name", "self"],
+        &[
+            "--contract-name",
+            "stream_source",
+            "--contract-name",
+            "other",
+        ],
     ] {
         let out = root.join("invalid");
-        let result = wrap(&out, flags)?;
+        let result = wrap(Some(&out), flags)?;
         assert!(!result.status.success(), "{flags:?}");
         assert!(!out.exists(), "{flags:?}");
-        let expected = match flags[1] {
-            "conditional" | "conditional_events" => {
+        let expected = match flags.get(1).copied() {
+            Some("conditional" | "conditional_events") => {
                 Some("conditional declarations are not resolved")
             }
-            "invalid_records::deep" => Some("adapter records exceed 4 record levels"),
-            "invalid_records::expanded" => Some("adapter records exceed 32 expanded fields"),
-            "invalid_records::nested_private" => Some("DTO field is private"),
+            Some("invalid_records::deep") => Some("adapter records exceed 4 record levels"),
+            Some("invalid_records::expanded") => Some("adapter records exceed 32 expanded fields"),
+            Some("invalid_records::nested_private") => Some("DTO field is private"),
             _ => None,
         };
         if let Some(expected) = expected {
@@ -705,10 +722,39 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             assert!(stderr.contains(expected), "{stderr}");
         }
     }
-    let wrapper = root.join("selected");
-    ok(wrap(
-        &wrapper,
+    for requested in ["regex", "stream-source"] {
+        let out = root.join("nonlocal");
+        let result = command(
+            Command::new(CLI)
+                .current_dir(&root)
+                .args([
+                    "wrap",
+                    requested,
+                    "--contract-name",
+                    "stream_source",
+                    "--out",
+                ])
+                .arg(&out),
+        )?;
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr)
+            .contains("--contract-name and adapters require an explicit local manifest"));
+        assert!(!out.exists());
+    }
+    let result = command(Command::new(CLI).current_dir(&root).args([
+        "wrap",
+        "analyze",
+        "regex",
+        "--contract-name",
+        "stream_source",
+    ]))?;
+    assert!(!result.status.success() && result.stdout.is_empty());
+    let wrapper = root.join("stream-source-link");
+    let report = ok(wrap(
+        None,
         &[
+            "--contract-name",
+            "stream_source",
             "--stream",
             "sequence",
             "--events",
@@ -743,10 +789,42 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             "callbacks::binary",
         ],
     )?);
+    assert!(report.lines().any(|line| line == "wrapped=stream-source"));
+    assert!(report
+        .lines()
+        .any(|line| line == "contract_name=stream_source"));
     let provenance = fs::read_to_string(wrapper.join("Link.toml"))?;
+    let source_meta = provenance.parse::<toml_edit::DocumentMut>().unwrap();
+    assert_eq!(
+        source_meta["source"]["name"].as_str(),
+        Some("stream-source")
+    );
+    assert_eq!(
+        source_meta["source"]["contract_name"].as_str(),
+        Some("stream_source")
+    );
+    assert_eq!(
+        Path::new(source_meta["source"]["identity"].as_str().unwrap()),
+        source
+    );
+    let cargo = fs::read_to_string(wrapper.join("Cargo.toml"))?
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    assert_eq!(
+        cargo["package"]["name"].as_str(),
+        Some("stream-source-link")
+    );
+    let dependency = &cargo["dependencies"]["link_wrap_source"];
+    assert_eq!(dependency["package"].as_str(), Some("stream-source"));
+    assert_eq!(Path::new(dependency["path"].as_str().unwrap()), source);
     assert!(provenance.contains(r#"streams = ["binary", "explicit", "flags", "records", "sequence", "shadow_items::unshadowed", "signed", "text", "unsigned"]"#));
     assert!(provenance.contains(r#"events = ["callbacks::binary", "callbacks::emit", "callbacks::flags", "callbacks::records", "callbacks::signed", "callbacks::text", "callbacks::unsigned"]"#));
     let artifact = link_codegen::Artifact::parse(&fs::read(wrapper.join("contract.json"))?)?;
+    assert_eq!(artifact.name, "stream_source");
+    assert!(artifact
+        .types
+        .iter()
+        .all(|def| def.id.starts_with("stream_source::")));
     let mut notices = artifact.types.iter().filter(|def| def.name == "Notice");
     let notice = notices.next().expect("shared Notice DTO");
     assert!(notices.next().is_none());
@@ -807,7 +885,7 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         );
     }
     let target = root.join("build");
-    let provider = build(&wrapper, &target, "stream_source-link")?;
+    let provider = build(&wrapper, &target, "stream-source-link")?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -966,6 +1044,8 @@ fn wrap_analyze_is_deterministic_and_bounds_rustdoc_input() -> io::Result<()> {
     assert_eq!(first, ok(run(&args)?));
     let data: link::Value = link::serde_json::from_str(&first)?;
     assert_eq!(data["format"], 1);
+    assert_eq!(data["package"], "doc-fixture");
+    assert!(data.get("contract_name").is_none());
     assert_eq!(data["methods"], link::json!(["increment", "only_source"]));
     assert_eq!(data["resources"], link::json!([]));
     assert_eq!(data["types"], link::json!([]));
@@ -983,6 +1063,17 @@ fn wrap_analyze_is_deterministic_and_bounds_rustdoc_input() -> io::Result<()> {
         link::json!(["doc_fixture::only_doc"])
     );
     assert_eq!(data["rustdoc"]["items"].as_array().unwrap().len(), 5);
+    let mut renamed: link::Value = link::serde_json::from_str(&ok(run(&[
+        "--rustdoc-json",
+        "rustdoc.json",
+        "--contract-name",
+        "api_fixture",
+    ])?))?;
+    assert_eq!(
+        renamed.as_object_mut().unwrap().remove("contract_name"),
+        Some(link::json!("api_fixture"))
+    );
+    assert_eq!(renamed, data);
     let no_docs: link::Value = link::serde_json::from_str(&ok(run(&[])?))?;
     assert!(no_docs["rustdoc"].is_null());
     assert!(!run(&["--out", "forbidden"])?.status.success());

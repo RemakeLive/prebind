@@ -27,6 +27,11 @@ relevant dependencies already available locally. Name selection uses the
 manifest's direct, normal dependencies; the special `regex` command uses
 the checkout's locked resources example when no manifest is specified.
 Registry dependencies are restricted to crates.io.
+With an explicit local `Cargo.toml`, use `--contract-name MODULE` to
+give the generated contract a lowercase Rust module name. The flag works
+with `wrap` and `wrap analyze`; it does not rename the Cargo package, its
+wrapper executable, or the default output directory. Without the flag,
+the original package name is used unchanged.
 `--features` accepts up to sixteen unique simple Cargo feature names and only
 works with an explicit local package manifest. Only in that mode, the
 scanner evaluates public free functions' `cfg` gates against the feature
@@ -114,6 +119,9 @@ wrapper's. Link checks the library name and does not follow re-exports,
 invoke Rustdoc, or use the JSON to generate adapters. The inventory is
 diagnostic, not proof that the document matches the current source.
 
+When `--contract-name` is supplied, the analysis report and the generated
+`Link.toml` record `contract_name` separately from the original package name.
+
 Public nongeneric aliases over supported owned types retain their names in
 generated bindings. An explicit rename such as
 `pub use crate::model::Record as Entry;` is supported when the target is a
@@ -151,14 +159,14 @@ exporting Rust's borrowed match type.
 ## Install a local wrapper into Micro
 
 Micro generates its own bindings when you install the contract. For
-example, suppose a local Cargo package named `stream_source` exposes a
+example, suppose a local Cargo package named `stream-source` exposes a
 supported `records` iterator. Wrap and build it separately:
 
 ```sh
-cargo link wrap /absolute/path/stream_source/Cargo.toml \
-  --stream records --out /absolute/path/stream_source-link
-cargo generate-lockfile --offline --manifest-path /absolute/path/stream_source-link/Cargo.toml
-cargo build --offline --locked -j2 --manifest-path /absolute/path/stream_source-link/Cargo.toml
+cargo link wrap /absolute/path/stream-source/Cargo.toml \
+  --contract-name stream_source --stream records --out /absolute/path/stream-source-link
+cargo generate-lockfile --offline --manifest-path /absolute/path/stream-source-link/Cargo.toml
+cargo build --offline --locked -j2 --manifest-path /absolute/path/stream-source-link/Cargo.toml
 ```
 
 Review the generated `contract.json` and authorize the exact built
@@ -172,8 +180,8 @@ does not authorize it.
 cargo link new microapp --profile micro --lean
 cd microapp
 cargo link add stream_source \
-  --contract /absolute/path/stream_source-link/contract.json \
-  --provider /absolute/path/stream_source-link/target/debug/stream_source-link \
+  --contract /absolute/path/stream-source-link/contract.json \
+  --provider /absolute/path/stream-source-link/target/debug/stream-source-link \
   --sha256 "$PROVIDER_SHA256"
 cargo link install
 cargo link check

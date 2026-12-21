@@ -21,6 +21,7 @@ struct Options<'a> {
     manifest: Option<&'a Path>,
     out: Option<&'a Path>,
     features: Option<&'a str>,
+    contract_name: Option<&'a str>,
     specialize: BTreeMap<String, String>,
     adapters: WrapOptions,
     analyze: bool,
@@ -40,6 +41,7 @@ impl<'a> Options<'a> {
             manifest: None,
             out: None,
             features: None,
+            contract_name: None,
             specialize: BTreeMap::new(),
             adapters: WrapOptions::default(),
             analyze,
@@ -63,6 +65,11 @@ impl<'a> Options<'a> {
                     let features = cache::word(arg)?;
                     feature_names(features)?;
                     values.features = Some(features);
+                }
+                Some("--contract-name") if values.contract_name.is_none() => {
+                    let name = cache::word(arg)?;
+                    crate::install::module_name(name)?;
+                    values.contract_name = Some(name);
                 }
                 Some("--specialize") if values.specialize.len() < 64 => {
                     let (name, ty) = cache::word(arg)?
@@ -107,7 +114,7 @@ impl<'a> Options<'a> {
 }
 
 fn options_error() -> io::Error {
-    invalid("expected wrap [analyze] CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--features a,b] [--async PATH] [--stream PATH] [--events PATH] [--specialize function=TYPE]; --out only for wrap, --rustdoc-json only for analyze; adapters require an explicit local manifest")
+    invalid("expected wrap [analyze] CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--features a,b] [--contract-name MODULE] [--async PATH] [--stream PATH] [--events PATH] [--specialize function=TYPE]; --out only for wrap, --rustdoc-json only for analyze; --contract-name and adapters require an explicit local manifest")
 }
 
 fn feature_names(features: &str) -> io::Result<BTreeSet<&str>> {
@@ -138,6 +145,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     if (!local
         && (!build::label(args.requested)
             || args.features.is_some()
+            || args.contract_name.is_some()
             || !args.adapters.async_functions.is_empty()
             || !args.adapters.streams.is_empty()
             || !args.adapters.events.is_empty()))
@@ -179,7 +187,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         link_codegen::wrap_rust_with_options(
             &package.root,
             &package.library,
-            package.name,
+            args.contract_name.unwrap_or(package.name),
             package.version,
             &args.specialize,
             &package.features,
@@ -209,7 +217,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         let mut features = package.features.clone();
         features.sort_unstable();
         features.dedup();
-        let report = link::json!({
+        let mut report = link::json!({
             "format": 1,
             "package": package.name,
             "version": package.version,
@@ -220,6 +228,9 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
             "items": wrapped.compatibility,
             "rustdoc": rustdoc,
         });
+        if let Some(name) = args.contract_name {
+            report["contract_name"] = Value::from(name);
+        }
         let mut out = io::stdout().lock();
         serde_json::to_writer_pretty(&mut out, &report)?;
         return writeln!(out);
@@ -228,7 +239,13 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     let out = cwd.join(args.out.unwrap_or(&default));
     let parent = cache::absolute_tree(out.parent().ok_or_else(options_error)?, false)?;
     let out = parent.join(out.file_name().ok_or_else(options_error)?);
-    let files = files(&checkout, &package, wrapped, &args.adapters)?;
+    let files = files(
+        &checkout,
+        &package,
+        wrapped,
+        &args.adapters,
+        args.contract_name,
+    )?;
     let directory = fs::DirBuilder::new();
     #[cfg(unix)]
     let directory = {
@@ -256,6 +273,9 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         package.version,
         out.display()
     );
+    if let Some(name) = args.contract_name {
+        println!("contract_name={name}");
+    }
     println!("Review compatibility.json and the generated adapter before building. No source code was executed.");
     Ok(())
 }
@@ -444,6 +464,7 @@ fn files(
     package: &Package<'_>,
     mut wrapped: Wrapped,
     adapters: &WrapOptions,
+    contract_name: Option<&str>,
 ) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
     let name = format!("{}-link", package.name);
     let path = |path: &Path| {
@@ -489,6 +510,9 @@ fn files(
     cargo["dependencies"]["link_wrap_source"] = value(original);
     let mut catalog = DocumentMut::new();
     catalog["source"]["name"] = value(package.name);
+    if let Some(name) = contract_name {
+        catalog["source"]["contract_name"] = value(name);
+    }
     catalog["source"]["version"] = value(package.version);
     catalog["source"]["features"] = value(features.into_iter().collect::<Array>());
     if !adapters.async_functions.is_empty() {

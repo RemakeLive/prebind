@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use link::distribution::{hash, MAX_INSTALLS};
+use link::distribution::{hash, valid_pin, MAX_INSTALLS};
 use link::serde::{Deserialize, Serialize};
 use toml_edit::{value, DocumentMut, Item, Table};
 
@@ -101,18 +101,45 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
             cache::word(pin)?,
             install::manifest(flags)?,
             ImportMode::Preview,
+            None,
         ),
         [cmd, input, pin, flags @ ..] if cmd == "import" && !input.is_empty() => {
-            let (manifest, mode) = match flags {
-                [flag, rest @ ..] if flag == "--replace" => {
-                    (install::manifest(rest)?, ImportMode::Replace)
-                }
-                [rest @ .., flag] if flag == "--replace" => {
-                    (install::manifest(rest)?, ImportMode::Replace)
-                }
-                _ => (install::manifest(flags)?, ImportMode::Merge),
-            };
-            import(Path::new(input), cache::word(pin)?, manifest, mode)
+            let mut flags = flags;
+            let mut manifest = None;
+            let mut mode = ImportMode::Merge;
+            let mut expected = None;
+            while let [flag, rest @ ..] = flags {
+                flags = match (flag.to_str(), rest) {
+                    (Some("--replace"), _) if mode == ImportMode::Merge => {
+                        mode = ImportMode::Replace;
+                        rest
+                    }
+                    (Some("--manifest-path"), [path, tail @ ..])
+                        if manifest.is_none()
+                            && !path.is_empty()
+                            && !path.to_string_lossy().starts_with("--") =>
+                    {
+                        manifest = Some(Path::new(path));
+                        tail
+                    }
+                    (Some("--expect-plan"), [pin, tail @ ..]) if expected.is_none() => {
+                        let pin = cache::word(pin)?;
+                        if !valid_pin(pin) {
+                            return Err(invalid("expected a reviewed catalog plan SHA-256 digest"));
+                        }
+                        expected = Some(pin);
+                        tail
+                    }
+                    _ => return Err(usage()),
+                };
+            }
+            import(
+                Path::new(input),
+                cache::word(pin)?,
+                manifest.unwrap_or(Path::new("Cargo.toml")),
+                mode,
+                expected,
+            )
         }
         [cmd, repo, tag, pin, flags @ ..] if cmd == "fetch" => fetch_release(
             fetch::Github::new(cache::word(repo)?, cache::word(tag)?)?,
@@ -334,10 +361,16 @@ fn fetch_release(github: fetch::Github, pin: &str, manifest: &Path) -> io::Resul
             fs::rename(download, destination)?;
         }
     }
-    import(root, pin, &manifest, ImportMode::Merge)
+    import(root, pin, &manifest, ImportMode::Merge, None)
 }
 
-fn import(input: &Path, pin: &str, manifest: &Path, mode: ImportMode) -> io::Result<()> {
+fn import(
+    input: &Path,
+    pin: &str,
+    manifest: &Path,
+    mode: ImportMode,
+    expected: Option<&str>,
+) -> io::Result<()> {
     let host = install::current_host()?;
     let cwd = std::env::current_dir()?;
     let root = cache::absolute_tree(&cwd.join(input), false)?;
@@ -478,6 +511,17 @@ fn import(input: &Path, pin: &str, manifest: &Path, mode: ImportMode) -> io::Res
     if revised.len() > link_codegen::MAX_INPUT {
         return Err(invalid("merged Link.toml exceeds size limit"));
     }
+    let pin = pin.to_ascii_lowercase();
+    let plan = hash(&link::serde_json::to_vec(&(
+        "link-catalog-import-v1",
+        &host,
+        &pin,
+        original.as_deref().map(hash),
+        hash(revised.as_bytes()),
+    ))?);
+    if expected.is_some_and(|expected| !expected.eq_ignore_ascii_case(&plan)) {
+        return Err(invalid("reviewed catalog plan changed; preview again"));
+    }
     if mode == ImportMode::Preview {
         let requires_replace = provider_changes
             .iter()
@@ -487,7 +531,8 @@ fn import(input: &Path, pin: &str, manifest: &Path, mode: ImportMode) -> io::Res
         let report = link::json!({
             "format": 1,
             "target": host,
-            "index_sha256": pin.to_ascii_lowercase(),
+            "index_sha256": pin,
+            "plan_sha256": plan,
             "requires_replace": requires_replace,
             "providers": provider_changes,
             "aliases": alias_changes,

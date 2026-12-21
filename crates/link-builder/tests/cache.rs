@@ -1041,6 +1041,7 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
     let project_lock = consumer.join(".link-project.lock");
     let catalog_path = consumer.join("Link.toml");
     let preview_cache = f.root.join("preview-cache");
+    let import_cache = f.root.join("import-cache");
     ok(f.put().output()?);
     ok(toolbox.put().env("LINK_CACHE_DIR", f.cache()).output()?);
     rejected(
@@ -1071,16 +1072,17 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
         .lines()
         .find_map(|line| line.strip_prefix("index_sha256="))
         .unwrap();
-    let import = |index: &str| {
-        let mut command = f.cli(&consumer);
+    let import_at = |at: &Path, index: &str| {
+        let mut command = f.cli(at);
         command
-            .env("LINK_CACHE_DIR", f.root.join("import-cache"))
+            .env("LINK_CACHE_DIR", &import_cache)
             .env("ECHO_STARTS", &starts)
             .args(["catalog", "import"])
             .arg(&catalog)
             .arg(index);
         command
     };
+    let import = |index: &str| import_at(&consumer, index);
     let preview = |at: &Path, index: &str| {
         let mut command = f.cli(at);
         command
@@ -1100,6 +1102,13 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
     };
     let read_preview =
         |output| -> io::Result<Value> { Ok(link::serde_json::from_str(&ok(output))?) };
+    let plan_pin = |report: &Value| {
+        let pin = report["plan_sha256"]
+            .as_str()
+            .expect("catalog preview plan");
+        assert!(distribution::valid_pin(pin));
+        pin.to_owned()
+    };
     let no_changes = |expected_catalog: Option<&[u8]>, locked: bool| -> io::Result<()> {
         assert_eq!(fs::read(&manifest)?, original_manifest);
         if let Some(expected) = expected_catalog {
@@ -1124,6 +1133,7 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
     );
     for flags in [
         &["--replace"][..],
+        &["--expect-plan", &wrong_pin],
         &["--manifest-path"],
         &[
             "--manifest-path",
@@ -1148,18 +1158,61 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
             .arg(&manifest)
             .output()?)
     );
+    let initial_report = link::serde_json::from_str::<Value>(&first)?;
+    let add_plan = plan_pin(&initial_report);
     let echo_pins = link::json!({"contract_sha256": f.contract_pin, "provider_sha256": f.pin});
     let toolbox_pins =
         link::json!({"contract_sha256": toolbox.contract_pin, "provider_sha256": toolbox.pin});
     let add_report = link::json!({
-        "format": 1, "target": distribution::TARGET, "index_sha256": pin, "requires_replace": false,
+        "format": 1, "target": distribution::TARGET, "index_sha256": pin, "plan_sha256": add_plan, "requires_replace": false,
         "providers": [
             {"name": "echo", "action": "add", "previous": null, "incoming": echo_pins},
             {"name": "toolbox", "action": "add", "previous": null, "incoming": toolbox_pins},
         ],
         "aliases": [{"name": "hex", "action": "add", "previous": null, "incoming": "toolbox"}],
     });
-    assert_eq!(link::serde_json::from_str::<Value>(&first)?, add_report);
+    assert_eq!(initial_report, add_report);
+    no_changes(None, false)?;
+    for (flags, diagnostic) in [
+        (
+            &["--expect-plan", "bad"][..],
+            "expected a reviewed catalog plan SHA-256 digest",
+        ),
+        (&["--expect-plan"], "usage:"),
+        (
+            &["--expect-plan", &add_plan, "--expect-plan", &add_plan],
+            "usage:",
+        ),
+        (&["--manifest-path"], "usage:"),
+        (&["--manifest-path", "--replace"], "usage:"),
+        (
+            &[
+                "--manifest-path",
+                "Cargo.toml",
+                "--manifest-path",
+                "Cargo.toml",
+            ],
+            "usage:",
+        ),
+        (&["--replace", "--replace"], "usage:"),
+        (&["--unknown"], "usage:"),
+    ] {
+        preview_rejected(import(pin).args(flags).output()?, diagnostic);
+    }
+    preview_rejected(
+        f.cli(&consumer)
+            .args([
+                "catalog",
+                "fetch",
+                "test/fixture",
+                "v1",
+                pin,
+                "--expect-plan",
+                &add_plan,
+            ])
+            .output()?,
+        "usage:",
+    );
     no_changes(None, false)?;
     rejected(import(&wrong_pin).output()?, "index SHA-256 mismatch");
     let payload =
@@ -1176,6 +1229,67 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
     fs::remove_file(&payload)?;
     fs::rename(&backup, &payload)?;
     no_changes(None, false)?;
+    let stale = "reviewed catalog plan changed; preview again";
+    let index = catalog.join("catalog.json");
+    let index_bytes = fs::read(&index)?;
+    let mut changed_index = index_bytes.clone();
+    changed_index.push(b'\n');
+    let changed_pin = hash(&changed_index);
+    fs::write(&index, changed_index)?;
+    preview_rejected(
+        import(&changed_pin)
+            .args(["--expect-plan", &add_plan])
+            .output()?,
+        stale,
+    );
+    fs::write(&index, index_bytes)?;
+    no_changes(None, true)?;
+    assert!(!import_cache.exists());
+    fs::write(&catalog_path, b"")?;
+    let empty_report = read_preview(preview(&consumer, pin).output()?)?;
+    let empty_plan = plan_pin(&empty_report);
+    assert_ne!(empty_plan, add_plan);
+    let mut expected_empty = add_report.clone();
+    expected_empty["plan_sha256"] = empty_plan.into();
+    assert_eq!(empty_report, expected_empty);
+    preview_rejected(
+        import(pin).args(["--expect-plan", &add_plan]).output()?,
+        stale,
+    );
+    no_changes(Some(b""), true)?;
+    assert!(!import_cache.exists());
+
+    let fresh = f.project("catalog-fresh")?;
+    let fresh_manifest = fresh.join("Cargo.toml");
+    let original_fresh = fs::read_to_string(&fresh_manifest)?;
+    assert_eq!(read_preview(preview(&fresh, pin).output()?)?, add_report);
+    let changed_fresh = format!("{original_fresh}\n# Cargo.toml is not part of the plan\n");
+    fs::write(&fresh_manifest, &changed_fresh)?;
+    let fresh_cache = f.root.join("fresh-import-cache");
+    ok(import_at(&f.root, &pin.to_ascii_uppercase())
+        .env("LINK_CACHE_DIR", &fresh_cache)
+        .args([
+            "--expect-plan",
+            &add_plan.to_ascii_uppercase(),
+            "--manifest-path",
+        ])
+        .arg(&fresh_manifest)
+        .output()?);
+    assert!(fresh_cache.is_dir());
+    assert_eq!(fs::read_to_string(&fresh_manifest)?, changed_fresh);
+    let fresh_catalog = fs::read(fresh.join("Link.toml"))?;
+    let replay_cache = f.root.join("replay-cache");
+    preview_rejected(
+        import_at(&fresh, pin)
+            .env("LINK_CACHE_DIR", &replay_cache)
+            .args(["--expect-plan", &add_plan])
+            .output()?,
+        stale,
+    );
+    assert!(!replay_cache.exists());
+    assert_eq!(fs::read(fresh.join("Link.toml"))?, fresh_catalog);
+    assert!(!starts.exists());
+
     f.catalog(&consumer, distribution::TARGET, "")?;
     let wrong_provider = format!(
         "{}{}",
@@ -1185,18 +1299,39 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
     let conflict = fs::read_to_string(&catalog_path)?.replace(&f.pin, &wrong_provider);
     fs::write(&catalog_path, &conflict)?;
     let mut expected_conflict = add_report.clone();
+    let conflict_report = read_preview(preview(&consumer, pin).output()?)?;
+    let conflict_plan = plan_pin(&conflict_report);
+    expected_conflict["plan_sha256"] = conflict_plan.clone().into();
     expected_conflict["requires_replace"] = true.into();
     expected_conflict["providers"][0]["action"] = "replace".into();
     expected_conflict["providers"][0]["previous"] =
         link::json!({"contract_sha256": f.contract_pin, "provider_sha256": wrong_provider});
-    assert_eq!(
-        read_preview(preview(&consumer, pin).output()?)?,
-        expected_conflict
-    );
-    no_changes(Some(conflict.as_bytes()), false)?;
+    assert_eq!(conflict_report, expected_conflict);
+    no_changes(Some(conflict.as_bytes()), true)?;
     rejected(import(pin).output()?, "conflicts");
+    preview_rejected(
+        import(pin)
+            .args(["--expect-plan", &conflict_plan])
+            .output()?,
+        "conflicts",
+    );
     assert_eq!(fs::read_to_string(&catalog_path)?, conflict);
-    ok(import(pin).arg("--replace").output()?);
+    let edited = format!("{conflict}\n# edited after review\n");
+    fs::write(&catalog_path, &edited)?;
+    preview_rejected(
+        import(pin)
+            .args(["--replace", "--expect-plan", &conflict_plan])
+            .output()?,
+        stale,
+    );
+    no_changes(Some(edited.as_bytes()), true)?;
+    assert!(!import_cache.exists());
+    fs::write(&catalog_path, &conflict)?;
+    ok(import_at(&f.root, pin)
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .args(["--expect-plan", &conflict_plan, "--replace"])
+        .output()?);
     let commented = fs::read_to_string(&catalog_path)?.replace(
         r#"hex = "toolbox""#,
         r#"hex = "toolbox" # keep alias comment"#,
@@ -1204,18 +1339,35 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
     assert!(commented.contains("# keep alias comment"));
     fs::write(&catalog_path, &commented)?;
     let mut expected_unchanged = add_report;
+    let unchanged_report = read_preview(preview(&consumer, pin).output()?)?;
+    let unchanged_plan = plan_pin(&unchanged_report);
+    assert_ne!(unchanged_plan, conflict_plan);
+    expected_unchanged["plan_sha256"] = unchanged_plan.clone().into();
     for table in ["providers", "aliases"] {
         for item in expected_unchanged[table].as_array_mut().unwrap() {
             item["action"] = "unchanged".into();
             item["previous"] = item["incoming"].clone();
         }
     }
+    assert_eq!(unchanged_report, expected_unchanged);
+    assert_eq!(
+        read_preview(
+            preview(&f.root, pin)
+                .arg("--manifest-path")
+                .arg(&manifest)
+                .output()?
+        )?,
+        expected_unchanged
+    );
+    no_changes(Some(commented.as_bytes()), true)?;
+    ok(import(pin)
+        .args(["--expect-plan", &unchanged_plan])
+        .output()?);
+    ok(import(pin).output()?);
     assert_eq!(
         read_preview(preview(&consumer, pin).output()?)?,
         expected_unchanged
     );
-    no_changes(Some(commented.as_bytes()), true)?;
-    ok(import(pin).output()?);
     no_changes(Some(commented.as_bytes()), true)?;
     ok(f.cli(&consumer)
         .env("LINK_CACHE_DIR", f.root.join("import-cache"))

@@ -86,7 +86,7 @@ no current-host entries.
 cargo link catalog export /path/to/new-catalog
 # On the recipient machine, from the recipient's Link project:
 cargo link catalog preview /path/to/copied-catalog INDEX_SHA256
-cargo link catalog import /path/to/copied-catalog INDEX_SHA256
+cargo link catalog import /path/to/copied-catalog INDEX_SHA256 --expect-plan PLAN_SHA256
 cargo link add NAME
 cargo link install
 ```
@@ -103,11 +103,20 @@ using it. These commands accept `--manifest-path PATH`.
 and prints a deterministic JSON report for the current target. It lists
 providers and aliases by name, with `add`, `unchanged`, or `replace`
 actions and the previous and incoming values. `requires_replace` is true
-if any action is `replace`; preview does not accept `--replace`.
+if any action is `replace`; add `--replace` to the import in that case.
+Preview does not accept `--replace` or `--expect-plan`.
 An invalid catalog produces no report. Preview works offline, does not
 start providers, and writes neither the cache nor project files. It
 does not acquire a project lock, so its report is an advisory snapshot:
 a later import rechecks the inputs and may see intervening changes.
+
+To guard an import, pass the preview's `plan_sha256` as `--expect-plan`.
+The digest covers the target, pinned index, exact original `Link.toml`
+bytes (a missing file differs from an empty one), and merged `Link.toml`
+bytes. It does not cover `Cargo.toml`. A mismatch fails before caching
+payloads or writing `Link.toml`, though import may create the project
+write-lock file. The digest detects changes, not authorization, and never
+substitutes for `--replace`. Import without `--expect-plan` still works.
 
 ### Fetch a catalog from a GitHub release
 

@@ -22,11 +22,10 @@ fn main() -> io::Result<()> {
         std::thread::sleep(Duration::from_secs(10));
         return Ok(());
     }
-    let hello = br#"{"kind":"hello","protocol":2,"contract":{"name":"test","version":1,"methods":[{"name":"echo","params":[],"output":{"kind":"u8"}}]}}"#;
-    let hello: &[u8] = if mode == "duplicate-hello" {
-        br#"{"kind":"hello","protocol":2,"protocol":2,"contract":{"name":"test","version":1,"methods":[]}}"#
-    } else {
-        hello
+    let hello: &[u8] = match mode {
+        "duplicate-hello" => include_bytes!("hello-duplicate.json"),
+        "escaped-hello" => include_bytes!("hello-escaped.json"),
+        _ => include_bytes!("hello.json"),
     };
     frame(&mut out, false, hello)?;
     if mode == "blocked-write" {

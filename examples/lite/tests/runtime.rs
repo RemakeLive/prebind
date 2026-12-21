@@ -71,6 +71,20 @@ fn invalid_wire_replies_poison_the_connection() -> io::Result<()> {
 }
 
 #[test]
+fn escaped_hello_matches_generated_schema_and_resolves_the_method() -> io::Result<()> {
+    let fixture = Fixture::copy("escaped-hello")?;
+    let mut client = fixture.open(Duration::from_secs(4))?;
+    let required = include_str!("fixtures/hello.json");
+    let contract = required
+        .strip_prefix(r#"{"kind":"hello","protocol":2,"contract":"#)
+        .and_then(|body| body.trim_end().strip_suffix('}'))
+        .expect("contract embedded in fixture");
+    let [id] = client.bind(contract, ["echo"])?;
+    assert_eq!(client.invoke(id, false, |w| ().encode(w), u8::decode)?, 1);
+    Ok(())
+}
+
+#[test]
 fn pin_hello_deadlines_and_call_errors() -> io::Result<()> {
     let fixture = Fixture::copy("slow-hello")?;
     let timeout = Duration::from_millis(700);

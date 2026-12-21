@@ -3,14 +3,26 @@
 
 #[doc(hidden)]
 pub mod codec;
+#[cfg(feature = "standard-hello")]
+#[path = "../../link/src/digest.rs"]
+mod digest;
+#[path = "../../link/src/frame_limit.rs"]
+mod frame_limit;
+#[cfg(any(feature = "standard-hello", feature = "micro", test))]
 mod hello;
+#[cfg(any(all(feature = "micro", not(feature = "standard-hello")), test))]
+mod micro_digest;
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
 #[path = "../../link/src/process.rs"]
 mod process;
 
 use std::io::{self, ErrorKind};
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
 use std::path::Path;
 
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
 use codec::{Reader, Writer};
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
 use process::{Packet, Remote};
 
 mod scalars {
@@ -18,7 +30,11 @@ mod scalars {
     scalar_values!();
 }
 
-pub use process::{digest, MAX_FRAME};
+#[cfg(feature = "standard-hello")]
+pub use digest::digest;
+pub use frame_limit::MAX_FRAME;
+#[cfg(all(feature = "micro", not(feature = "standard-hello")))]
+pub use micro_digest::digest;
 pub use scalars::{Date, Duration, Timestamp, Uuid};
 
 pub type Result<T> = io::Result<T>;
@@ -55,6 +71,7 @@ impl std::ops::Deref for Bytes {
 }
 
 /// Owns one verified provider and its reusable request and reply storage.
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
 pub struct Runtime {
     remote: Remote<()>,
     contract: hello::Contract,
@@ -63,6 +80,7 @@ pub struct Runtime {
     closed: bool,
 }
 
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
 impl Runtime {
     /// Check the explicit executable pin, then start the process with ordinary OS permissions.
     /// The deadline covers blocking pipe writes and reads. A pin is not a sandbox.

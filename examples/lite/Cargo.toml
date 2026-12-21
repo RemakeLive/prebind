@@ -8,10 +8,13 @@ default-run = "link-lite-example"
 [workspace]
 
 [features]
+default = ["standard-hello"]
+standard-hello = ["link/standard-hello"]
+micro = ["link/micro"]
 composed = []
 
 [dependencies]
-link = { package = "link-lite", path = "../../crates/link-lite" }
+link = { package = "link-lite", path = "../../crates/link-lite", default-features = false }
 
 [[bin]]
 name = "lite-fixture"

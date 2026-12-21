@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -6,13 +6,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
+use crate::{digest, invalid, Result};
 
-use crate::{invalid, Result};
-
-/// Maximum frame size including the four-byte length prefix.
-pub const MAX_FRAME: usize = 1024 * 1024;
-pub(crate) const MAX_BODY: usize = MAX_FRAME - 4;
+pub(crate) use crate::frame_limit::MAX_BODY;
 const BINARY: u32 = 1 << 31;
 
 pub(crate) enum Packet {
@@ -62,13 +58,6 @@ pub(crate) fn write_frame(writer: &mut impl Write, binary: bool, body: &[u8]) ->
     writer.write_all(&((body.len() as u32) | flag).to_le_bytes())?;
     writer.write_all(body)?;
     writer.flush()
-}
-
-/// Digest a file for explicit pinning; computing this does not establish trust.
-pub fn digest(path: &Path) -> Result<String> {
-    let mut hasher = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 pub(crate) fn spawn_pinned(path: &Path, pin: &str) -> Result<Child> {

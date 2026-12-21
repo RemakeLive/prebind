@@ -70,9 +70,11 @@ compile_error!("link supports Linux and Windows");
 pub mod binary;
 mod bytes;
 mod contract;
+mod digest;
 #[doc(hidden)]
 #[cfg(feature = "distribution")]
 pub mod distribution;
+mod frame_limit;
 mod metrics;
 #[cfg(feature = "mux")]
 pub mod mux;
@@ -88,12 +90,13 @@ pub use bytes::Bytes;
 pub use bytes::BytesRef;
 use contract::invalid;
 pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
+pub use digest::digest;
 #[cfg(feature = "distribution")]
 pub use distribution::installed_bindings;
+pub use frame_limit::MAX_FRAME;
 #[cfg(feature = "macros")]
 pub use link_macros::{data, error, exports, library, LinkType};
 pub use metrics::{RuntimeMetrics, RuntimeSnapshot};
-pub use process::{digest, MAX_FRAME};
 pub use registry::{Client, Registry};
 pub use runtime::{serve, serve_io, Runtime};
 pub use scalars::{Date, Duration, Timestamp, Uuid};

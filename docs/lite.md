@@ -9,6 +9,30 @@ not depend on `rmp` or `rmp-serde`; the latter is only a test reference.
 Use `link = { package = "link-lite", path = "path/to/crates/link-lite" }` so the
 generated `::link` references resolve.
 
+## Optional Link Micro configuration
+
+For a generated Rust consumer that needs only typed, pinned process calls:
+
+```toml
+[dependencies]
+link = { package = "link-lite", path = "path/to/crates/link-lite", default-features = false, features = ["micro"] }
+```
+
+Micro is an opt-in configuration of `link-lite`, not a new binding format
+or wire protocol. Its sole normal dependency is `hmac-sha256` 1.1.15, used
+only for streaming SHA-256 executable pins, not HMAC. No Serde, serde_json,
+or rmp code is compiled into this configuration. It checks the same protocol
+2 hello and structural signatures, including valid escaped ASCII names, and
+uses the same typed MessagePack calls as Lite. Its JSON reader is limited to
+the hello schema: it rejects duplicate keys, non-ASCII text, invalid
+integers, and trailing data within the existing 1 MiB frame limit.
+
+Default Lite uses `standard-hello` and keeps its existing dependencies. If
+features are unified and both are enabled, the standard backend takes
+precedence; use a standalone consumer graph to guarantee Micro's dependency
+count. With neither feature enabled, only the value types and codecs are
+available; choose one backend for `Runtime` and `digest`.
+
 ## Run the example
 
 From the repository root:
@@ -29,8 +53,12 @@ export LINK_LITE_USERS="$PWD/target/lite-users.rs"
 export LINK_LITE_STUDIO="$PWD/target/lite-studio.rs"
 cargo tree --locked --offline --manifest-path examples/lite/Cargo.toml -e normal,build
 cargo run --locked --offline -j2 --manifest-path examples/lite/Cargo.toml -- \
-  "$MATH_EXE" "$MATH_PIN" "$USERS_EXE" "$USERS_PIN" "$STUDIO_EXE" "$STUDIO_PIN"
+"$MATH_EXE" "$MATH_PIN" "$USERS_EXE" "$USERS_PIN" "$STUDIO_EXE" "$STUDIO_PIN"
 ```
+
+Add `--no-default-features --features micro` before `--` to use the same
+generated bindings and providers with Micro. Pass the same flags to
+`cargo tree` to inspect the Micro graph.
 
 For each executable and pin, review the build report and independently
 authorize the matching executable. A SHA-256 match is an identity check, not

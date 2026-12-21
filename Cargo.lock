@@ -227,6 +227,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hmac-sha256"
+version = "1.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad320b3b96fb2a455a0726d16efe0a5afdbd34b71dea5bc53b05ea057714d4e"
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -394,10 +400,12 @@ dependencies = [
 name = "link-lite"
 version = "0.1.0"
 dependencies = [
+ "hmac-sha256",
  "rmp-serde",
  "serde",
  "serde_json 1.0.157",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

@@ -247,26 +247,66 @@ fn lite_round_trip(
     ));
     let math_provider = Path::new(env!("CARGO_BIN_EXE_link-exported-math"));
     let manifest = "examples/lite/Cargo.toml";
-    let output = success(
-        cargo_cmd("run", manifest)
-            .args(["--locked", "--offline", "-j2", "--"])
-            .arg(math_provider)
-            .arg(link::digest(math_provider)?)
-            .arg(users_provider)
-            .arg(users_pin)
-            .arg(&studio_provider)
-            .arg(link::digest(&studio_provider)?)
+    let math_pin = link::digest(math_provider)?;
+    let studio_pin = link::digest(&studio_provider)?;
+    let micro = ["--no-default-features", "--features", "micro"];
+    for features in [micro.as_slice(), &[]] {
+        let output = success(
+            cargo_cmd("run", manifest)
+                .args(["--locked", "--offline", "-j2"])
+                .args(features)
+                .arg("--")
+                .arg(math_provider)
+                .arg(&math_pin)
+                .arg(users_provider)
+                .arg(users_pin)
+                .arg(&studio_provider)
+                .arg(&studio_pin)
+                .output()?,
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output).trim(),
+            "Lite IPC: Math, Users, SQLite and PNG passed"
+        );
+        success(
+            cargo_cmd("test", manifest)
+                .args(["--locked", "--offline", "-j2", "--test", "runtime"])
+                .args(features)
+                .output()?,
+        );
+    }
+    let tree = success(
+        cargo_cmd("tree", manifest)
+            .args([
+                "--locked",
+                "--offline",
+                "-e",
+                "normal,build",
+                "--prefix",
+                "none",
+            ])
+            .args(micro)
             .output()?,
     );
+    let packages: Vec<_> = std::str::from_utf8(&tree)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
     assert_eq!(
-        String::from_utf8_lossy(&output).trim(),
-        "Lite IPC: Math, Users, SQLite and PNG passed"
+        packages,
+        [
+            "link-lite-example v0.1.0",
+            "link-lite v0.1.0",
+            "hmac-sha256 v1.1.15"
+        ]
     );
-    success(
-        cargo_cmd("test", manifest)
-            .args(["--locked", "--offline", "-j2", "--test", "runtime"])
-            .output()?,
-    );
+
     let tree = success(
         cargo_cmd("tree", manifest)
             .args(["--locked", "--offline", "-e", "normal,build"])
@@ -284,6 +324,7 @@ fn lite_round_trip(
         "futures",
         "sqlite",
         "png",
+        "hmac-sha256",
     ] {
         assert!(!tree.contains(unwanted), "{unwanted} in {tree}");
     }

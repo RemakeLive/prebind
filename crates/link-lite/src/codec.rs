@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write};
 
-use crate::{invalid, process::MAX_BODY, Bytes, Date, Duration, Result, Timestamp, Uuid};
+use crate::{frame_limit::MAX_BODY, invalid, Bytes, Date, Duration, Result, Timestamp, Uuid};
 
 pub struct Writer<'a>(pub(crate) &'a mut Vec<u8>);
 
@@ -122,6 +122,7 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    #[cfg(any(feature = "standard-hello", feature = "micro", test))]
     pub(crate) fn new(data: &'a [u8]) -> Self {
         Self {
             data,

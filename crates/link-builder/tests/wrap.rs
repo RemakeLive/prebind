@@ -52,6 +52,16 @@ pub type ErrorAlias = detail::LookupError;
 pub fn alias_roundtrip(value: ImportedPayload) -> Result<ImportedPayload, ErrorAlias> { Ok(value) }
 pub fn alias_blob(bytes: Blob) -> Blob { bytes }
 pub fn alias_blobs(values: Blobs) -> Blobs { values }
+#[cfg(feature = "inactive")]
+pub mod missing_mod;
+#[cfg(feature = "inactive")]
+pub struct FlaggedDto;
+#[cfg(feature = "extra")]
+pub struct FlaggedDto { pub value: u64 }
+#[cfg(feature = "extra")]
+pub fn flagged_value(input: FlaggedDto) -> u64 { input.value + 1 }
+#[cfg(any(feature = "extra", target_os = "linux"))]
+pub struct BadTargetDto { pub value: u64 }
 pub fn marker() { std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/evaluated"), "no").unwrap(); }
 "#;
 const DETAIL: &str = r#"
@@ -73,6 +83,14 @@ impl Counter {
     #[cfg(any(feature = "extra", target_os = "linux"))]
     pub fn target_method(&self) -> u64 { self.value }
     fn hidden(&self) -> u64 { 0 }
+}
+#[cfg(feature = "extra")]
+impl Counter {
+    pub fn extra_impl(&self) -> u64 { self.value + 5 }
+}
+#[cfg(feature = "inactive")]
+impl Counter {
+    pub fn never(&self) -> u64 { 0 }
 }
 pub fn leaf(value: u64) -> u64 { value + 1 }
 "#;
@@ -1205,6 +1223,9 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         "gated_target",
         "disabled_method",
         "target_method",
+        "missing_mod",
+        "BadTargetDto",
+        "never",
     ] {
         assert!(!contract.contains(label), "{label}: {contract}");
     }
@@ -1249,6 +1270,19 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         item("detail::Counter::target_method")["classification"],
         "unsupported"
     );
+    assert_eq!(item("missing_mod")["classification"], "skipped");
+    assert_eq!(item("FlaggedDto")["classification"], "skipped");
+    assert_eq!(item("flagged_value")["classification"], "wrapped");
+    assert_eq!(item("BadTargetDto")["classification"], "unsupported");
+    assert_eq!(
+        item("detail::Counter::extra_impl")["classification"],
+        "wrapped"
+    );
+    assert!(items
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["item"] == "detail::<impl>" && i["classification"] == "skipped"));
     assert_eq!(
         items
             .as_array()
@@ -1316,14 +1350,20 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
                     | "gated_mixed"
                     | "gated_nested_enabled"
                     | "detail_counter_boosted"
+                    | "detail_counter_extra_impl"
+                    | "flagged_value"
             )
         )
     });
+    enabled["types"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|ty| ty["name"].as_str() != Some("FlaggedDto"));
     for resource in enabled["resources"].as_array_mut().unwrap() {
         resource["methods"]
             .as_array_mut()
             .unwrap()
-            .retain(|method| method["name"].as_str() != Some("boosted"));
+            .retain(|method| !matches!(method["name"].as_str(), Some("boosted" | "extra_impl")));
     }
     assert_eq!(enabled, by_name);
     fs::write(source.join("build.rs"), "fn main() {}")?;
@@ -1361,7 +1401,9 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         assert_eq!(counter.increment(2)?, 42);
         assert_eq!(counter.read()?, 42);
         assert_eq!(counter.boosted()?, 43);
+        assert_eq!(counter.extra_impl()?, 47);
         counter.close()?;
+        assert_eq!(api.flagged_value(FlaggedDto { value: 41 })?, 42);
         let id = api.detail_counter_new(11)?.unwrap();
         api.detail_counter_close(id.clone())?;
         assert!(api.detail_counter_read(id).is_err());

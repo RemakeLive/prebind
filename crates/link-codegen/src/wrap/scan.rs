@@ -184,26 +184,38 @@ impl<'a> Scan<'a> {
                     continue;
                 }
             };
-            if !matches!(item, Syntax::Impl(_) | Syntax::Fn(_)) {
-                module.bindings.insert(label.clone());
-            }
             let path = module.qualified(&label);
+            let track_binding = !matches!(item, Syntax::Impl(_) | Syntax::Fn(_));
             if visibility.is_some_and(|vis| !public(vis)) {
+                if track_binding {
+                    module.bindings.insert(label.clone());
+                }
                 self.note(path, "skipped", "not publicly reachable");
                 continue;
             }
-            let attributes = if matches!(&item, Syntax::Fn(_)) {
-                item_enabled(attrs, self.features)
-            } else {
-                attributes(attrs).map(|()| true)
+            let attributes = match &item {
+                Syntax::Fn(_)
+                | Syntax::Mod(_)
+                | Syntax::Struct(_)
+                | Syntax::Enum(_)
+                | Syntax::Type(_)
+                | Syntax::Impl(_) => item_enabled(attrs, self.features),
+                _ => attributes(attrs).map(|()| true),
             };
             match attributes {
-                Ok(true) => {}
+                Ok(true) => {
+                    if track_binding {
+                        module.bindings.insert(label.clone());
+                    }
+                }
                 Ok(false) => {
                     self.note(path, "skipped", "required Cargo feature is disabled");
                     continue;
                 }
                 Err(error) => {
+                    if track_binding {
+                        module.bindings.insert(label.clone());
+                    }
                     self.note(path, "unsupported", &error.to_string());
                     continue;
                 }

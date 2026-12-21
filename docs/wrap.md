@@ -34,15 +34,17 @@ wrapper executable, or the default output directory. Without the flag,
 the original package name is used unchanged.
 `--features` accepts up to sixteen unique simple Cargo feature names and only
 works with an explicit local package manifest. Only in that mode, the
-scanner evaluates `cfg` gates on public free functions and public inherent
-`impl` methods (including resource constructors) against the feature set
-resolved by locked Cargo metadata. It supports `feature = "name"`,
-`all(...)`, `any(...)`, and `not(...)`, with up to 16 levels of nesting and
-128 predicates total per function or method. All stacked gates must be true,
-and every predicate must be supported even in a branch that cannot affect the
-result. Target predicates, `cfg_attr`, and conditional modules, types, and
-`impl` blocks remain unsupported. Link does not expand macros or evaluate code.
-Rerun wrapping if the resolved feature set changes.
+scanner evaluates `cfg` gates on public free functions, modules, structs,
+enums, type aliases, inherent `impl` blocks, and inherent `impl` methods
+(including resource constructors) against the feature set resolved by
+locked Cargo metadata. It supports `feature = "name"`, `all(...)`,
+`any(...)`, and `not(...)`, with up to 16 levels of nesting and 128
+predicates total per item. All stacked gates must be true, and every
+predicate must be supported even in a branch that cannot affect the
+result. Target predicates, `cfg_attr`, conditional struct fields or enum
+variants, and conditional `--stream`/`--events` functions remain
+unsupported. Link does not expand macros or evaluate code. Rerun wrapping
+if the resolved feature set changes.
 
 For an explicit local manifest, opt into public async free functions by
 name (repeat `--async` for each, up to 64):

@@ -1,21 +1,24 @@
 // Measure edit -> changed output, including the actual Link watcher and pinned SQLite IPC.
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 const [cli, catalog, pin, mode, ...extra] = Bun.argv.slice(2);
 if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length ||
-    (mode && !["--turbo-matrix", "--digest-matrix"].includes(mode)))
-  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix]");
-const dir = mkdtempSync(resolve("target/watch-"));
+    (mode && !["--turbo-matrix", "--digest-matrix", "--direct-matrix"].includes(mode)))
+  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix]");
+const dir = mkdtempSync(resolve(mode === "--direct-matrix" ? tmpdir() : "target", "watch-"));
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", RUSTC_WRAPPER: "",
-  LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: "0" };
+  LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: mode === "--direct-matrix" ? undefined : "0" };
 const rows = [];
 // Reverse the second pass so each configuration has the same mean run position.
-const order = mode ? [0, 3, 1, 2, 2, 1, 3, 0] : [0, 1, 1, 0];
+const order = mode === "--direct-matrix" ? [2, 3, 6, 6, 3, 2] :
+  mode ? [0, 3, 1, 2, 2, 1, 3, 0] : [0, 1, 1, 0];
 const stages = ["prepare_us", "verify_us", "select_us", "build_us", "stage_us", "restart_us"];
 for (const [i, variant] of order.entries()) {
   const forge = Boolean(variant & 1);
   const turbo = Boolean(variant & 2);
+  const direct = Boolean(variant & 4);
   const cwd = `${dir}/app${i}`;
   const command = (...args: string[]) => [resolve(cli), "link", ...args];
   function link(...args: string[]) {
@@ -23,7 +26,7 @@ for (const [i, variant] of order.entries()) {
     if (!p.success) throw Error(p.stderr.toString());
   }
   link("new", cwd, "--profile", "micro");
-  if (mode === "--digest-matrix")
+  if (mode === "--digest-matrix" || mode === "--direct-matrix")
     appendFileSync(`${cwd}/Cargo.toml`, '\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n');
   link("catalog", "import", resolve(catalog), pin);
   link("add", "sqlite");
@@ -43,7 +46,8 @@ fn main() -> link::Result<()> {
 `);
   }
   edit(0);
-  const flags = [...(forge ? ["--forge"] : []), ...(turbo ? ["--turbo"] : []), ...(mode ? ["--timings"] : [])];
+  const flags = [...(forge ? ["--forge"] : direct ? ["--backend", "rustc"] : []),
+    ...(turbo ? ["--turbo"] : []), ...(mode ? ["--timings"] : [])];
   const proc = Bun.spawn(command("dev", ...flags), {
     cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
@@ -94,12 +98,12 @@ fn main() -> link::Result<()> {
   if (timings.length !== editsMs.length + 1) throw Error(`unexpected launch count: ${log}`);
   for (const [n, t] of timings.entries()) {
     const sum = stages.reduce((a, key) => a + t[key], 0);
-    if (t.backend !== (forge ? "forge" : "cargo") || t.turbo !== turbo ||
+    if (t.backend !== (forge ? "forge" : direct && n > 0 ? "rustc" : "cargo") || t.turbo !== turbo ||
         t.metadata_hit !== (turbo && n > 0) ||
         [...stages, "debounce_us", "total_us"].some(k => !Number.isSafeInteger(t[k]) || t[k] < 0) ||
         sum > t.total_us || t.total_us - sum >= stages.length)
       throw Error(`inconsistent stage profile for launch ${n}: ${JSON.stringify(t)}`);
   }
-  rows.push({ forge, turbo, editsMs, launches: timings });
+  rows.push({ forge, turbo, ...(direct && { direct }), editsMs, launches: timings });
 }
 console.log(JSON.stringify({ pin, mode, rows }, null, 2));

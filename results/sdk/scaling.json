@@ -1,0 +1,108 @@
+{
+  "pin": "69ebd0728a5a74c6459ef371cdd23d558edc77c9f06d7e07c2acfd6e4e73d699",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "samples": [
+    {
+      "modules": 1,
+      "packages": [
+        "consumer",
+        "hmac_sha256",
+        "link_lite"
+      ],
+      "freshMs": 1859.6025049999998,
+      "warmMs": 74.14703299999996,
+      "editsMs": [
+        235.9568790000003,
+        230.88773900000024,
+        235.2001369999998
+      ],
+      "bytes": 1313288,
+      "bindingBytes": 11958
+    },
+    {
+      "modules": 5,
+      "packages": [
+        "consumer",
+        "hmac_sha256",
+        "link_lite"
+      ],
+      "freshMs": 1803.2816690000004,
+      "warmMs": 79.10598200000004,
+      "editsMs": [
+        308.4050040000002,
+        358.34545100000014,
+        390.0633880000005
+      ],
+      "bytes": 1348568,
+      "bindingBytes": 59790
+    },
+    {
+      "modules": 10,
+      "packages": [
+        "consumer",
+        "hmac_sha256",
+        "link_lite"
+      ],
+      "freshMs": 2020.3627230000002,
+      "warmMs": 85.1091919999999,
+      "editsMs": [
+        305.7172070000015,
+        349.8021099999987,
+        353.5119429999995
+      ],
+      "bytes": 1392648,
+      "bindingBytes": 119580
+    },
+    {
+      "modules": 25,
+      "packages": [
+        "consumer",
+        "hmac_sha256",
+        "link_lite"
+      ],
+      "freshMs": 2978.233275999999,
+      "warmMs": 78.0166109999991,
+      "editsMs": [
+        498.5164139999997,
+        494.9179149999982,
+        478.3624979999986
+      ],
+      "bytes": 1524976,
+      "bindingBytes": 298950
+    },
+    {
+      "modules": 50,
+      "packages": [
+        "consumer",
+        "hmac_sha256",
+        "link_lite"
+      ],
+      "freshMs": 5297.638002,
+      "warmMs": 70.71009400000185,
+      "editsMs": [
+        694.5090850000015,
+        732.5039710000019,
+        806.3965800000005
+      ],
+      "bytes": 1745864,
+      "bindingBytes": 597900
+    },
+    {
+      "modules": 100,
+      "packages": [
+        "consumer",
+        "hmac_sha256",
+        "link_lite"
+      ],
+      "freshMs": 8642.674073000002,
+      "warmMs": 74.7388959999953,
+      "editsMs": [
+        1783.8411269999997,
+        1377.6454840000006,
+        1747.6440289999955
+      ],
+      "bytes": 2186376,
+      "bindingBytes": 1195800
+    }
+  ]
+}

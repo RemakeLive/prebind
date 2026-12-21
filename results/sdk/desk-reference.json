@@ -1,0 +1,261 @@
+{
+  "pin": "52221d3c8d54cdb7a83a11c47e48264b0acf8d7eb7e3e08e32ab10261b50c1f8",
+  "bun": "1.4.4",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "initial": [
+    {
+      "mode": "native",
+      "buildMs": 19163.387816,
+      "ms": 11.038323000000673,
+      "sha256": "7e89e8e62b9a35d939bf5de67d869be1177c8491d5f74faa0af2d2cc14629d7d"
+    },
+    {
+      "mode": "napi",
+      "buildMs": 95691.99229200001,
+      "ms": 170.7246770000056,
+      "sha256": "7e89e8e62b9a35d939bf5de67d869be1177c8491d5f74faa0af2d2cc14629d7d"
+    },
+    {
+      "mode": "micro",
+      "buildMs": 1738.778707999998,
+      "ms": 300.3568809999997,
+      "sha256": "7e89e8e62b9a35d939bf5de67d869be1177c8491d5f74faa0af2d2cc14629d7d"
+    }
+  ],
+  "rounds": [
+    {
+      "width": 97,
+      "samples": [
+        {
+          "mode": "native",
+          "buildMs": 714.8345019999979,
+          "runMs": 11.058529000001727,
+          "combinedMs": 725.8930309999996,
+          "sha256": "881d84a7defc198308378af9f45ede99c3dfc716043cffba59e6fa29894da5d5"
+        },
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 17.93446400000539,
+          "combinedMs": 17.93446400000539,
+          "sha256": "881d84a7defc198308378af9f45ede99c3dfc716043cffba59e6fa29894da5d5"
+        },
+        {
+          "mode": "micro",
+          "buildMs": 215.3491500000091,
+          "runMs": 218.02830099999846,
+          "combinedMs": 433.37745100000757,
+          "sha256": "881d84a7defc198308378af9f45ede99c3dfc716043cffba59e6fa29894da5d5"
+        }
+      ]
+    },
+    {
+      "width": 98,
+      "samples": [
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 16.53776000000653,
+          "combinedMs": 16.53776000000653,
+          "sha256": "a8ef3c19a281d1374eafd89ee851719c306f784a024932a2a45e16d61729457b"
+        },
+        {
+          "mode": "micro",
+          "buildMs": 229.85492699999304,
+          "runMs": 231.4952639999974,
+          "combinedMs": 461.35019099999045,
+          "sha256": "a8ef3c19a281d1374eafd89ee851719c306f784a024932a2a45e16d61729457b"
+        },
+        {
+          "mode": "native",
+          "buildMs": 258.7106780000031,
+          "runMs": 9.716568999996525,
+          "combinedMs": 268.4272469999996,
+          "sha256": "a8ef3c19a281d1374eafd89ee851719c306f784a024932a2a45e16d61729457b"
+        }
+      ]
+    },
+    {
+      "width": 99,
+      "samples": [
+        {
+          "mode": "micro",
+          "buildMs": 210.5038199999981,
+          "runMs": 224.94319000000542,
+          "combinedMs": 435.4470100000035,
+          "sha256": "6f830ee5557437efae5bbb3af6be26566f5ceb40e066c0a6be47f4b567952d9d"
+        },
+        {
+          "mode": "native",
+          "buildMs": 262.37964999998803,
+          "runMs": 9.94216000000597,
+          "combinedMs": 272.321809999994,
+          "sha256": "6f830ee5557437efae5bbb3af6be26566f5ceb40e066c0a6be47f4b567952d9d"
+        },
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 17.235948000001372,
+          "combinedMs": 17.235948000001372,
+          "sha256": "6f830ee5557437efae5bbb3af6be26566f5ceb40e066c0a6be47f4b567952d9d"
+        }
+      ]
+    },
+    {
+      "width": 100,
+      "samples": [
+        {
+          "mode": "native",
+          "buildMs": 268.6529479999881,
+          "runMs": 9.842784000007669,
+          "combinedMs": 278.49573199999577,
+          "sha256": "8c09bbe9f1f4f7bc63850d22f9e18cb888bd9948da3575172782f07411268b06"
+        },
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 16.39299900000333,
+          "combinedMs": 16.39299900000333,
+          "sha256": "8c09bbe9f1f4f7bc63850d22f9e18cb888bd9948da3575172782f07411268b06"
+        },
+        {
+          "mode": "micro",
+          "buildMs": 230.0194599999959,
+          "runMs": 224.77748999999312,
+          "combinedMs": 454.796949999989,
+          "sha256": "8c09bbe9f1f4f7bc63850d22f9e18cb888bd9948da3575172782f07411268b06"
+        }
+      ]
+    },
+    {
+      "width": 101,
+      "samples": [
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 17.406177999990177,
+          "combinedMs": 17.406177999990177,
+          "sha256": "d45890d1d6463610f53a6e133173f76ec59d4d90472aff9838d680bde1e7d8c3"
+        },
+        {
+          "mode": "micro",
+          "buildMs": 203.2533129999938,
+          "runMs": 230.70172399999865,
+          "combinedMs": 433.95503699999244,
+          "sha256": "d45890d1d6463610f53a6e133173f76ec59d4d90472aff9838d680bde1e7d8c3"
+        },
+        {
+          "mode": "native",
+          "buildMs": 264.6863400000002,
+          "runMs": 10.327747999996063,
+          "combinedMs": 275.01408799999626,
+          "sha256": "d45890d1d6463610f53a6e133173f76ec59d4d90472aff9838d680bde1e7d8c3"
+        }
+      ]
+    },
+    {
+      "width": 102,
+      "samples": [
+        {
+          "mode": "micro",
+          "buildMs": 232.35476400000334,
+          "runMs": 237.0157540000073,
+          "combinedMs": 469.37051800001063,
+          "sha256": "f6570708693029651097396b4599591c836e42dbddc27a24d2a74a844b6e5d8a"
+        },
+        {
+          "mode": "native",
+          "buildMs": 262.3629229999933,
+          "runMs": 10.197790000005625,
+          "combinedMs": 272.56071299999894,
+          "sha256": "f6570708693029651097396b4599591c836e42dbddc27a24d2a74a844b6e5d8a"
+        },
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 23.444568000006257,
+          "combinedMs": 23.444568000006257,
+          "sha256": "f6570708693029651097396b4599591c836e42dbddc27a24d2a74a844b6e5d8a"
+        }
+      ]
+    },
+    {
+      "width": 103,
+      "samples": [
+        {
+          "mode": "native",
+          "buildMs": 280.73778200001107,
+          "runMs": 12.452397999993991,
+          "combinedMs": 293.19018000000506,
+          "sha256": "45087b974288e1af8d559998a64a1f9c115678a43fc2167a23a175524443e2c0"
+        },
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 18.3784689999884,
+          "combinedMs": 18.3784689999884,
+          "sha256": "45087b974288e1af8d559998a64a1f9c115678a43fc2167a23a175524443e2c0"
+        },
+        {
+          "mode": "micro",
+          "buildMs": 228.5397990000056,
+          "runMs": 229.62892499999725,
+          "combinedMs": 458.16872400000284,
+          "sha256": "45087b974288e1af8d559998a64a1f9c115678a43fc2167a23a175524443e2c0"
+        }
+      ]
+    },
+    {
+      "width": 104,
+      "samples": [
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 18.00254600000335,
+          "combinedMs": 18.00254600000335,
+          "sha256": "7c8f12004f1f65cbb200302a2c85136fe915cd86a16ecc1a7f3aea4a85c71dfa"
+        },
+        {
+          "mode": "micro",
+          "buildMs": 223.5172040000034,
+          "runMs": 234.70418699999573,
+          "combinedMs": 458.22139099999913,
+          "sha256": "7c8f12004f1f65cbb200302a2c85136fe915cd86a16ecc1a7f3aea4a85c71dfa"
+        },
+        {
+          "mode": "native",
+          "buildMs": 289.9999739999912,
+          "runMs": 13.88465300000098,
+          "combinedMs": 303.8846269999922,
+          "sha256": "7c8f12004f1f65cbb200302a2c85136fe915cd86a16ecc1a7f3aea4a85c71dfa"
+        }
+      ]
+    },
+    {
+      "width": 105,
+      "samples": [
+        {
+          "mode": "micro",
+          "buildMs": 235.98138899999321,
+          "runMs": 246.5476970000018,
+          "combinedMs": 482.529085999995,
+          "sha256": "f5397aaa7cafbbca1883cc19739712822099878989457ce9613cd7011ddc4f79"
+        },
+        {
+          "mode": "native",
+          "buildMs": 288.58912899999996,
+          "runMs": 13.500306999994791,
+          "combinedMs": 302.08943599999475,
+          "sha256": "f5397aaa7cafbbca1883cc19739712822099878989457ce9613cd7011ddc4f79"
+        },
+        {
+          "mode": "napi",
+          "buildMs": 0,
+          "runMs": 18.036446999991313,
+          "combinedMs": 18.036446999991313,
+          "sha256": "f5397aaa7cafbbca1883cc19739712822099878989457ce9613cd7011ddc4f79"
+        }
+      ]
+    }
+  ]
+}

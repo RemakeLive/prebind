@@ -566,8 +566,11 @@ name = "link-live"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "getrandom 0.4.4",
  "link",
  "link-live-macros",
+ "rustix",
+ "sha2",
 ]
 
 [[package]]

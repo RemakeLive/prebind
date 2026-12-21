@@ -8,3 +8,7 @@ publish = false
 link = { path = "../../crates/link" }
 link-live = { path = "../../crates/link-live" }
 futures = "=0.3.32"
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

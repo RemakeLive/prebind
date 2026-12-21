@@ -403,17 +403,22 @@ name = "link-live"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "getrandom",
  "link",
  "link-live-macros",
+ "rustix",
+ "sha2",
 ]
 
 [[package]]
 name = "link-live-example"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "futures",
  "link",
  "link-live",
+ "tempfile",
 ]
 
 [[package]]

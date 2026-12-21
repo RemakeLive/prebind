@@ -11,13 +11,14 @@ use link::serde_json::{self, json, Value};
 
 use crate::{build, invalid};
 
-const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift] | runtime|memory|transport MATH_EXE PIN | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | compare BEFORE.json AFTER.json MAX_PERCENT";
+const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift] | runtime|memory|transport MATH_EXE PIN | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | bulk IDENTITY_EXE PIN [--shared] | compare BEFORE.json AFTER.json MAX_PERCENT";
 
 pub fn handles(args: &[OsString]) -> bool {
     matches!(
         args.first().and_then(|s| s.to_str()),
         Some(
             "compile"
+                | "bulk"
                 | "runtime"
                 | "memory"
                 | "transport"
@@ -349,6 +350,48 @@ fn reload(samples: &mut Samples, args: &[OsString]) -> io::Result<()> {
     Ok(())
 }
 
+fn bulk(samples: &mut Samples, args: &[OsString]) -> io::Result<()> {
+    use link_live::bulk::{Policy, Session};
+    let pin = args[1].to_str().ok_or_else(|| invalid(HELP))?;
+    let shared = match args.get(2) {
+        None => false,
+        Some(flag) if flag == "--shared" => true,
+        _ => return Err(invalid(HELP)),
+    };
+    for pair in 0..3 {
+        for use_shared in [pair == 1, pair != 1] {
+            if use_shared && !shared {
+                continue;
+            }
+            let (mode, policy) = if use_shared {
+                ("shared", Policy::Shared)
+            } else {
+                ("portable", Policy::Portable)
+            };
+            let mut session =
+                Session::spawn(Path::new(&args[0]), pin, Duration::from_secs(10), policy)?;
+            let mut out = Vec::new();
+            for size in [64, 65536, 524288, 524289, 1048576, 8388608] {
+                let mut input: Vec<_> = (0..size).map(|i| i as u8).collect();
+                let name = format!("{mode}.{size}.ns");
+                for iteration in 0..12 {
+                    input[0] = iteration;
+                    let start = Instant::now();
+                    session.transfer(&input, &mut out)?;
+                    let elapsed = start.elapsed().as_nanos() as u64;
+                    if out != input {
+                        return Err(invalid("bulk identity mismatch"));
+                    }
+                    if iteration >= 2 {
+                        samples.add(&name, elapsed);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn compare(args: &[OsString]) -> io::Result<()> {
     let read = |p: &OsString| -> io::Result<Value> {
         Ok(serde_json::from_slice(&crate::cache::read_bounded(
@@ -425,6 +468,14 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         }
         ("studio", 0) | ("pipeline", 2) => studio(&mut samples, args)?,
         ("image", 2) => image(&mut samples, args)?,
+        ("bulk", 2 | 3) => {
+            profile = if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            };
+            bulk(&mut samples, args)?;
+        }
         ("reload", 4) => {
             profile = "local";
             reload(&mut samples, args)?;

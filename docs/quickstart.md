@@ -50,6 +50,14 @@ scripts and refuses to change a recorded profile.
 Both AOT profiles depend on `link-lite`, available as `link` in application
 code. `micro` disables default features and enables `micro`; `lite` uses
 the default handshake backend. See [Link Lite and Micro](lite.md).
+
+For a new Micro project, `cargo link new tiny-app --profile micro --lean`
+opts into a dev-profile preset: it omits debug info and sets
+`hmac-sha256` to optimization level 3. Debug assertions and overflow
+checks remain enabled. The preset changes neither release builds nor
+dependencies, and it makes no timing guarantee. `--lean` is only
+available with `new` and an explicit `--profile micro`.
+
 New AOT apps have no build script and include `../.link/modules.rs` from
 `src/main.rs`. To adapt an existing app, add that include and remove any
 use of `link::import!()` or the standard SDK build hook. AOT profiles

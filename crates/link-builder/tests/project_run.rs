@@ -7,6 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+const LEAN_DEV: &str =
+    "\n[profile.dev]\ndebug = 0\n\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n";
+
 struct Watch {
     child: Child,
     lines: Receiver<String>,
@@ -109,6 +112,107 @@ fn write_app(path: &Path, version: &str) -> io::Result<()> {
 "#
         ),
     )
+}
+
+#[test]
+fn micro_lean_scaffold_changes_only_dev_settings_and_runs() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let cli = |at: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_link-builder"))
+            .current_dir(at)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("LINK_CACHE_DIR", root.join("cache"))
+            .args(args)
+            .output()
+    };
+    let ok = |output: std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for args in [
+        &["new", "invalid", "--lean"][..],
+        &["new", "invalid", "--lean", "--profile", "lite"],
+        &["new", "invalid", "--profile", "standard", "--lean"],
+        &["new", "invalid", "--lean", "--profile", "micro", "--lean"],
+    ] {
+        assert!(!cli(&root, args)?.status.success(), "{args:?}");
+        assert!(!root.join("invalid").exists(), "{args:?}");
+    }
+    let init = root.join("init");
+    fs::create_dir(&init)?;
+    for args in [
+        &["init", "--lean"][..],
+        &["init", "--profile", "micro", "--lean"],
+        &[
+            "init",
+            "--manifest-path",
+            "Cargo.toml",
+            "--lean",
+            "--profile",
+            "micro",
+        ],
+    ] {
+        assert!(!cli(&init, args)?.status.success(), "{args:?}");
+        assert_eq!(fs::read_dir(&init)?.count(), 0, "{args:?}");
+    }
+    ok(cli(&root, &["new", "plain", "--profile", "micro"])?);
+    let plain = fs::read_to_string(root.join("plain/Cargo.toml"))?
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    assert!(plain.get("profile").is_none());
+    let packages = |path: &Path, app: &str| -> io::Result<Vec<String>> {
+        Ok(fs::read_to_string(path)?
+            .lines()
+            .filter_map(|line| line.strip_prefix("name = "))
+            .map(|name| name.trim_matches('"'))
+            .filter(|name| *name != app)
+            .map(str::to_owned)
+            .collect())
+    };
+    let plain_packages = packages(&root.join("plain/Cargo.lock"), "plain")?;
+    for (name, args) in [
+        (
+            "lean-first",
+            ["new", "lean-first", "--lean", "--profile", "micro"],
+        ),
+        (
+            "lean-last",
+            ["new", "lean-last", "--profile", "micro", "--lean"],
+        ),
+    ] {
+        ok(cli(&root, &args)?);
+        let project = root.join(name);
+        let manifest = fs::read_to_string(project.join("Cargo.toml"))?;
+        assert!(manifest.contains(LEAN_DEV));
+        let manifest = manifest.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(manifest["profile"].as_table().unwrap().len(), 1);
+        assert_eq!(
+            manifest["dependencies"].to_string(),
+            plain["dependencies"].to_string()
+        );
+        assert_eq!(packages(&project.join("Cargo.lock"), name)?, plain_packages);
+        if name == "lean-last" {
+            fs::write(
+                project.join("src/main.rs"),
+                r#"include!("../.link/modules.rs");
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    assert!(std::panic::catch_unwind(|| debug_assert!(false)).is_err());
+    assert!(std::panic::catch_unwind(|| std::hint::black_box(u8::MAX) + 1).is_err());
+    println!("lean dev checks passed");
+}
+"#,
+            )?;
+            assert!(ok(cli(&project, &["run"])?).contains("lean dev checks passed"));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -346,10 +450,7 @@ fn direct_watch_replays_source_edits_and_respects_its_guards() -> io::Result<()>
     let manifest = project.join("Cargo.toml");
     fs::write(
         &manifest,
-        format!(
-            "{}\n# invalidates the captured plan\n",
-            fs::read_to_string(&manifest)?
-        ),
+        format!("{}{LEAN_DEV}", fs::read_to_string(&manifest)?),
     )?;
     launched(&mut strict, "app=edited", "cargo");
     app("after-refresh")?;

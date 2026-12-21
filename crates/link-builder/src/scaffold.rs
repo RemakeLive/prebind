@@ -17,6 +17,8 @@ const MAIN: &str = "use link::prelude::*;\n\nlink::import!();\n\nfn main() -> Re
 const AOT_MAIN: &str = "include!(\"../.link/modules.rs\");\n\nfn main() -> link::Result<()> {\n    println!(\"Link project ready\");\n    Ok(())\n}\n";
 const BUILD: &str = "fn main() {\n    let root = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\"));\n    link::installed_bindings(root).expect(\"run cargo link install first\");\n}\n";
 const LIMIT: usize = 1024 * 1024;
+const LEAN_DEV: &str =
+    "\n[profile.dev]\ndebug = 0\n\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n";
 
 fn profile_flag(args: &[OsString]) -> io::Result<Option<Profile>> {
     match args {
@@ -27,13 +29,26 @@ fn profile_flag(args: &[OsString]) -> io::Result<Option<Profile>> {
 }
 
 pub(crate) fn new(path: &Path, args: &[OsString]) -> io::Result<()> {
-    let profile = profile_flag(args)?;
+    let (profile_args, lean) = match args {
+        [flag, rest @ ..] if flag == "--lean" => (rest, true),
+        [rest @ .., flag] if flag == "--lean" => (rest, true),
+        _ => (args, false),
+    };
+    let profile = profile_flag(profile_args)?;
+    if lean && profile != Some(Profile::Micro) {
+        return Err(invalid(
+            "--lean requires an explicit --profile micro with new",
+        ));
+    }
     let path = env::current_dir()?.join(path);
     let parent = path
         .parent()
         .ok_or_else(|| invalid("new project requires a parent"))?;
     cache::absolute_tree(parent, false)?;
-    let source = skeleton(&path)?;
+    let mut source = skeleton(&path)?;
+    if lean {
+        source.push_str(LEAN_DEV);
+    }
     fs::create_dir(&path)?;
     let root = path.canonicalize()?;
     let manifest = root.join("Cargo.toml");

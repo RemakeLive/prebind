@@ -153,27 +153,7 @@ impl Inputs {
         }
         build::regular_file(&root.join("src/main.rs"))?;
         tree(&root.join("src"), None, &mut 256, 0)?;
-        let opt = doc.get("profile").is_none_or(|profile| {
-            profile
-                .as_table_like()
-                .is_some_and(|table| table.len() == 1)
-                && profile
-                    .get("dev")
-                    .and_then(Item::as_table_like)
-                    .is_some_and(|table| table.len() == 1)
-                && profile["dev"]
-                    .get("package")
-                    .and_then(Item::as_table_like)
-                    .is_some_and(|table| table.len() == 1)
-                && profile["dev"]["package"]
-                    .get("hmac-sha256")
-                    .and_then(Item::as_table_like)
-                    .is_some_and(|table| {
-                        table.len() == 1
-                            && table.get("opt-level").and_then(Item::as_integer) == Some(3)
-                    })
-        });
-        if !opt {
+        if !allowed_profiles(&doc) {
             return Err(unsupported("custom Cargo profiles"));
         }
         let dep = doc
@@ -263,6 +243,65 @@ impl Inputs {
 
 fn only(table: &dyn TableLike, allowed: &[&str]) -> bool {
     table.iter().all(|(key, _)| allowed.contains(&key))
+}
+
+fn allowed_profiles(doc: &DocumentMut) -> bool {
+    let Some(profile) = doc.get("profile") else {
+        return true;
+    };
+    let Some(profile) = profile.as_table_like().filter(|table| table.len() == 1) else {
+        return false;
+    };
+    let Some(dev) = profile.get("dev").and_then(Item::as_table_like) else {
+        return false;
+    };
+    !dev.is_empty()
+        && only(dev, &["debug", "package"])
+        && dev
+            .get("debug")
+            .is_none_or(|debug| debug.as_integer() == Some(0))
+        && dev.get("package").is_none_or(|package| {
+            package
+                .as_table_like()
+                .filter(|table| table.len() == 1)
+                .and_then(|table| table.get("hmac-sha256"))
+                .and_then(Item::as_table_like)
+                .is_some_and(|table| {
+                    table.len() == 1 && table.get("opt-level").and_then(Item::as_integer) == Some(3)
+                })
+        })
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn direct_replay_allows_only_vetted_dev_profile_settings() {
+        for valid in [
+            "",
+            "[profile.dev]\ndebug = 0",
+            "[profile.dev.package.hmac-sha256]\nopt-level = 3",
+            "[profile.dev]\ndebug = 0\n[profile.dev.package.hmac-sha256]\nopt-level = 3",
+        ] {
+            assert!(allowed_profiles(&valid.parse().unwrap()), "{valid}");
+        }
+        for invalid in [
+            "[profile.dev]",
+            "[profile.dev]\ndebug = false",
+            "[profile.dev]\ndebug = 1",
+            "[profile.dev]\ndebug = \"none\"",
+            "[profile.dev]\ndebug = 0\nopt-level = 3",
+            "[profile.dev]\ndebug = 0\noverflow-checks = false",
+            "[profile.dev]\ndebug = 0\n[profile.release]\ndebug = 0",
+            "[profile.dev]\ndebug = 0\n[profile.dev.package]",
+            "[profile.dev]\ndebug = 0\n[profile.dev.package.hmac-sha256]\nopt-level = 2",
+            "[profile.dev]\ndebug = 0\n[profile.dev.package.hmac-sha256]\nopt-level = 3\ndebug = 0",
+            "[profile.dev]\ndebug = 0\n[profile.dev.package.other]\nopt-level = 3",
+        ] {
+            assert!(!allowed_profiles(&invalid.parse().unwrap()), "{invalid}");
+        }
+    }
 }
 
 fn document(path: &Path) -> io::Result<DocumentMut> {

@@ -635,7 +635,7 @@ fn candidate(
     let exe = dir
         .path()
         .join(source.file_name().expect("binary filename"));
-    build::copy_pinned(&source, &exe, &link::digest(&source)?)?;
+    build::stage_dev_executable(&source, &exe)?;
     let staged_at = Instant::now();
     Ok(Candidate {
         dir,

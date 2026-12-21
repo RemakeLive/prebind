@@ -451,6 +451,19 @@ fn stage(
 }
 
 pub(crate) fn copy_pinned(source: &Path, dest: &Path, digest: &str) -> io::Result<()> {
+    copy_executable(source, dest, digest, Staging::Durable)
+}
+
+pub(crate) fn stage_dev_executable(source: &Path, dest: &Path) -> io::Result<()> {
+    copy_executable(source, dest, &link::digest(source)?, Staging::Session)
+}
+
+enum Staging {
+    Durable,
+    Session,
+}
+
+fn copy_executable(source: &Path, dest: &Path, digest: &str, staging: Staging) -> io::Result<()> {
     let mut temporary =
         tempfile::NamedTempFile::new_in(dest.parent().expect("destination parent"))?;
     io::copy(&mut File::open(source)?, temporary.as_file_mut())?;
@@ -465,7 +478,10 @@ pub(crate) fn copy_pinned(source: &Path, dest: &Path, digest: &str) -> io::Resul
             .as_file()
             .set_permissions(fs::Permissions::from_mode(0o500))?;
     }
-    temporary.as_file().sync_all()?;
+    // Application session copies are never reused after the process exits.
+    if matches!(staging, Staging::Durable) {
+        temporary.as_file().sync_all()?;
+    }
     match temporary.persist_noclobber(dest) {
         Ok(_) => {}
         Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
@@ -599,6 +615,47 @@ mod tests {
         }
         assert!(stage(&source, &root, "target", "provider").is_err());
         assert_eq!(fs::read(second).unwrap(), b"different");
+    }
+
+    #[test]
+    fn durable_and_session_executables_are_checked_copies_that_never_clobber() -> io::Result<()> {
+        for staging in [Staging::Durable, Staging::Session] {
+            let root = tempfile::tempdir()?;
+            let source = root.path().join("source");
+            let dest = root.path().join("dest");
+            fs::write(&source, b"first")?;
+            let digest = link::digest(&source)?;
+            fs::write(&source, b"changed before copy")?;
+            let error = copy_executable(&source, &dest, &digest, staging).unwrap_err();
+            assert!(error.to_string().contains("digest mismatch while staging"));
+            assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        }
+
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        let durable = root.path().join("durable");
+        let session = root.path().join("session");
+        fs::write(&source, b"original")?;
+        copy_pinned(&source, &durable, &link::digest(&source)?)?;
+        stage_dev_executable(&source, &session)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            for file in [&durable, &session] {
+                assert_eq!(fs::metadata(file)?.permissions().mode() & 0o777, 0o500);
+            }
+            let alias = root.path().join("alias");
+            symlink(&session, &alias)?;
+            assert!(copy_pinned(&source, &alias, &link::digest(&source)?).is_err());
+            assert!(stage_dev_executable(&source, &alias).is_err());
+            assert_eq!(fs::read_link(&alias)?, session);
+        }
+        fs::write(&source, b"updated")?;
+        assert!(copy_pinned(&source, &durable, &link::digest(&source)?).is_err());
+        assert!(stage_dev_executable(&source, &session).is_err());
+        assert_eq!(fs::read(&durable)?, b"original");
+        assert_eq!(fs::read(&session)?, b"original");
+        Ok(())
     }
 
     #[cfg(unix)]

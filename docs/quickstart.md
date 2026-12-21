@@ -184,6 +184,9 @@ and project configuration, rebuilding after changes and keeping the old app
 on a failed build. Type `quit` or close stdin to stop the direct application
 child. This is an application restart, not live state migration or a process
 sandbox. Shutdown waits for any synchronous Cargo build already in progress.
+The watcher runs a verified, private executable copy that is not reused
+after the process exits. Only this temporary copy skips the disk sync;
+packages and other durable artifacts retain it.
 It does not track undeclared external inputs. Existing
 `dev webview`, `dev live`, and `dev modules` remain separate.
 

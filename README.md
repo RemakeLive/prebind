@@ -9,6 +9,11 @@ without compiling its implementation. The [portable contract artifact](docs/port
 preserves named types and declaration order for offline Rust generation.
 Bindings for other languages remain [roadmap goals](docs/roadmap.md).
 
+Start with the [project quickstart](docs/quickstart.md), [versioning
+policy](docs/versioning.md), or [standalone Micro configuration](docs/lite.md#optional-link-micro-configuration).
+The [matched SDK measurements](results/sdk/README.md) separate consumer
+build time from provider startup and steady calls.
+
 ```sh
 cargo link build
 cargo link verify PATH SHA256
@@ -75,7 +80,6 @@ separate, import-free probe, not a general provider loader.
 
 - **Wrap an existing Rust crate:** [generate and review an offline adapter](docs/wrap.md) with `cargo link wrap`.
 
-- **Start a Rust project:** [scaffold a standalone app and add pinned providers](docs/quickstart.md) with `cargo link new`.
 - **Link Studio:** run the same [image workbench](examples/studio/README.md)
   with generated, pinned IPC clients or direct Rust engines. The headless
   smoke prints the same report in both builds; the WebView adds previews,

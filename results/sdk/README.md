@@ -1,5 +1,43 @@
 # SDK cost after the project and transport changes
 
+## Link Micro follow-up
+
+The optional `micro` backend landed in `6d1b5ac`. This is a **new matched
+comparison** against the default Lite backend with the shared validator,
+not a third hand-picked column from the earlier Standard/Lite runs. The
+upstream provider executable, AOT source and allocator probe were unchanged.
+Same machine and sampling procedure as below, alternating Micro first, Lite
+first, then Micro first. No provider build or checkout setup in build timings.
+
+| Median | Lite | Micro |
+|---|---:|---:|
+| Fresh dev build | 5.985 s | 2.226 s |
+| No changes | 140 ms | 119 ms |
+| Edit | 315 ms | 304 ms |
+| Compiled entries including application and allocator probe | 18 | 4 |
+| Release provider open and resolve | 2.13 ms | 7.87 ms |
+| Scalar IPC | 13.57 us | 14.79 us |
+| 256 additions | 35.55 us | 37.20 us |
+
+Micro cut median fresh build time by 63% in this sample. It also took
+longer to open the pinned provider. This benchmark does not isolate the
+cost of the different hash and hello backends. Choose Micro for compile
+cost, not as a promise of faster calls. The only normal dependency of the
+Micro SDK itself was `hmac-sha256`; the benchmark adds `stats_alloc`.
+See [raw builds](micro-build.json) and [runtime](micro-runtime.json).
+
+```sh
+cargo link bench compile micro > target/micro-build.json
+cargo link bench runtime "$MATH_EXE" "$MATH_PIN" --micro > target/micro-runtime.json
+cargo link bench gate target/micro-build.json target/micro-runtime.json
+```
+
+This gate checks the same allocation rules, a four-entry Micro build,
+and the relative build median against Lite. `compile micro` also checks
+the exact package names in the build log.
+
+## Standard and Lite before Micro
+
 Linux x86_64 GNU, AMD BC-250, Rust/Cargo 1.100.1. These are local
 measurements, not hosted runner times. The [previous captures](../optimization/README.md)
 use the same generated Math workload but predate the new SDK features.

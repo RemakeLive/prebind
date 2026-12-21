@@ -11,7 +11,7 @@ use link::serde_json::{self, json, Value};
 
 use crate::{build, invalid};
 
-const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift] | runtime|memory|transport MATH_EXE PIN | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | bulk IDENTITY_EXE PIN [--shared] | compare BEFORE.json AFTER.json MAX_PERCENT | gate COMPILE.json RUNTIME.json";
+const HELP: &str = "bench compile [default|lean|mold|lld|kache|sccache|cranelift|micro] | runtime|memory|transport MATH_EXE PIN [--micro] | image|pipeline WORKBENCH_EXE PIN | studio | reload V1 PIN V2 PIN | bulk IDENTITY_EXE PIN [--shared] | compare BEFORE.json AFTER.json MAX_PERCENT | gate COMPILE.json RUNTIME.json";
 
 pub fn handles(args: &[OsString]) -> bool {
     matches!(
@@ -117,8 +117,16 @@ fn clients(samples: &mut Samples, args: &[OsString], profile: &str) -> io::Resul
         .prefix("link-profile-")
         .tempdir_in(build::ensure_tree(&root, &["target"])?)?;
     for pair in 0..3 {
-        for lite in [pair != 1, pair == 1] {
-            let mode = if lite { "lite" } else { "standard" };
+        for candidate in [pair != 1, pair == 1] {
+            let micro = profile == "micro" && candidate;
+            let lite = profile == "micro" || candidate;
+            let mode = if micro {
+                "micro"
+            } else if lite {
+                "lite"
+            } else {
+                "standard"
+            };
             let suffix = if lite { "-lite" } else { "" };
             let target = if compile {
                 temp.path().join(format!("{pair}-{mode}"))
@@ -137,7 +145,12 @@ fn clients(samples: &mut Samples, args: &[OsString], profile: &str) -> io::Resul
                 !compile,
             );
             cmd.env("LINK_MATH_RS", &source);
-            configure(&mut cmd, profile)?;
+            if micro {
+                cmd.args(["--no-default-features", "--features", "micro"]);
+            }
+            if profile != "micro" {
+                configure(&mut cmd, profile)?;
+            }
             let bin = exe(
                 &target.join(if compile { "debug" } else { "release" }),
                 &format!("link-client-profile{suffix}"),
@@ -157,6 +170,19 @@ fn clients(samples: &mut Samples, args: &[OsString], profile: &str) -> io::Resul
                         .filter_map(|s| s.trim().strip_prefix("Compiling "))
                         .filter_map(|s| s.split_whitespace().next())
                         .collect();
+                    if micro
+                        && (packages.len() != 4
+                            || ![
+                                "hmac-sha256",
+                                "stats_alloc",
+                                "link-lite",
+                                "link-client-profile-lite",
+                            ]
+                            .iter()
+                            .all(|p| packages.contains(p)))
+                    {
+                        return Err(invalid("Micro graph must contain only the client, allocator probe, SDK and SHA-256 library"));
+                    }
                     if packages.is_empty()
                         || (lite
                             && packages.iter().any(|s| {
@@ -415,9 +441,15 @@ fn samples(report: &Value, name: &str, count: usize) -> io::Result<Vec<u64>> {
 }
 
 fn gate(build: &Value, runtime: &Value) -> io::Result<()> {
+    let micro = build["profile"] == "micro";
+    let (build_profile, run_profile, modes) = if micro {
+        ("micro", "release-micro", [("micro", 4), ("lite", 18)])
+    } else {
+        ("default", "release", [("lite", 18), ("standard", 31)])
+    };
     for (report, suite, profile) in [
-        (build, "compile", "default"),
-        (runtime, "runtime", "release"),
+        (build, "compile", build_profile),
+        (runtime, "runtime", run_profile),
     ] {
         if report["format"] != 1
             || report["suite"] != suite
@@ -429,7 +461,7 @@ fn gate(build: &Value, runtime: &Value) -> io::Result<()> {
             )));
         }
     }
-    for (mode, max_crates) in [("lite", 18), ("standard", 31)] {
+    for (mode, max_crates) in modes {
         if samples(build, &format!("{mode}.compiled"), 3)?
             .iter()
             .any(|&v| v == 0 || v > max_crates)
@@ -463,10 +495,13 @@ fn gate(build: &Value, runtime: &Value) -> io::Result<()> {
         }
     }
     // Compare within this runner, never against a different machine's clock.
-    if samples(build, "lite.fresh_ns", 3)?[1] >= samples(build, "standard.fresh_ns", 3)?[1] {
-        return Err(invalid(
-            "Lite no longer builds faster than standard on this runner",
-        ));
+    let [(candidate, _), (control, _)] = modes;
+    if samples(build, &format!("{candidate}.fresh_ns"), 3)?[1]
+        >= samples(build, &format!("{control}.fresh_ns"), 3)?[1]
+    {
+        return Err(invalid(format!(
+            "{candidate} no longer builds faster than {control} on this runner"
+        )));
     }
     Ok(())
 }
@@ -529,8 +564,16 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 .ok_or_else(|| invalid(HELP))?;
             clients(&mut samples, &[], profile)?;
         }
-        ("runtime" | "memory" | "transport", 2) => {
-            clients(&mut samples, args, "default")?;
+        ("runtime" | "memory" | "transport", 2 | 3) => {
+            let config = match args.get(2) {
+                Some(flag) if flag == "--micro" => {
+                    profile = "release-micro";
+                    "micro"
+                }
+                None => "default",
+                _ => return Err(invalid(HELP)),
+            };
+            clients(&mut samples, &args[..2], config)?;
             samples.0.retain(|key, _| match suite {
                 "memory" => !key.ends_with(".ns"),
                 "transport" => {

@@ -10,6 +10,10 @@ publish = false
 name = "link-client-profile-lite"
 path = "../client/src/main.rs"
 
+[features]
+default = ["link/standard-hello"]
+micro = ["link/micro"]
+
 [dependencies]
-link = { package = "link-lite", path = "../../../crates/link-lite" }
+link = { package = "link-lite", path = "../../../crates/link-lite", default-features = false }
 stats_alloc = "=0.1.10"

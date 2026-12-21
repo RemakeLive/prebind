@@ -24,6 +24,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - run: cargo test --workspace --locked -j2 -- --test-threads=1
+      - run: cargo test --locked -j2 -p link-lite --no-default-features --features micro
       - run: cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
       - run: cargo test --locked -j2 --manifest-path examples/toolbox/provider/Cargo.toml
       - name: Check public SDK documentation
@@ -121,10 +122,13 @@ jobs:
           "$cli" bench compile > target/build-cost.json
           "$cli" bench runtime "$provider" "$pin" > target/runtime-cost.json
           "$cli" bench gate target/build-cost.json target/runtime-cost.json
+          "$cli" bench compile micro > target/micro-build.json
+          "$cli" bench runtime "$provider" "$pin" --micro > target/micro-runtime.json
+          "$cli" bench gate target/micro-build.json target/micro-runtime.json
       - name: Record matched results even if the budget fails
         if: always()
         run: |
-          for file in target/build-cost.json target/runtime-cost.json; do
+          for file in target/build-cost.json target/runtime-cost.json target/micro-build.json target/micro-runtime.json; do
             if test -s "$file"; then
               echo "### $file" >> "$GITHUB_STEP_SUMMARY"
               jq -r '.metrics | to_entries[] | "    \(.key): p50=\(.value.p50) p95=\(.value.p95) n=\(.value.samples | length)"' "$file" >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod compare;
+pub mod compatibility;
+#[path = "../../link-macros/src/deprecation.rs"]
+mod deprecation;
 mod lite;
 mod pipeline;
 mod recipe;
@@ -109,6 +112,8 @@ pub struct Function {
     pub output: Shape,
     #[serde(default, skip_serializing_if = "is_false")]
     pub parallel: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -296,6 +301,16 @@ impl Artifact {
         }
         unique(self.methods.iter().map(|method| method.name.as_str()))?;
         for method in &self.methods {
+            if method
+                .deprecated
+                .as_deref()
+                .is_some_and(|note| !deprecation::valid_note(note))
+            {
+                return Err(invalid(format!(
+                    "invalid deprecation note: {}",
+                    method.name
+                )));
+            }
             if ["contract", "resolve", "runtime_mut"].contains(&method.name.as_str()) {
                 return Err(invalid(format!(
                     "method collides with generated client: {}",

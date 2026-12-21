@@ -19,6 +19,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 pub(crate) struct Selection {
     pub key: Key,
     provider: String,
+    pub prepared: bool,
     release: Option<Release>,
 }
 
@@ -72,9 +73,16 @@ pub(crate) fn candidate(root: &Path, name: &str, host: &str) -> io::Result<Optio
         field(target, "contract_sha256")?,
         field(target, "provider_sha256")?,
     )?;
+    let prepared = target.get("prepared").is_some();
     let release = match target.len() {
-        2 => None,
-        6 => {
+        2 if !prepared => None,
+        3 if prepared
+            && target.get("prepared").and_then(Item::as_str) == Some(name)
+            && crate::prepare::prepared(name).is_some_and(|(provider, _)| provider == name) =>
+        {
+            None
+        }
+        6 if !prepared => {
             let repo = field(target, "repo")?;
             let (owner, repository) = repo
                 .split_once('/')
@@ -108,8 +116,15 @@ pub(crate) fn candidate(root: &Path, name: &str, host: &str) -> io::Result<Optio
     Ok(Some(Selection {
         key,
         provider: name.into(),
+        prepared,
         release,
     }))
+}
+
+impl Selection {
+    pub(crate) fn is_release(&self) -> bool {
+        self.release.is_some()
+    }
 }
 
 fn field<'a>(target: &'a dyn TableLike, key: &str) -> io::Result<&'a str> {
@@ -138,6 +153,7 @@ pub(crate) fn run(name: &OsStr, manifest: &Path) -> io::Result<()> {
         key,
         provider: canonical,
         release,
+        ..
     } = selection(&project.root, name, &host)?;
     let release = release
         .ok_or_else(|| invalid("fetch requires explicit GitHub release settings in Link.toml"))?;

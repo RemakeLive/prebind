@@ -12,6 +12,7 @@ use crate::{
 };
 
 const WEBVIEW: &str = include_str!("../../link-webview/src/desktop.rs");
+const WEBVIEW_V1: &str = include_str!("prepare_webview_v1.rs");
 const STUDIO: &str = include_str!("../../../recipes/studio.toml");
 const TOOLBOX: &str = include_str!("../../../examples/toolbox/provider/src/contract.rs");
 
@@ -90,7 +91,7 @@ fn parse(bytes: &[u8]) -> io::Result<DocumentMut> {
         .map_err(io::Error::other)
 }
 
-pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
+pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> {
     let (provider, prefix) = prepared(name).ok_or_else(|| {
         invalid("unknown prepared provider or alias; see docs/catalog.md for the allowlist")
     })?;
@@ -122,7 +123,7 @@ pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
         return Err(invalid("unexpected table in Link.toml"));
     }
     let artifact = match provider {
-        "webview" => link_codegen::export(WEBVIEW, "Desktop", "1.0.0")?,
+        "webview" => link_codegen::export(WEBVIEW, "Desktop", "1.1.0")?,
         "studio" => link_codegen::recipe(STUDIO)?.artifact,
         "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.0.0")?,
         _ => unreachable!("fixed preparation entries"),
@@ -154,16 +155,33 @@ pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
     let targets = edit::child(tables, "targets", true)?
         .as_table_like_mut()
         .expect("validated targets");
-    if targets.contains_key(&host) {
+    let rebuild = if targets.contains_key(&host) {
         let selection = fetch::selection(&project.root, provider, &host)?;
-        let key = selection.key;
-        let (current, _) = Cache::open(&host)?.read(&key)?;
-        if current.bytes != bytes {
+        if selection.is_release() {
             return Err(invalid(
-                "existing catalog mapping differs from the trusted recipe",
+                "refusing to replace an external release mapping in Link.toml",
             ));
         }
+        let (current, _) = Cache::open(&host)?.read(&selection.key)?;
+        if refresh {
+            check_refresh(provider, selection.prepared, &current.artifact, &artifact)?;
+            true
+        } else if current.bytes == bytes {
+            false
+        } else {
+            return Err(invalid(format!(
+                "existing {provider} catalog mapping differs from the trusted recipe; review the change and run cargo link prepare {name} --refresh"
+            )));
+        }
     } else {
+        if refresh {
+            return Err(invalid(format!(
+                "no existing {provider} mapping for {host}; start with cargo link prepare {name}"
+            )));
+        }
+        true
+    };
+    if rebuild {
         let checkout = build::workspace()?;
         let source = build::regular_file(&checkout.join(source))?;
         let cargo =
@@ -171,6 +189,8 @@ pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
         let provider_exe =
             build::compile(&source, &cargo, &host, bin, build::Profile::OfflineRelease)?;
         let pin = link::digest(&provider_exe)?;
+        link::Runtime::spawn(&provider_exe, &pin, std::time::Duration::from_secs(5))?
+            .require(artifact.contract()?)?;
         let temp = tempfile::NamedTempFile::new()?;
         std::fs::write(temp.path(), bytes)?;
         let named = Named::read(temp.path(), None)?;
@@ -178,6 +198,7 @@ pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
         let mut target = Table::new();
         target.insert("contract_sha256", toml_edit::value(&key.contract));
         target.insert("provider_sha256", toml_edit::value(&key.provider));
+        target.insert("prepared", toml_edit::value(provider));
         targets.insert(&host, Item::Table(target));
         cache::print_key(&key, &host);
     }
@@ -193,5 +214,26 @@ pub(crate) fn run(name: &str, manifest: &Path) -> io::Result<()> {
         None => scaffold::create(&path, spec.to_string().as_bytes())?,
     }
     println!("prepared={name}\nprovider={provider}");
+    if refresh {
+        println!("manifest unchanged; use cargo link update {name} to preview the new pins");
+    }
+    Ok(())
+}
+
+fn check_refresh(
+    provider: &str,
+    marked: bool,
+    current: &link_codegen::Artifact,
+    next: &link_codegen::Artifact,
+) -> io::Result<()> {
+    let legacy_webview = provider == "webview"
+        && (current == &link_codegen::export(WEBVIEW, "Desktop", "1.0.0")?
+            || current == &link_codegen::export(WEBVIEW_V1, "Desktop", "1.0.0")?);
+    if !marked && !legacy_webview {
+        return Err(invalid(
+            "existing pin is not a recognized checkout-prepared mapping; refusing to replace it",
+        ));
+    }
+    link_codegen::compatibility::check(current, next)?;
     Ok(())
 }

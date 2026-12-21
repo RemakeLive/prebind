@@ -9,6 +9,7 @@ use syn::{
     Type, Visibility,
 };
 
+mod deprecation;
 mod exports;
 
 fn output(result: syn::Result<Tokens>) -> TokenStream {
@@ -294,6 +295,21 @@ struct Operation<'a> {
     name: String,
     params: Vec<(&'a Ident, String, &'a Type)>,
     reply: &'a Type,
+    deprecated: Option<LitStr>,
+}
+
+impl Operation<'_> {
+    fn deprecated_attr(&self) -> Option<Tokens> {
+        self.deprecated
+            .as_ref()
+            .map(|note| quote!(#[deprecated(note = #note)]))
+    }
+
+    fn allow_deprecated(&self) -> Option<Tokens> {
+        self.deprecated
+            .as_ref()
+            .map(|_| quote!(#[allow(deprecated)]))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -500,7 +516,9 @@ impl Operation<'_> {
                     },
                 ),
             };
+            let deprecated = self.deprecated_attr();
             methods.extend(quote! {
+                #deprecated
                 pub fn #helper(&mut self, #(#params)* #output_parameter) -> ::link::Result<#returns> {
                     if self.0.supports_binary() {
                         #wire_decl
@@ -586,6 +604,7 @@ fn operations(item: &ItemTrait) -> syn::Result<Vec<Operation<'_>>> {
                 name,
                 params,
                 reply: result_type(&sig.output)?,
+                deprecated: deprecation::note(&method.attrs)?,
             })
         })
         .collect()
@@ -627,6 +646,7 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
     });
     let argument_map = Ident::new("__link_args", Span::mixed_site());
     let client_methods = operations.iter().enumerate().map(|(index, operation)| {
+        let deprecated = operation.deprecated_attr();
         let ident = operation.ident;
         let name = &operation.name;
         let reply = operation.reply;
@@ -639,6 +659,7 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
         let (wire_decl, wire_ctor, _) = operation.wire_tuple(&order, &large_tuple);
         let values = order.iter().map(|index| operation.params[index.index as usize].0);
         quote!(
+            #deprecated
             pub fn #ident(&mut self, #(#args),*) -> ::link::Result<#reply> {
                 if self.0.supports_binary() {
                     #wire_decl
@@ -660,6 +681,8 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
             }
             let ident = operation.ident;
             let many = format_ident!("{many_name}");
+            let deprecated = operation.deprecated_attr();
+            let allow = operation.allow_deprecated();
             let reply = operation.reply;
             let types = operation.params.iter().map(|(_, _, ty)| ty);
             let names: Vec<_> = operation.params.iter().map(|(ident, _, _)| ident).collect();
@@ -685,6 +708,8 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
                 }
             };
             Some(quote! {
+                #deprecated
+                #allow
                 /// Call in order, stopping at the first error without rolling back earlier calls.
                 pub fn #many(&mut self, #calls: ::std::vec::Vec<(#(#types,)*)>) -> ::link::Result<::std::vec::Vec<#reply>> {
                     ::link::binary::check_batch(#calls.len())?;
@@ -706,6 +731,8 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
     });
     let direct_batches = batch_methods(true);
     let direct_methods = operations.iter().map(|operation| {
+        let deprecated = operation.deprecated_attr();
+        let allow = operation.allow_deprecated();
         let ident = operation.ident;
         let reply = operation.reply;
         let args = operation
@@ -714,6 +741,8 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
             .map(|(ident, _, ty)| quote!(#ident: #ty));
         let values = operation.params.iter().map(|(ident, _, _)| ident);
         quote!(
+            #deprecated
+            #allow
             #[inline]
             pub fn #ident(&mut self, #(#args),*) -> ::link::Result<#reply> {
                 #trait_name::#ident(&mut self.0, #(#values),*)
@@ -763,6 +792,10 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
         .iter()
         .any(|operation| !operation.params.is_empty());
     let mutability = needs_mut.then(|| quote!(mut));
+    let allow_deprecated = operations
+        .iter()
+        .any(|operation| operation.deprecated.is_some())
+        .then(|| quote!(#[allow(deprecated)]));
     Ok(quote!(
         #item
 
@@ -808,6 +841,7 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
                 <Self as ::link::Service>::dispatch_typed_into(self, method, request, &mut response)?;
                 ::core::result::Result::Ok(response)
             }
+            #allow_deprecated
             fn dispatch_typed_into(
                 &mut self,
                 method: &str,
@@ -819,6 +853,7 @@ fn generate(item: ItemTrait, name: LitStr, version: LitInt) -> syn::Result<Token
                     _ => Err(::std::io::ErrorKind::InvalidInput.into()),
                 }
             }
+            #allow_deprecated
             fn dispatch(&mut self, method: &str, args: ::link::Value) -> ::link::Result<::link::Value> {
                 let ::link::Value::Object(#mutability #argument_map) = args else {
                     return Err(::std::io::ErrorKind::InvalidInput.into());
@@ -906,7 +941,8 @@ pub fn exports(attr: TokenStream, input: TokenStream) -> TokenStream {
             } else {
                 quote!(::core::result::Result::Ok(#call))
             };
-            quote!(#signature { #body })
+            let allow = method.deprecated.then(|| quote!(#[allow(deprecated)]));
+            quote!(#allow #signature { #body })
         });
         module.attrs.push(syn::parse_quote!(#[forbid(unsafe_code)]));
         let (_, items) = module.content.as_mut().expect("validated inline module");

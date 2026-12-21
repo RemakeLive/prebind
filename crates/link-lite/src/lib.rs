@@ -56,7 +56,7 @@ impl std::ops::Deref for Bytes {
 
 /// Owns one verified provider and its reusable request and reply storage.
 pub struct Runtime {
-    remote: Remote,
+    remote: Remote<()>,
     contract: hello::Contract,
     request: Vec<u8>,
     reply: Vec<u8>,
@@ -115,6 +115,7 @@ impl Runtime {
             let (packet, request) = self.remote.exchange_reusing(
                 Packet::Binary(std::mem::take(&mut self.request)),
                 std::mem::take(&mut self.reply),
+                None,
             )?;
             self.request = request;
             let Packet::Binary(reply) = packet else {

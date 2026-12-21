@@ -333,13 +333,26 @@ impl Contract {
     pub(crate) fn require(&self, mut expected: Self) -> Result<()> {
         expected.normalize()?;
         if self.name != expected.name || self.version != expected.version {
-            return Err(invalid("contract name or major version mismatch"));
+            return Err(invalid(format!(
+                "contract name or major version mismatch: expected {} v{}, advertised {} v{}",
+                expected.name, expected.version, self.name, self.version,
+            )));
         }
         for method in expected.methods {
             match self.method(&method.name) {
                 Some(actual) if actual == &method => {}
-                Some(_) => return Err(invalid(format!("signature mismatch: {}", method.name))),
-                None => return Err(invalid(format!("missing method: {}", method.name))),
+                Some(_) => {
+                    return Err(invalid(format!(
+                        "signature mismatch: {} ({} v{})",
+                        method.name, self.name, self.version
+                    )))
+                }
+                None => {
+                    return Err(invalid(format!(
+                        "missing method: {} ({} v{})",
+                        method.name, self.name, self.version
+                    )))
+                }
             }
         }
         Ok(())

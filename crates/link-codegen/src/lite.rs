@@ -325,6 +325,7 @@ fn emit_method(
     if suffix.is_empty() {
         rust::docs(out, &method.docs, "    ");
     }
+    rust::deprecation(out, method.deprecated.as_deref());
     write!(out, "pub fn {name}{suffix}(&mut self").unwrap();
     for (field, borrow) in method.params.iter().zip(borrows) {
         let ty = borrow.map_or_else(|| field.shape.rust(), |kind| kind.borrowed().into());
@@ -372,6 +373,7 @@ fn bindings(len: usize) -> Vec<String> {
 }
 
 fn emit_batch(out: &mut String, method: &Function, index: usize, order: &[usize]) {
+    rust::deprecation(out, method.deprecated.as_deref());
     let name = &method.name;
     let args = rust::tuple(
         &method

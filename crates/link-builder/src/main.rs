@@ -32,24 +32,29 @@ fn main() -> std::process::ExitCode {
         &args[..]
     };
     if let Err(error) = run(args) {
-        let code = if args.first().is_some_and(|word| word == "package") {
-            "LINK-E109"
-        } else if args.first().is_some_and(|word| word == "wrap") {
-            "LINK-E108"
-        } else if args.first().is_some_and(|word| word == "prepare") {
-            "LINK-E106"
-        } else if error.kind() == ErrorKind::InvalidInput {
-            "LINK-E100"
-        } else {
-            match args.first().and_then(|word| word.to_str()) {
-                Some("new" | "init") => "LINK-E101",
-                Some("check" | "doctor" | "install") => "LINK-E102",
-                Some("run") => "LINK-E103",
-                Some("update" | "outdated") => "LINK-E104",
-                Some("dev") => "LINK-E105",
-                Some("add" | "remove") => "LINK-E107",
-                _ => "LINK-E199",
+        let code = match args.first().and_then(|word| word.to_str()) {
+            Some("package") => "LINK-E109",
+            Some("wrap") => "LINK-E108",
+            Some("prepare") => "LINK-E106",
+            Some("compat") => "LINK-E110",
+            _ if error.kind() == ErrorKind::InvalidInput
+                && error.to_string().starts_with("usage:") =>
+            {
+                "LINK-E100"
             }
+            Some("new" | "init") => "LINK-E101",
+            Some("check" | "doctor" | "install") => "LINK-E102",
+            Some("run") => "LINK-E103",
+            Some("update" | "outdated") => "LINK-E104",
+            Some("dev") => "LINK-E105",
+            Some("add" | "remove") => "LINK-E107",
+            Some("export" | "generate" | "import" | "diff" | "recipe" | "test") => "LINK-E111",
+            Some("cache" | "fetch") => "LINK-E112",
+            Some("build" | "verify" | "inspect") => "LINK-E113",
+            Some("tree" | "info") => "LINK-E114",
+            Some("bench") => "LINK-E115",
+            Some("explain") | None => "LINK-E100",
+            _ => "LINK-E199",
         };
         if error.kind() == ErrorKind::NotFound {
             eprintln!("{code}: NotFound: {error}");
@@ -85,7 +90,12 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
             project_info::update(name, install::manifest(flags)?, apply)
         }
         [cmd, name, args @ ..] if cmd == "prepare" => {
-            prepare::run(cache::word(name)?, install::manifest(args)?)
+            let (flags, refresh) = match args {
+                [flag, rest @ ..] if flag == "--refresh" => (rest, true),
+                [rest @ .., flag] if flag == "--refresh" => (rest, true),
+                _ => (args, false),
+            };
+            prepare::run(cache::word(name)?, install::manifest(flags)?, refresh)
         }
         [cmd, code] if cmd == "explain" => explain(cache::word(code)?),
         [cmd, args @ ..] if cmd == "build" => build::run(build::parse(args)?),
@@ -112,7 +122,7 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         [cmd, args @ ..]
             if matches!(
                 cmd.to_str(),
-                Some("export" | "generate" | "diff" | "test" | "recipe")
+                Some("export" | "generate" | "diff" | "compat" | "test" | "recipe")
             ) =>
         {
             portable::run(cmd, args)
@@ -169,6 +179,12 @@ fn explain(code: &str) -> io::Result<()> {
         "LINK-E107" => "Provider metadata could not be edited. Check the explicit catalog or cache pins and any conflicting provider entry.",
         "LINK-E108" => "Rust wrapper generation failed. Use an explicit locked Cargo package or direct dependency, review unsupported signatures, and select a new output directory.",
         "LINK-E109" => "Package creation or verification failed. Use a locked native project, a new output directory, and an independently trusted bundle.json SHA-256 pin.",
+        "LINK-E110" => "Contract release check failed. Validate both portable artifacts, review cargo link diff, and bump the package minor for additions or both package and wire major versions for breaks.",
+        "LINK-E111" => "Contract export, generation, inspection or comparison failed. Validate the portable artifact with cargo link test, check the supported Rust declarations, and use cargo link compat to check release versions.",
+        "LINK-E112" => "Cache or opt-in fetch failed. Check the host target, authorized contract and provider hashes, and the project Link.toml release fields. A fetch requires verified GitHub attestations.",
+        "LINK-E113" => "Provider build or binary verification failed. Check the exact target, executable, independently authorized pin, and offline Cargo diagnostics.",
+        "LINK-E114" => "Project provider inspection failed. Check the provider name, selected manifest, and cargo link check.",
+        "LINK-E115" => "The requested benchmark command failed. Read its usage and inspect the explicitly pinned inputs.",
         "LINK-E199" => "A Link command failed. Read the included diagnostic and verify its inputs.",
         _ => return Err(invalid("unknown Link diagnostic code")),
     };
@@ -225,5 +241,5 @@ fn invalid(message: impl Into<String>) -> io::Error {
 fn usage() -> io::Error {
     const PACKAGE: &str = "package [--release] [--bin NAME] [--out NEW_DIR] [--manifest-path Cargo.toml] | package verify DIR INDEX_SHA256";
     io::Error::new(ErrorKind::InvalidInput,
-        format!("usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME | {PACKAGE} | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
+        format!("usage: cargo link new PATH | init [--manifest-path PATH] | run [--release] [-- args] | dev [--once] [--release] [-- args] | check | tree | info NAME | outdated | update NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | explain LINK-EXXX | wrap CRATE_OR_MANIFEST [--out NEW_DIR] [--manifest-path Cargo.toml] [--specialize function=TYPE] | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
 }

@@ -16,6 +16,7 @@ pub(crate) struct Exports {
 }
 
 pub(crate) struct Method {
+    pub(crate) deprecated: bool,
     pub(crate) signature: Signature,
     pub(crate) function: Ident,
     pub(crate) arguments: Vec<Ident>,
@@ -137,7 +138,12 @@ pub(crate) fn lower(options: &syn::MetaList, mut module: ItemMod) -> syn::Result
                     ));
                 }
                 function.attrs.retain(|attr| !marker(attr.path(), "export"));
-                docs(&function.attrs)?;
+                let deprecated = super::deprecation::note(&function.attrs)?.is_some();
+                for attr in &function.attrs {
+                    if !attr.path().is_ident("deprecated") {
+                        docs(std::slice::from_ref(attr))?;
+                    }
+                }
                 let parameter = generic(function)?;
                 for Export {
                     name: method_name,
@@ -172,6 +178,7 @@ pub(crate) fn lower(options: &syn::MetaList, mut module: ItemMod) -> syn::Result
                     methods.push(Method {
                         specialization: ty,
                         parallel,
+                        deprecated,
                         ..method
                     });
                     if methods.len() > MAX_METHODS {
@@ -295,6 +302,7 @@ impl Environment {
         self.lower_type(&mut ty, specialize, 0)?;
         signature.output = parse_quote!(-> ::link::Result<#ty>);
         Ok(Method {
+            deprecated: false,
             signature,
             arguments,
             function: function.sig.ident.clone(),

@@ -334,3 +334,49 @@ pub(crate) fn validate_response<'a>(
         _ => Err(invalid("invalid typed reply tag")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Bytes;
+
+    #[test]
+    fn historical_messagepack_and_deterministic_shapes_are_checked_exactly() {
+        type Value = (String, Bytes, i64, f32);
+        // ["é", bin(0, 255), -33, 1.5f32] written against protocol 2.
+        let historic = [
+            0x94, 0xa2, 0xc3, 0xa9, 0xc4, 2, 0, 255, 0xd0, 0xdf, 0xca, 0x3f, 0xc0, 0, 0,
+        ];
+        let value = ("é".into(), Bytes(vec![0, 255]), -33, 1.5_f32);
+        assert_eq!(
+            decode_value::<Value>(&historic, historic.len()).unwrap(),
+            value
+        );
+        assert_eq!(encode_value(&value, historic.len()).unwrap(), historic);
+        for (offset, invalid) in [(0, 0x95), (2, 0xff), (4, 0xc1), (5, 0xff), (11, 0x7f)] {
+            let mut malformed = historic;
+            malformed[offset] = invalid;
+            assert!(decode_value::<Value>(&malformed, 64).is_err());
+        }
+
+        let mut state = 0x9819_u64;
+        for len in 0..180 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let bytes = Bytes(state.to_le_bytes().repeat(len % 16));
+            let value = (
+                "⚙".repeat(len % 11),
+                bytes,
+                state as i64,
+                (state >> 35) as f32 / 8.0,
+            );
+            let mut encoded = encode_value(&value, 1024).unwrap();
+            assert_eq!(decode_value::<Value>(&encoded, 1024).unwrap(), value);
+            for end in 0..encoded.len() {
+                assert!(decode_value::<Value>(&encoded[..end], 1024).is_err());
+            }
+            assert!(decode_value::<Value>(&encoded, encoded.len() - 1).is_err());
+            encoded.push(0xc0);
+            assert!(decode_value::<Value>(&encoded, 1024).is_err());
+        }
+    }
+}

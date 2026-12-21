@@ -356,7 +356,12 @@ pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
         }
         let (schema, source) = if let Some(named) = &provider.named {
             let expected = named.artifact.contract()?;
-            runtime.require(expected.clone())?;
+            runtime.require(expected.clone()).map_err(|error| {
+                invalid(format!(
+                    "provider={} target={host} expected_package={} expected_wire={} advertised_wire={} executable={}: {error}; verify the provider and contract pins, then run cargo link install",
+                    provider.name, named.artifact.package_version, expected.version, contract.version, path.display(),
+                ))
+            })?;
             (
                 serde_json::to_vec(&expected)?,
                 named.artifact.generate()?.into_bytes(),

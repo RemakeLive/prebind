@@ -478,6 +478,32 @@ mod tests {
     use super::*;
     use serde::{Serialize, Serializer};
 
+    #[test]
+    fn deterministic_nested_values_round_trip_and_refuse_truncation_and_trailing_values() {
+        let mut state = 0x5a_u64;
+        for count in 0..160 {
+            let mut value = BTreeMap::new();
+            for i in 0..count % 9 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                value.insert(
+                    format!("entrée {i}"),
+                    (state as i64, Some(Bytes(state.to_le_bytes().to_vec()))),
+                );
+            }
+            let mut data = Vec::new();
+            value.encode(&mut Writer(&mut data)).unwrap();
+            assert_eq!(
+                check::<BTreeMap<String, (i64, Option<Bytes>)>>(&data).unwrap(),
+                value
+            );
+            for offset in 0..data.len() {
+                assert!(check::<BTreeMap<String, (i64, Option<Bytes>)>>(&data[..offset]).is_err());
+            }
+            data.push(0xc0);
+            assert!(check::<BTreeMap<String, (i64, Option<Bytes>)>>(&data).is_err());
+        }
+    }
+
     fn conforms<T: Wire, S: Serialize + ?Sized>(value: T, reference: &S) {
         let expected = rmp_serde::to_vec_named(reference).unwrap();
         let mut actual = Vec::new();

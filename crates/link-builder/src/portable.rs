@@ -25,8 +25,19 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
             let source = generate(artifact(path)?, options)?;
             io::stdout().lock().write_all(source.as_bytes())?;
         }
-        (Some("diff"), [old, new]) => {
-            let changes = link_codegen::diff(&artifact(old)?, &artifact(new)?)?;
+        (Some(command @ ("diff" | "compat")), [old, new]) => {
+            let (old, new) = (artifact(old)?, artifact(new)?);
+            let changes = if command == "compat" {
+                link_codegen::compatibility::check(&old, &new)?
+            } else {
+                link_codegen::diff(&old, &new)?
+            };
+            if command == "compat" {
+                println!(
+                    "release compatible: {} package {} -> {}, wire {} -> {}",
+                    old.name, old.package_version, new.package_version, old.version, new.version
+                );
+            }
             for change in &changes {
                 let label = if change.breaking {
                     "breaking"
@@ -35,7 +46,7 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
                 };
                 println!("{label}: {}", change.description);
             }
-            if changes.iter().any(|change| change.breaking) {
+            if command == "diff" && changes.iter().any(|change| change.breaking) {
                 return Err(invalid("breaking contract changes"));
             }
             if changes.is_empty() {

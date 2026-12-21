@@ -219,6 +219,7 @@ impl Model {
             params,
             output,
             parallel: false,
+            deprecated: None,
         });
         Ok(())
     }

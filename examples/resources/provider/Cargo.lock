@@ -410,6 +410,7 @@ dependencies = [
  "link-resources",
  "regex",
  "rusqlite",
+ "rustix",
  "tempfile",
  "ureq",
 ]

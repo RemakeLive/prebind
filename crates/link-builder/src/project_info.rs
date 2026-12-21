@@ -113,11 +113,6 @@ fn compatible(old: &Artifact, next: &Artifact) -> io::Result<()> {
             "update cannot change the provider name, wire version, or generated API",
         ));
     }
-    let a = semver::Version::parse(&old.package_version).map_err(io::Error::other)?;
-    let b = semver::Version::parse(&next.package_version).map_err(io::Error::other)?;
-    if b.cmp_precedence(&a).is_lt() {
-        return Err(invalid("provider update would downgrade the package"));
-    }
     for change in link_codegen::diff(old, next)? {
         if change.breaking {
             return Err(invalid(format!(
@@ -126,6 +121,12 @@ fn compatible(old: &Artifact, next: &Artifact) -> io::Result<()> {
             )));
         }
     }
+    let a = semver::Version::parse(&old.package_version).map_err(io::Error::other)?;
+    let b = semver::Version::parse(&next.package_version).map_err(io::Error::other)?;
+    if b.cmp_precedence(&a).is_lt() {
+        return Err(invalid("provider update would downgrade the package"));
+    }
+    link_codegen::compatibility::check(old, next)?;
     Ok(())
 }
 

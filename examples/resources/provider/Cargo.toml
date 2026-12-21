@@ -17,3 +17,6 @@ ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.6", features = ["process"] }

@@ -3,6 +3,33 @@
 #![cfg_attr(
     feature = "macros",
     doc = r#"
+Declare the interface once and use the same generated client against a
+trusted local service or an explicitly pinned process. The client resolves
+method names and types before dispatching.
+
+```
+use link::{library, Result, Runtime};
+
+#[library(name = "labels", version = 1)]
+pub trait Labels {
+    fn label(&mut self, counter: u64) -> Result<String>;
+    #[deprecated(note = "Use label instead")]
+    fn old_label(&mut self, counter: u64) -> Result<String>;
+}
+
+struct App;
+impl Labels for App {
+    fn label(&mut self, counter: u64) -> Result<String> { Ok(format!("run-{counter}")) }
+    fn old_label(&mut self, counter: u64) -> Result<String> { self.label(counter) }
+}
+
+# fn main() -> Result<()> {
+let mut client = LabelsClient::resolve(Runtime::local(LabelsService(App)))?;
+assert_eq!(client.label(7)?, "run-7");
+# Ok(())
+# }
+```
+
 ```compile_fail,E0308
 use link::{library, Result};
 #[library(name = "math", version = 1)]

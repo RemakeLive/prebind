@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::{invalid, Result, RuntimeMetrics};
+use crate::{invalid, Result};
 
 /// Maximum frame size including the four-byte length prefix.
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -103,18 +103,26 @@ pub(crate) fn reap(mut child: Child, grace: Duration) {
     let _ = child.wait();
 }
 
-pub(crate) struct Remote {
-    child: Option<Child>,
-    requests: Option<SyncSender<Exchange>>,
+pub(crate) struct Remote<M: Meter> {
+    pub(crate) child: Option<Child>,
+    requests: Option<SyncSender<Exchange<M>>>,
     replies: Receiver<Result<(Packet, Vec<u8>)>>,
     timeout: Duration,
 }
 
-type Exchange = (Packet, Vec<u8>, Option<RuntimeMetrics>);
+type Exchange<M> = (Packet, Vec<u8>, Option<M>);
 
-struct Metered<'a, T>(&'a mut T, &'a RuntimeMetrics);
+pub(crate) trait Meter: Clone + Send + 'static {
+    fn bytes(&self, send: bool, count: usize);
+}
 
-impl<T: Read> Read for Metered<'_, T> {
+impl Meter for () {
+    fn bytes(&self, _: bool, _: usize) {}
+}
+
+struct Metered<'a, T, M>(&'a mut T, &'a M);
+
+impl<T: Read, M: Meter> Read for Metered<'_, T, M> {
     fn read(&mut self, buffer: &mut [u8]) -> Result<usize> {
         let n = self.0.read(buffer)?;
         self.1.bytes(false, n);
@@ -122,7 +130,7 @@ impl<T: Read> Read for Metered<'_, T> {
     }
 }
 
-impl<T: Write> Write for Metered<'_, T> {
+impl<T: Write, M: Meter> Write for Metered<'_, T, M> {
     fn write(&mut self, buffer: &[u8]) -> Result<usize> {
         let n = self.0.write(buffer)?;
         self.1.bytes(true, n);
@@ -134,7 +142,7 @@ impl<T: Write> Write for Metered<'_, T> {
     }
 }
 
-impl Remote {
+impl<M: Meter> Remote<M> {
     pub(crate) fn spawn(path: &Path, pin: &str, timeout: Duration) -> Result<Self> {
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
             return Err(io::Error::new(ErrorKind::InvalidInput, "invalid timeout"));
@@ -142,7 +150,7 @@ impl Remote {
         let mut child = spawn_pinned(path, pin)?;
         let mut input = child.stdin.take().expect("piped stdin");
         let mut output = child.stdout.take().expect("piped stdout");
-        let (request_tx, request_rx) = mpsc::sync_channel::<Exchange>(1);
+        let (request_tx, request_rx) = mpsc::sync_channel::<Exchange<M>>(1);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("link-io".into())
@@ -210,7 +218,7 @@ impl Remote {
         &self,
         frame: Packet,
         reply: Vec<u8>,
-        metrics: Option<&RuntimeMetrics>,
+        metrics: Option<&M>,
     ) -> Result<(Packet, Vec<u8>)> {
         self.requests
             .as_ref()
@@ -218,11 +226,6 @@ impl Remote {
             .try_send((frame, reply, metrics.cloned()))
             .map_err(|_| ErrorKind::BrokenPipe)?;
         self.next()
-    }
-
-    pub(crate) fn pid(&mut self) -> Option<u32> {
-        let child = self.child.as_mut()?;
-        matches!(child.try_wait(), Ok(None)).then(|| child.id())
     }
 
     pub(crate) fn stop(&mut self, graceful: bool) {
@@ -239,7 +242,7 @@ impl Remote {
     }
 }
 
-impl Drop for Remote {
+impl<M: Meter> Drop for Remote<M> {
     fn drop(&mut self) {
         self.stop(true);
     }
@@ -249,25 +252,30 @@ impl Drop for Remote {
 mod metrics_tests {
     use super::*;
     use std::io::Cursor;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Counts(Arc<Mutex<(usize, usize)>>);
+
+    impl Meter for Counts {
+        fn bytes(&self, send: bool, count: usize) {
+            let mut totals = self.0.lock().unwrap();
+            if send {
+                totals.0 += count;
+            } else {
+                totals.1 += count;
+            }
+        }
+    }
 
     #[test]
     fn pipe_meter_counts_prefixes_and_partial_reads() {
-        let metrics = RuntimeMetrics::default();
-        let mut call = metrics.begin();
+        let metrics = Counts::default();
         let mut sent = Vec::new();
         write_frame(&mut Metered(&mut sent, &metrics), true, b"abc").unwrap();
-        assert_eq!(metrics.snapshot().request_bytes, 7);
-        assert_eq!(metrics.snapshot().in_flight, 1);
+        assert_eq!(*metrics.0.lock().unwrap(), (7, 0));
         let mut partial = Cursor::new(&sent[..6]);
         assert!(read(&mut Metered(&mut partial, &metrics), Vec::new()).is_err());
-        assert_eq!(metrics.snapshot().response_bytes, 6);
-        call.ok = false;
-        drop(call);
-        let outcome = metrics.snapshot();
-        assert_eq!(
-            (outcome.completed, outcome.failed, outcome.in_flight),
-            (0, 1, 0)
-        );
-        assert!(outcome.recent_mean_us.is_some());
+        assert_eq!(*metrics.0.lock().unwrap(), (7, 6));
     }
 }

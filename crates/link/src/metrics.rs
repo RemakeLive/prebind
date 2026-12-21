@@ -51,8 +51,10 @@ impl RuntimeMetrics {
             ok: false,
         }
     }
+}
 
-    pub(crate) fn bytes(&self, send: bool, count: usize) {
+impl crate::process::Meter for RuntimeMetrics {
+    fn bytes(&self, send: bool, count: usize) {
         let mut state = self.0.lock().expect("runtime metrics lock");
         let total = if send {
             &mut state.totals.request_bytes
@@ -84,5 +86,26 @@ impl Drop for Call<'_> {
         state.durations[cursor] = micros;
         state.cursor = (cursor + 1) % WINDOW;
         state.used = (state.used + 1).min(WINDOW);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_both_call_outcomes() {
+        let metrics = RuntimeMetrics::default();
+        let mut call = metrics.begin();
+        assert_eq!(metrics.snapshot().in_flight, 1);
+        call.ok = true;
+        drop(call);
+        drop(metrics.begin());
+        let snapshot = metrics.snapshot();
+        assert_eq!(
+            (snapshot.completed, snapshot.failed, snapshot.in_flight),
+            (1, 1, 0)
+        );
+        assert!(snapshot.recent_mean_us.is_some());
     }
 }

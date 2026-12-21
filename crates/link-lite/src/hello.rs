@@ -69,12 +69,16 @@ impl Contract {
             || self.version != expected.version
             || N != expected.methods.len()
         {
-            return Err(invalid("contract name or major version mismatch"));
+            return Err(invalid(format!(
+                "contract name, major version or selected method count mismatch: expected {} v{} ({} methods), advertised {} v{}",
+                expected.name, expected.version, N, self.name, self.version,
+            )));
         }
         for (name, required) in &expected.methods {
             if self.methods.get(name) != Some(required) {
                 return Err(invalid(format!(
-                    "missing method or signature mismatch: {name}"
+                    "missing method or signature mismatch: {name} ({} v{})",
+                    self.name, self.version,
                 )));
             }
         }

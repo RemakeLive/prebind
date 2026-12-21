@@ -4,9 +4,10 @@
 
 Direction:
 `Rust trait or exported free functions + DTOs -> versioned, language-neutral contract artifact -> Rust generator + conformance fixtures -> future Node-API (napi-rs) / Python (PyO3 + maturin) generators or independent IPC clients`.
-The project has reached a Rust integration app. Measurements and language
-bindings are separate milestones. No cross-language generators, supported
-addons, or wheels are shipped today.
+The Rust SDK now includes the offline project workflow, opt-in transports,
+a catalog, native packaging, a full Studio workbench, and release checks.
+Measurements and additional-language bindings are separate milestones.
+No cross-language generators, supported addons, or wheels are shipped today.
 
 ## What exists today
 
@@ -78,16 +79,27 @@ exercise slow consumers, cancellation and events, replacement, and stale
 handles. Replacement re-resolves the contract and its method IDs; an
 application-owned resource provider can keep its independent session.
 
-## P2a: Link Studio and the Rust measurement gate
+Rust also ships explicit [multiplexing](mux.md) for opted-in providers,
+bounded [bulk transfers](bulk.md) with portable chunks and Linux sealed-input
+sharing, and a restricted offline [Rust wrapper frontend](wrap.md).
 
-The [Link Studio workbench](../examples/studio/README.md) runs the same
-pipeline over direct Rust or generated IPC. [Matched local captures](../results/studio.md)
-cover cold/warm builds, edit-to-output, compiler logs and release p50/p95.
-See the [protocol probe](../results/protocol.md) for batch results. Use the
-[measurement plan](measurements.md) rather than the original native microbench
-targets as the gate.
+## P2: Rust catalog and desktop workflow
 
-## P2: First additional language
+[Prepare and add](quickstart.md) reviewed provider aliases from the
+[catalog](catalog.md), or [package](package.md) a relocatable native
+application with an exact pinned inventory. The
+[Link Studio workbench](../examples/studio/README.md) runs the same
+image pipeline over direct Rust or pinned IPC and adds nine more tools for
+inspecting local data, contracts, live state and runtime counters.
+
+## P3: Rust SDK release checks
+
+The [versioning policy](versioning.md) distinguishes package releases,
+wire compatibility, deprecation and stricter pinned upgrades. Existing
+[measurement plans](measurements.md) and [Studio captures](../results/studio.md)
+are independent of versioning acceptance.
+
+## Future: First additional language
 
 After the Rust gates pass, target **Node-API with generated TypeScript
 declarations first** (`napi-rs`), then use the same contract and fixtures for

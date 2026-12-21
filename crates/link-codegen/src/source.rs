@@ -447,10 +447,13 @@ impl Source<'_> {
         }
         Ok(Function {
             name: sig.ident.to_string(),
-            docs: documentation(&method.attrs, &[])?,
+            docs: documentation(&method.attrs, &["deprecated"])?,
             params,
             output: self.shape(value, 0)?,
             parallel: false,
+            deprecated: deprecation::note(&method.attrs)
+                .map_err(syntax)?
+                .map(|note| note.value()),
         })
     }
 

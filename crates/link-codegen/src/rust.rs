@@ -95,6 +95,7 @@ pub(super) fn interface(artifact: &Artifact, out: &mut String, lite: bool) {
     writeln!(out, "pub trait {} {{", artifact.api).unwrap();
     for method in &artifact.methods {
         docs(out, &method.docs, "    ");
+        deprecation(out, method.deprecated.as_deref());
         for param in &method.params {
             for doc in &param.docs {
                 let line = format!("Parameter `{}`: {}", param.name, doc.trim_start());
@@ -119,6 +120,20 @@ pub(super) fn checked_source(out: String) -> io::Result<String> {
 pub(super) fn docs(out: &mut String, docs: &[String], indent: &str) {
     for doc in docs {
         writeln!(out, "{indent}#[doc = {doc:?}]").unwrap();
+    }
+}
+
+pub(super) fn deprecation(out: &mut String, note: Option<&str>) {
+    if let Some(note) = note {
+        writeln!(out, "    #[deprecated(note = {note:?})]").unwrap();
+    }
+}
+
+pub(super) fn allow_deprecated(note: Option<&str>) -> &'static str {
+    if note.is_some() {
+        "    #[allow(deprecated)]\n"
+    } else {
+        ""
     }
 }
 

@@ -1,0 +1,1 @@
+{"kind":"hello","protocol":2,"contract":{"name":"history","version":1,"methods":[{"name":"read","params":[{"name":"key","ty":{"kind":"string"}}],"output":{"kind":"u64"}}]}}

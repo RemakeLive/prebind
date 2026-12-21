@@ -9,38 +9,55 @@ pub struct Change {
     pub description: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Impact {
+    Metadata,
+    Additive,
+    Breaking,
+}
+
 /// Describe API and wire changes. A package version bump does not waive breaks.
 pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
+    Ok(changes(old, new)?
+        .into_iter()
+        .map(|(_, change)| change)
+        .collect())
+}
+
+pub(crate) fn changes(old: &Artifact, new: &Artifact) -> io::Result<Vec<(Impact, Change)>> {
     old.contract()?;
     new.contract()?;
     let mut changes = Vec::new();
-    let mut push = |breaking, description| {
-        changes.push(Change {
-            breaking,
-            description,
-        })
+    let mut push = |impact, description| {
+        changes.push((
+            impact,
+            Change {
+                breaking: impact == Impact::Breaking,
+                description,
+            },
+        ))
     };
     if old.name != new.name {
         push(
-            true,
+            Impact::Breaking,
             format!("library name changed: {} -> {}", old.name, new.name),
         );
     }
     if old.version != new.version {
         push(
-            true,
+            Impact::Breaking,
             format!("library major changed: {} -> {}", old.version, new.version),
         );
     }
     if old.api != new.api {
         push(
-            true,
+            Impact::Breaking,
             format!("trait name changed: {} -> {}", old.api, new.api),
         );
     }
     if old.package_version != new.package_version {
         push(
-            false,
+            Impact::Metadata,
             format!(
                 "package version changed: {} -> {}",
                 old.package_version, new.package_version
@@ -54,16 +71,16 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
     for (id, def) in &old_types {
         if let Some(next) = new_types.get(id) {
             if !same_kind(&def.kind, &next.kind) {
-                push(true, format!("type changed: {id}"));
+                push(Impact::Breaking, format!("type changed: {id}"));
             } else if *def != *next {
                 docs_changed = true;
             }
         } else {
-            push(true, format!("type removed: {id}"));
+            push(Impact::Breaking, format!("type removed: {id}"));
         }
     }
     for id in new_types.keys().filter(|id| !old_types.contains_key(*id)) {
-        push(false, format!("type added: {id}"));
+        push(Impact::Additive, format!("type added: {id}"));
     }
 
     let old_methods: BTreeMap<_, _> = old
@@ -80,15 +97,34 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
         if let Some(next) = new_methods.get(name) {
             if method.output != next.output || !same_members(&method.params, &next.params) {
                 push(
-                    true,
+                    Impact::Breaking,
                     format!("method signature or argument order changed: {name}"),
                 );
             }
             if method.parallel != next.parallel {
                 push(
-                    method.parallel,
+                    if method.parallel {
+                        Impact::Breaking
+                    } else {
+                        Impact::Additive
+                    },
                     format!("parallel scheduling policy changed: {name}"),
                 );
+            }
+            if method.deprecated != next.deprecated {
+                let (impact, description) = match (&method.deprecated, &next.deprecated) {
+                    (None, Some(note)) => (
+                        Impact::Additive,
+                        format!("method deprecated: {name}: {note}"),
+                    ),
+                    (Some(_), None) => (Impact::Additive, format!("method undeprecated: {name}")),
+                    (Some(_), Some(note)) => (
+                        Impact::Metadata,
+                        format!("deprecation note changed: {name}: {note}"),
+                    ),
+                    (None, None) => unreachable!(),
+                };
+                push(impact, description);
             }
             if method.docs != next.docs
                 || method
@@ -100,27 +136,29 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
                 docs_changed = true;
             }
         } else {
-            push(true, format!("method removed: {name}"));
+            push(Impact::Breaking, format!("method removed: {name}"));
         }
     }
     for name in new_methods
         .keys()
         .filter(|name| !old_methods.contains_key(*name))
     {
-        let shadows_batch = name
-            .strip_suffix("_many")
-            .is_some_and(|base| old_methods.contains_key(base));
-        if shadows_batch {
+        if old_helper(old, name) {
+            let helper = if name.ends_with("_many") {
+                "batch helper"
+            } else {
+                "borrowed helper"
+            };
             push(
-                true,
-                format!("method replaces generated batch helper: {name}"),
+                Impact::Breaking,
+                format!("method replaces generated {helper}: {name}"),
             );
         } else {
-            push(false, format!("method added: {name}"));
+            push(Impact::Additive, format!("method added: {name}"));
         }
     }
     if docs_changed {
-        push(false, "documentation changed".into());
+        push(Impact::Metadata, "documentation changed".into());
     }
     for resource in &old.resources {
         match new
@@ -128,10 +166,27 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
             .iter()
             .find(|other| other.name == resource.name)
         {
-            None => push(true, format!("resource removed: {}", resource.name)),
-            Some(next) if next != resource => push(
-                true,
-                format!("resource lifecycle changed: {}", resource.name),
+            None => push(
+                Impact::Breaking,
+                format!("resource removed: {}", resource.name),
+            ),
+            Some(next)
+                if next.id != resource.id
+                    || next.constructor != resource.constructor
+                    || next.close != resource.close
+                    || !resource
+                        .methods
+                        .iter()
+                        .all(|method| next.methods.contains(method)) =>
+            {
+                push(
+                    Impact::Breaking,
+                    format!("resource lifecycle changed: {}", resource.name),
+                )
+            }
+            Some(next) if next.methods.len() > resource.methods.len() => push(
+                Impact::Additive,
+                format!("resource operations added: {}", resource.name),
             ),
             _ => {}
         }
@@ -142,18 +197,47 @@ pub fn diff(old: &Artifact, new: &Artifact) -> io::Result<Vec<Change>> {
             .iter()
             .any(|other| other.name == resource.name)
         {
-            push(false, format!("resource added: {}", resource.name));
+            push(
+                Impact::Additive,
+                format!("resource added: {}", resource.name),
+            );
         }
     }
     if old.image_pipeline != new.image_pipeline {
         if new.image_pipeline {
-            push(false, "image pipeline builder added".into());
+            push(Impact::Additive, "image pipeline builder added".into());
         } else {
-            push(true, "image pipeline builder removed".into());
+            push(Impact::Breaking, "image pipeline builder removed".into());
         }
     }
-    changes.sort_unstable_by(|a, b| a.description.cmp(&b.description));
+    changes.sort_unstable_by(|a, b| a.1.description.cmp(&b.1.description));
     Ok(changes)
+}
+
+fn old_helper(old: &Artifact, name: &str) -> bool {
+    use super::{Primitive, Shape};
+
+    fn buffer(artifact: &Artifact, shape: &Shape) -> bool {
+        match shape {
+            Shape::Primitive(Primitive::Bytes | Primitive::String) => true,
+            Shape::Ref(id) => artifact.types.iter().find(|def| &def.id == id).is_some_and(
+                |def| matches!(&def.kind, DefinitionKind::Alias(shape) if buffer(artifact, shape)),
+            ),
+            _ => false,
+        }
+    }
+    let Some((base, suffix)) = name.rsplit_once('_') else {
+        return false;
+    };
+    old.methods
+        .iter()
+        .find(|method| method.name == base)
+        .is_some_and(|method| match suffix {
+            "many" => true,
+            "ref" => method.params.iter().any(|p| buffer(old, &p.shape)),
+            "into" => buffer(old, &method.output),
+            _ => false,
+        })
 }
 
 fn same_members(a: &[Member], b: &[Member]) -> bool {

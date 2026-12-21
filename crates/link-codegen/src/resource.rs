@@ -125,7 +125,8 @@ pub(super) fn generate(artifact: &Artifact, out: &mut String, lite: bool) {
             let params = declarations(method, 0);
             let args = arguments(method, 0);
             // Use the inherent method; it performs the generated dispatch.
-            writeln!(out, "    fn {name}(&mut self{params}) -> ::link::Result<{returns}> {{ Self::{name}(self{args}) }}").unwrap();
+            let allow = super::rust::allow_deprecated(method.deprecated.as_deref());
+            writeln!(out, "{allow}    fn {name}(&mut self{params}) -> ::link::Result<{returns}> {{ Self::{name}(self{args}) }}").unwrap();
         }
         writeln!(out, "}}").unwrap();
     }
@@ -134,6 +135,8 @@ pub(super) fn generate(artifact: &Artifact, out: &mut String, lite: bool) {
         let id = Shape::Ref(resource.id.clone()).rust();
         let close = &resource.close;
         let constructor = methods[resource.constructor.method.as_str()];
+        let close_note = methods[close.as_str()].deprecated.as_deref();
+        let close_allow = super::rust::allow_deprecated(close_note);
         let new = &resource.constructor.name;
         let new_method = &resource.constructor.method;
         let new_params = declarations(constructor, 0);
@@ -163,22 +166,29 @@ pub struct {name}<'a, __Client: {api} + ?Sized> {{
     id: ::core::option::Option<{id}>,
 }}
 
-impl<'a, __Client: {api} + ?Sized> {name}<'a, __Client> {{
-    pub fn {new}({client_param}: &'a mut __Client{new_params}) -> ::link::Result<{returns}> {{
+impl<'a, __Client: {api} + ?Sized> {name}<'a, __Client> {{"
+        )
+        .unwrap();
+        super::rust::deprecation(out, constructor.deprecated.as_deref());
+        let new_allow = super::rust::allow_deprecated(constructor.deprecated.as_deref());
+        writeln!(out, "{new_allow}    pub fn {new}({client_param}: &'a mut __Client{new_params}) -> ::link::Result<{returns}> {{
         {start}
         {result}
     }}
 
     fn id(&self) -> {id} {{ self.id.as_ref().expect(\"open resource\").clone() }}
 
-    fn close_once(&mut self) -> ::link::Result<()> {{
+{close_allow}    fn close_once(&mut self) -> ::link::Result<()> {{
         match self.id.take() {{
             ::core::option::Option::Some(id) => {api}::{close}(self.client, id),
             ::core::option::Option::None => ::core::result::Result::Ok(()),
         }}
-    }}
+    }}\n").unwrap();
 
-    pub fn close(mut self) -> ::link::Result<()> {{ self.close_once() }}"
+        super::rust::deprecation(out, close_note);
+        writeln!(
+            out,
+            "    pub fn close(mut self) -> ::link::Result<()> {{ self.close_once() }}"
         )
         .unwrap();
         for exposed in &resource.methods {
@@ -189,9 +199,11 @@ impl<'a, __Client: {api} + ?Sized> {name}<'a, __Client> {{
             let params = declarations(method, 1);
             let args = arguments(method, 1);
             let handle = fresh_parameter(method, "__link_id");
+            super::rust::deprecation(out, method.deprecated.as_deref());
+            let allow = super::rust::allow_deprecated(method.deprecated.as_deref());
             writeln!(
                 out,
-                "    pub fn {wrapper}(&mut self{params}) -> ::link::Result<{returns}> {{
+                "{allow}    pub fn {wrapper}(&mut self{params}) -> ::link::Result<{returns}> {{
         let {handle} = self.id();
         {api}::{target}(self.client, {handle}{args})
     }}"

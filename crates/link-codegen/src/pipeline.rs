@@ -67,6 +67,15 @@ pub(super) fn generate(artifact: &Artifact, out: &mut String) {
         return;
     }
     let api = &artifact.api;
+    let note = artifact
+        .methods
+        .iter()
+        .find(|method| method.name == "image_pipeline")
+        .and_then(|method| method.deprecated.as_deref());
+    let deprecated = note.map_or_else(String::new, |note| {
+        format!("    #[deprecated(note = {note:?})]\n")
+    });
+    let allow = super::rust::allow_deprecated(note);
     writeln!(out, "
 /// Submit a sequence of up to eight PNG operations in one typed call.
 #[must_use]
@@ -93,7 +102,7 @@ impl ImagePipeline {{
         self.step(ImageStep::Blur(sigma))
     }}
 
-    pub fn execute(self, client: &mut (impl {api} + ?Sized)) -> ::link::Result<PreviewOutput> {{
+{deprecated}{allow}    pub fn execute(self, client: &mut (impl {api} + ?Sized)) -> ::link::Result<PreviewOutput> {{
         if self.steps.len() > 8 {{
             return Err(::std::io::Error::new(::std::io::ErrorKind::InvalidInput, \"image pipeline exceeds eight steps\"));
         }}

@@ -23,7 +23,7 @@ pub struct Runtime {
 enum Backend {
     Local(Box<dyn Service>),
     InvalidLocal(io::Error),
-    Remote(Remote),
+    Remote(Remote<RuntimeMetrics>),
     Binary(Box<dyn BinaryTransport>),
     Multiplexed(Box<dyn BinaryTransport>),
     Closed,
@@ -98,7 +98,10 @@ impl Runtime {
     /// OS child process ID if a standard process provider has not exited.
     pub fn provider_pid(&mut self) -> Option<u32> {
         match &mut self.backend {
-            Backend::Remote(remote) => remote.pid(),
+            Backend::Remote(remote) => {
+                let child = remote.child.as_mut()?;
+                matches!(child.try_wait(), Ok(None)).then(|| child.id())
+            }
             _ => None,
         }
     }
@@ -319,7 +322,7 @@ impl Runtime {
 }
 
 fn exchange_frame(
-    remote: &Remote,
+    remote: &Remote<RuntimeMetrics>,
     binary: bool,
     request: &mut Vec<u8>,
     reply: &mut Vec<u8>,

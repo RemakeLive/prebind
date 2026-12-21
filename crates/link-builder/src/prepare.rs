@@ -16,6 +16,7 @@ const WEBVIEW_V1: &str = include_str!("prepare_webview_v1.rs");
 const STUDIO: &str = include_str!("../../../recipes/studio.toml");
 const TOOLBOX: &str = include_str!("../../../examples/toolbox/provider/src/contract.rs");
 const SERVICES: &str = include_str!("../../../examples/services/provider/src/contract.rs");
+const GATEWAY: &str = include_str!("../../../examples/gateway/provider/src/contract.rs");
 
 pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
@@ -23,6 +24,7 @@ pub(crate) fn prepared(name: &str) -> Option<(&'static str, &'static str)> {
         "studio" => ("studio", ""),
         "toolbox" => ("toolbox", ""),
         "services" => ("services", ""),
+        "gateway" => ("gateway", ""),
         "localnet" => ("services", "http_"),
         "sqlx" => ("services", "sqlx_"),
         "photo" => ("services", "photo_"),
@@ -118,6 +120,10 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
             "examples/services/provider/Cargo.toml",
             "link-services-provider",
         ),
+        "gateway" => (
+            "examples/gateway/provider/Cargo.toml",
+            "link-gateway-provider",
+        ),
         _ => unreachable!("fixed preparation entries"),
     };
     let host = install::current_host()?;
@@ -140,6 +146,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
         "studio" => link_codegen::recipe(STUDIO)?.artifact,
         "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.1.0")?,
         "services" => link_codegen::export(SERVICES, "Services", "1.0.0")?,
+        "gateway" => link_codegen::export(GATEWAY, "Gateway", "1.0.0")?,
         _ => unreachable!("fixed preparation entries"),
     };
     if !prefix.is_empty()

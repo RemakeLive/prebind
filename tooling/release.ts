@@ -29,7 +29,7 @@ for (const name of [
   "sqlite", "image", "http", "regex", "wav", "webview", "localnet", "sqlx", "photo", "zipfile",
   "audio", "notify", "csv", "markdown", "xml", "html", "toml", "url", "mime", "date", "uuid",
   "zstd", "brotli", "zip", "tar", "hex", "blake3", "websocket", "gzip", "base64", "sha256",
-  "json", "pipeline",
+  "json", "pipeline", "gateway",
 ]) {
   run(project, [cli, "prepare", name]);
 }
@@ -63,10 +63,11 @@ const message = run(work, [join(bundle, `desktop${ext}`)], "empty-cache");
 if (!message.includes("WebView, SQLite, image and shared Studio session passed")) throw Error("desktop smoke failed");
 
 const index = JSON.parse(readFileSync(join(work, "catalog/catalog.json"), "utf8"));
-if (index.target !== target || index.providers.length !== 4) throw Error("unexpected native catalog");
+if (index.target !== target || index.providers.length !== 5 || Object.keys(index.aliases).length !== 32)
+  throw Error("unexpected native catalog");
 copyFileSync(join(work, "catalog/catalog.json"), join(assets, `catalog-${target}.json`));
 const release = [];
-const projects = new Map([["studio", "recipes"], ["toolbox", "toolbox"], ["webview", "webview"], ["services", "services"]]);
+const projects = new Map([["studio", "recipes"], ["toolbox", "toolbox"], ["webview", "webview"], ["services", "services"], ["gateway", "gateway"]]);
 for (const entry of index.providers) {
   const { name, version, contract_sha256, provider_sha256 } = entry;
   const project = projects.get(name);

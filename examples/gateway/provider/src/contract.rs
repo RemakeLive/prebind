@@ -1,0 +1,41 @@
+use std::collections::BTreeMap;
+
+use link::{Bytes, Result};
+
+#[link::data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpReply {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: Bytes,
+}
+
+#[link::data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SocketId {
+    pub session: u64,
+    pub slot: u32,
+    pub generation: u64,
+}
+
+/// Outbound HTTP, WebSocket and database calls to destinations selected by local policy.
+#[link::library(name = "gateway", version = 1)]
+pub trait Gateway {
+    fn http_request(
+        &mut self,
+        endpoint: String,
+        method: String,
+        headers: BTreeMap<String, String>,
+        body: Bytes,
+    ) -> Result<HttpReply>;
+    fn ws_open(&mut self, endpoint: String) -> Result<SocketId>;
+    fn ws_send(&mut self, id: SocketId, text: String) -> Result<()>;
+    fn ws_receive(&mut self, id: SocketId) -> Result<String>;
+    fn ws_close(&mut self, id: SocketId) -> Result<()>;
+    fn db_query(
+        &mut self,
+        database: String,
+        query: String,
+        parameter: String,
+    ) -> Result<Vec<String>>;
+}

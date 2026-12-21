@@ -103,6 +103,64 @@ it cannot observe the fixture event. It depends on the OS and filesystem
 watcher; on Windows use a user-private TEMP directory. These are local
 examples, not an Internet echo service or a sandbox.
 
+## Gateway 1.0.0
+
+`cargo link prepare gateway` and `cargo link add gateway` select the canonical
+Gateway provider. Unlike the local Services fixtures, Gateway can contact
+external systems **only** when the operator configures them. Without
+`LINK_GATEWAY_POLICY`, all operations are denied. Set it to an absolute path
+to a trusted local, non-symlink JSON file (up to 64 KiB). The provider reads
+it once per process; a malformed policy prevents startup. The catalog and
+package do not carry the policy or database credentials.
+
+```json
+{
+  "http": {
+    "widgets": { "url": "https://example.org/api/widgets", "methods": ["GET", "POST"] }
+  },
+  "websockets": {
+    "feed": "wss://example.org/feed"
+  },
+  "databases": {
+    "sales": {
+      "engine": "postgres",
+      "url_env": "LINK_GATEWAY_DB_SALES",
+      "queries": { "lookup": "SELECT title FROM widget WHERE id::text = $1" }
+    }
+  }
+}
+```
+
+Callers supply aliases, not URLs or SQL. Each map allows 16 entries; names
+start with a lowercase ASCII letter and contain only lowercase letters,
+digits, and underscores. Missing maps grant no permissions.
+
+- **HTTP:** exact configured URL and an allowed method (`GET`, `HEAD`,
+  `POST`, `PUT`, `PATCH`, or `DELETE`). No proxies, redirects, URL
+  credentials, or fragments. Only `Accept`, `Content-Type`, `If-None-Match`,
+  and `Authorization` request headers are accepted, without control
+  characters or case-insensitive duplicates. Request and streamed response
+  bodies are capped at 256 KiB. Replies include status and content type.
+- **WebSocket:** exact configured URL; only text messages are exposed, with
+  a 64 KiB frame and message limit. Use `ws_open`, `ws_send`, `ws_receive`,
+  and `ws_close` with a session-scoped ID. Errors and timeouts invalidate
+  the ID; nothing is replayed.
+- **Database:** use a named PostgreSQL (`postgres`) or MySQL (`mysql`) query,
+  one bound string (up to 16 KiB), and one non-null string column. Results
+  have at most 128 rows and 128 KiB of text. A lazy pool allows two
+  connections per configured database. Set the corresponding
+  `LINK_GATEWAY_DB_…` environment variable using your secret manager.
+  Supply a URI with a host, username, and database, and an optional
+  password and port; arbitrary connection options and socket overrides
+  are not supported. Remote connections always verify the certificate and
+  hostname (`verify-full` / `verify_identity`).
+
+HTTPS and WSS verify server certificates normally. Only explicit numeric
+loopback addresses may use plaintext. Operations have a two-second deadline.
+A timeout does not prove that a remote operation had no effect. Use
+least-privilege database accounts and keep the policy and provider environment
+private. Gateway does not log DSNs, headers, or underlying driver diagnostics.
+
 ## Limits and trust
 
 - Toolbox engines build in `examples/toolbox/provider`, not in the SDK or

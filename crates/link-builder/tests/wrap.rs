@@ -280,6 +280,25 @@ fn main() -> link::Result<()> {
         }
         assert_eq!(api.callbacks_phase_notices_events(2, 32766).unwrap_err().to_string(),
                    "event adapter exceeded 64 KiB of record data");
+        let mut tuples = stream_source::TuplesStream::open(api)?;
+        assert_eq!(tuples.next()?.unwrap(), (7, "café 世界".to_string()));
+        assert_eq!(tuples.next()?.unwrap().1.len(), 65529);
+        assert_eq!(tuples.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+        assert_eq!(tuples.next()?.unwrap(), (10, "ok".to_string()));
+        tuples.close()?;
+        let mut options = stream_source::OptionsStream::open(api)?;
+        assert!(options.next()?.unwrap().value.is_none());
+        assert!(matches!(options.next()?.unwrap().value, Some(stream_source::Phase::Working(3))));
+        assert!(matches!(options.next()?.unwrap().value, Some(stream_source::Phase::Notice { text, .. }) if text.len() == 65529));
+        assert_eq!(options.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+        options.close()?;
+        let pairs = api.callbacks_tuple_events_events(2, 32764)?;
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[1].1.len(), 32764);
+        let choices = api.callbacks_option_events_events(2, 32765)?;
+        assert_eq!(choices.len(), 2);
+        assert!(matches!(&choices[0].value, Some(stream_source::Phase::Notice { text, .. }) if text.len() == 32765));
+        assert!(api.callbacks_option_events_events(1, 0)?[0].value.is_none());
         Ok(())
     })?;
     stream_source::reset()?;
@@ -528,6 +547,9 @@ pub mod domain {
             done: bool,
         },
     }
+    pub struct Choice {
+        pub value: Option<Phase>,
+    }
 }
 pub fn phases() -> impl Iterator<Item = crate::domain::Phase> {
     [
@@ -536,6 +558,23 @@ pub fn phases() -> impl Iterator<Item = crate::domain::Phase> {
         crate::domain::Phase::Notice { text: notice_text(65533), payload: vec![0, 255], done: true },
         crate::domain::Phase::Notice { text: notice_text(65534), payload: vec![0, 255], done: false },
         crate::domain::Phase::Working(9),
+    ].into_iter()
+}
+pub fn tuples() -> impl Iterator<Item = (u32, String)> {
+    [
+        (7, "café 世界".into()),
+        (8, notice_text(65529)),
+        (9, notice_text(65533)),
+        (10, "ok".into()),
+    ].into_iter()
+}
+pub fn options() -> impl Iterator<Item = crate::domain::Choice> {
+    [
+        crate::domain::Choice { value: None },
+        crate::domain::Choice { value: Some(crate::domain::Phase::Working(3)) },
+        crate::domain::Choice { value: Some(crate::domain::Phase::Notice { text: notice_text(65529), payload: vec![1], done: false }) },
+        crate::domain::Choice { value: Some(crate::domain::Phase::Notice { text: notice_text(65534), payload: vec![1], done: false }) },
+        crate::domain::Choice { value: Some(crate::domain::Phase::Idle) },
     ].into_iter()
 }
 fn notice_text(bytes: u32) -> String {
@@ -597,6 +636,26 @@ pub mod callbacks {
             });
         }
     }
+    pub fn tuple_events(count: u32, text_bytes: u32, mut callback: impl FnMut((u32, String))) {
+        for index in 0..count {
+            callback((index, if text_bytes == 0 { "café 世界".into() } else { super::notice_text(text_bytes) }));
+        }
+    }
+    pub fn option_events(count: u32, text_bytes: u32, mut callback: impl FnMut(crate::domain::Choice)) {
+        for _ in 0..count {
+            callback(crate::domain::Choice {
+                value: if text_bytes == 0 {
+                    None
+                } else {
+                    Some(crate::domain::Phase::Notice {
+                        text: super::notice_text(text_bytes),
+                        payload: vec![1],
+                        done: false,
+                    })
+                },
+            });
+        }
+    }
 }
 pub fn borrowed(value: &str) -> impl Iterator<Item = u32> { 0..value.len() as u32 }
 pub unsafe fn unsafe_stream() -> impl Iterator<Item = u32> { 0..3 }
@@ -613,7 +672,7 @@ pub fn vec_event(mut cb: impl FnMut(Vec<u16>)) { cb(vec![1]); }
 pub fn nested_vec() -> impl Iterator<Item = Vec<Vec<u8>>> { std::iter::empty() }
 type Text = String;
 pub fn aliased_item() -> impl Iterator<Item = Text> { ["aliased".into()].into_iter() }
-pub fn nested(mut cb: impl FnMut((u32,))) { cb((1,)); }
+pub fn nested(mut cb: impl FnMut((u32, f32))) { cb((1, 0.0)); }
 pub fn pointer(cb: fn(u32)) { cb(1); }
 pub fn wrong_result(mut cb: impl FnMut(u32)) -> u32 { cb(1); 0 }
 pub mod shadow {
@@ -651,7 +710,7 @@ pub mod invalid_records {
     pub struct Nested { pub value: Alias }
     pub struct NestedPrivate { pub value: PrivateField }
     pub struct NestedShadowed { pub value: crate::shadow_items::ShadowedRecord }
-    pub struct NestedContainer { pub value: Option<crate::domain::report::Notice> }
+    pub struct NestedContainer { pub value: Option<Vec<u16>> }
     pub struct LevelFive { pub value: bool }
     pub struct LevelFour { pub value: LevelFive }
     pub struct LevelThree { pub value: LevelFour }
@@ -678,6 +737,7 @@ pub mod invalid_records {
     pub enum Explicit { First = 1, Second }
     pub enum RecursiveEnum { Next(Box<RecursiveEnum>) }
     pub enum AliasVariant { Value(super::Text) }
+    pub fn optional() -> impl Iterator<Item = Option<u32>> { [Some(1)].into_iter() }
     pub fn explicit_enum() -> impl Iterator<Item = Explicit> { std::iter::empty() }
     pub fn recursive_enum(_callback: impl FnMut(RecursiveEnum)) {}
     pub fn alias_variant(_callback: impl FnMut(AliasVariant)) {}
@@ -756,6 +816,7 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--events", "wrong_result"],
         &["--events", "shadow::fake_callback"],
         &["--events", "shadow_items::text"],
+        &["--stream", "invalid_records::optional"],
         &["--stream", "invalid_records::explicit_enum"],
         &["--events", "invalid_records::recursive_enum"],
         &["--events", "invalid_records::alias_variant"],
@@ -881,6 +942,14 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             "phases",
             "--events",
             "callbacks::phase_notices",
+            "--stream",
+            "tuples",
+            "--stream",
+            "options",
+            "--events",
+            "callbacks::tuple_events",
+            "--events",
+            "callbacks::option_events",
         ],
     )?);
     assert!(report.lines().any(|line| line == "wrapped=stream-source"));
@@ -911,8 +980,8 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
     let dependency = &cargo["dependencies"]["link_wrap_source"];
     assert_eq!(dependency["package"].as_str(), Some("stream-source"));
     assert_eq!(Path::new(dependency["path"].as_str().unwrap()), source);
-    assert!(provenance.contains(r#"streams = ["binary", "explicit", "flags", "phases", "records", "sequence", "shadow_items::unshadowed", "signed", "text", "unsigned"]"#));
-    assert!(provenance.contains(r#"events = ["callbacks::binary", "callbacks::emit", "callbacks::flags", "callbacks::phase_notices", "callbacks::records", "callbacks::signed", "callbacks::text", "callbacks::unsigned"]"#));
+    assert!(provenance.contains(r#"streams = ["binary", "explicit", "flags", "options", "phases", "records", "sequence", "shadow_items::unshadowed", "signed", "text", "tuples", "unsigned"]"#));
+    assert!(provenance.contains(r#"events = ["callbacks::binary", "callbacks::emit", "callbacks::flags", "callbacks::option_events", "callbacks::phase_notices", "callbacks::records", "callbacks::signed", "callbacks::text", "callbacks::tuple_events", "callbacks::unsigned"]"#));
     let artifact = link_codegen::Artifact::parse(&fs::read(wrapper.join("contract.json"))?)?;
     assert_eq!(artifact.name, "stream_source");
     assert!(artifact
@@ -1176,6 +1245,56 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
                 }
                 _ => panic!("expected Notice phase"),
             }
+            let mut tuples = TuplesStream::open(&mut api)?;
+            let first = tuples.next()?.unwrap();
+            assert_eq!(first, (7, "café 世界".to_string()));
+            let large = tuples.next()?.unwrap();
+            assert_eq!((large.0, large.1.len()), (8, 65529));
+            assert_eq!(tuples.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+            assert_eq!(tuples.next()?.unwrap(), (10, "ok".to_string()));
+            assert!(tuples.next()?.is_none());
+            tuples.close()?;
+            let mut options = OptionsStream::open(&mut api)?;
+            assert!(options.next()?.unwrap().value.is_none());
+            match options.next()?.unwrap().value {
+                Some(Phase::Working(3)) => {}
+                _ => panic!("expected Working phase"),
+            }
+            match options.next()?.unwrap().value {
+                Some(Phase::Notice { text, payload, done }) => {
+                    assert_eq!(text.len(), 65529);
+                    assert_eq!(&payload[..], &[1]);
+                    assert!(!done);
+                }
+                _ => panic!("expected Notice phase"),
+            }
+            assert_eq!(options.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+            match options.next()?.unwrap().value {
+                Some(Phase::Idle) => {}
+                _ => panic!("expected Idle phase"),
+            }
+            assert!(options.next()?.is_none());
+            options.close()?;
+            let pairs: Vec<(u32, String)> = api.callbacks_tuple_events_events(2, 32764)?;
+            assert_eq!(pairs.len(), 2);
+            assert_eq!(pairs[0].0, 0);
+            assert_eq!(pairs[1].1.len(), 32764);
+            assert_eq!(api.callbacks_tuple_events_events(2, 32765).unwrap_err().to_string(),
+                       "event adapter exceeded 64 KiB of record data");
+            assert_eq!(api.callbacks_tuple_events_events(1, 0)?[0], (0, "café 世界".to_string()));
+            let choices: Vec<Choice> = api.callbacks_option_events_events(2, 32765)?;
+            assert_eq!(choices.len(), 2);
+            match &choices[0].value {
+                Some(Phase::Notice { text, payload, done }) => {
+                    assert_eq!(text.len(), 32765);
+                    assert_eq!(&payload[..], &[1]);
+                    assert!(!done);
+                }
+                _ => panic!("expected Notice phase"),
+            }
+            assert_eq!(api.callbacks_option_events_events(2, 32766).unwrap_err().to_string(),
+                       "event adapter exceeded 64 KiB of record data");
+            assert!(api.callbacks_option_events_events(1, 0)?[0].value.is_none());
             "#,
         )?;
     }

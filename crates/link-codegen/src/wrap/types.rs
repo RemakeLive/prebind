@@ -149,20 +149,126 @@ impl<'a> Context<'a> {
     }
 
     pub fn adapter_record(&mut self, module: &Module, ty: &Type) -> io::Result<AdapterItem> {
+        if let Type::Path(path) = ty {
+            if path.qself.is_none() && builtin(module, &path.path).as_deref() == Some("Option") {
+                return Err(invalid(
+                    "Option is supported inside tuples and records, not as the adapter item",
+                ));
+            }
+        }
         let mut remaining = 32;
         let mut ancestors = Vec::new();
-        let (path, byte_cost) =
-            self.adapter_cost(module, ty, "__wrap_value", &mut ancestors, &mut remaining)?;
-        let plan = self.dto(&path, 0)?;
+        let byte_cost =
+            self.adapter_value_cost(module, ty, "__wrap_value", &mut ancestors, &mut remaining)?;
+        let source_type = self.adapter_source_type(module, ty)?;
+        let plan = self.plan(module, ty, None, false, 0)?;
         Ok(AdapterItem {
-            source_type: format!("::link_wrap_source::{path}"),
+            source_type,
             converted: plan.convert("__wrap_value", false),
             shape: plan.shape,
             byte_cost: Some(byte_cost),
         })
     }
 
-    fn adapter_cost(
+    fn adapter_value_cost(
+        &self,
+        module: &Module,
+        ty: &Type,
+        access: &str,
+        ancestors: &mut Vec<String>,
+        remaining: &mut usize,
+    ) -> io::Result<String> {
+        match ty {
+            Type::Tuple(tuple) if (1..=12).contains(&tuple.elems.len()) => {
+                let mut cost = String::from("0usize");
+                for (index, element) in tuple.elems.iter().enumerate() {
+                    let term = self.adapter_field_cost(
+                        module,
+                        element,
+                        &format!("{access}.{index}"),
+                        ancestors,
+                        remaining,
+                    )?;
+                    write!(cost, ".saturating_add({term})").unwrap();
+                }
+                return Ok(cost);
+            }
+            Type::Path(path)
+                if path.qself.is_none()
+                    && builtin(module, &path.path).as_deref() == Some("Option") =>
+            {
+                let arguments = type_arguments(&path.path)?;
+                if let [inner] = arguments.as_slice() {
+                    let inner_cost = self.adapter_field_cost(
+                        module,
+                        inner,
+                        "__wrap_inner",
+                        ancestors,
+                        remaining,
+                    )?;
+                    return Ok(format!(
+                        "match &{access} {{ ::std::option::Option::Some(__wrap_inner) => 1usize.saturating_add({inner_cost}), ::std::option::Option::None => 1usize }}"
+                    ));
+                }
+            }
+            _ => {}
+        }
+        self.adapter_named_cost(module, ty, access, ancestors, remaining)
+            .map(|(_, cost)| cost)
+    }
+
+    fn adapter_source_type(&self, module: &Module, ty: &Type) -> io::Result<String> {
+        if let Ok(scalar) = adapter_item(module, ty) {
+            return Ok(primitive(scalar).rust());
+        }
+        if adapter_bytes(module, ty) {
+            return Ok("::std::vec::Vec<u8>".into());
+        }
+        match ty {
+            Type::Tuple(tuple) if (1..=12).contains(&tuple.elems.len()) => {
+                let parts = tuple
+                    .elems
+                    .iter()
+                    .map(|element| self.adapter_source_type(module, element))
+                    .collect::<io::Result<Vec<_>>>()?;
+                if parts.len() == 1 {
+                    return Ok(format!("({},)", parts[0]));
+                }
+                return Ok(format!("({})", parts.join(", ")));
+            }
+            Type::Path(path)
+                if path.qself.is_none()
+                    && builtin(module, &path.path).as_deref() == Some("Option") =>
+            {
+                let arguments = type_arguments(&path.path)?;
+                if let [inner] = arguments.as_slice() {
+                    return Ok(format!(
+                        "::std::option::Option<{}>",
+                        self.adapter_source_type(module, inner)?
+                    ));
+                }
+            }
+            Type::Path(path) if path.qself.is_none() => {
+                let resolved = self.path(&path.path, module).filter(|resolved| {
+                    !module.glob
+                        && !resolved.split("::").any(|part| part.starts_with("__wrap_"))
+                        && matches!(
+                            self.declaration(resolved),
+                            Some(Decl::Struct(_) | Decl::Enum(_))
+                        )
+                });
+                if let Some(resolved) = resolved {
+                    return Ok(format!("::link_wrap_source::{resolved}"));
+                }
+            }
+            _ => {}
+        }
+        Err(invalid(
+            "expected an unshadowed scalar, Vec<u8>, tuple, Option, or a directly named public record or enum",
+        ))
+    }
+
+    fn adapter_named_cost(
         &self,
         module: &Module,
         ty: &Type,
@@ -172,7 +278,7 @@ impl<'a> Context<'a> {
     ) -> io::Result<(String, String)> {
         let expected = || {
             invalid(
-                "expected an unshadowed scalar, Vec<u8>, or a directly named public record or enum",
+                "expected an unshadowed scalar, Vec<u8>, tuple, Option, or a directly named public record or enum",
             )
         };
         let Type::Path(ty) = ty else {
@@ -310,8 +416,7 @@ impl<'a> Context<'a> {
             };
             return Ok(width.into());
         }
-        self.adapter_cost(module, ty, access, ancestors, remaining)
-            .map(|(_, cost)| cost)
+        self.adapter_value_cost(module, ty, access, ancestors, remaining)
     }
 
     pub fn specialization(text: &str) -> io::Result<Plan> {
@@ -973,7 +1078,7 @@ mod tests {
             ("Empty", "adapter enums require 1–16 public variants"),
             (
                 "Boxed",
-                "expected an unshadowed scalar, Vec<u8>, or a directly named public record or enum",
+                "expected an unshadowed scalar, Vec<u8>, tuple, Option, or a directly named public record or enum",
             ),
             ("Cycle", "recursive adapter record"),
         ] {
@@ -983,6 +1088,68 @@ mod tests {
             };
             assert_eq!(error.to_string(), expected, "{invalid}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn adapter_tuples_and_options_build_costs_and_source_types() -> io::Result<()> {
+        let modules = mixed_module(
+            [syn::parse_quote!(
+                pub struct Detail {
+                    pub label: String,
+                }
+            )],
+            [],
+        );
+        let mut context = Context::new("test", &modules);
+        let tuple: syn::Type = syn::parse_quote!((u32, String, Vec<u8>));
+        let adapter = context.adapter_record(&modules[""], &tuple)?;
+        assert_eq!(
+            adapter.source_type,
+            "(::core::primitive::u32, ::std::string::String, ::std::vec::Vec<u8>)"
+        );
+        assert_eq!(
+            adapter.byte_cost.unwrap(),
+            "0usize.saturating_add(4).saturating_add(__wrap_value.1.len()).saturating_add(__wrap_value.2.len())"
+        );
+        let single: syn::Type = syn::parse_quote!((Detail,));
+        let adapter = context.adapter_record(&modules[""], &single)?;
+        assert_eq!(adapter.source_type, "(::link_wrap_source::Detail,)");
+        let option: syn::Type = syn::parse_quote!(Option<Detail>);
+        let Err(error) = context.adapter_record(&modules[""], &option) else {
+            panic!("top-level Option was accepted");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Option is supported inside tuples and records, not as the adapter item"
+        );
+        let wrapped: syn::Type = syn::parse_quote!((Option<Detail>, Option<(u32, Option<String>)>));
+        let adapter = context.adapter_record(&modules[""], &wrapped)?;
+        assert_eq!(
+            adapter.source_type,
+            "(::std::option::Option<::link_wrap_source::Detail>, ::std::option::Option<(::core::primitive::u32, ::std::option::Option<::std::string::String>)>)"
+        );
+        let cost = adapter.byte_cost.unwrap();
+        assert!(cost.contains(
+            "::std::option::Option::Some(__wrap_inner) => 1usize.saturating_add(0usize.saturating_add(__wrap_inner.label.len()))"
+        ));
+        assert!(cost.contains("match &__wrap_value.1 {"));
+        assert!(cost.contains("match &__wrap_inner.1 {"));
+        let thirteen = "(u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8)";
+        let too_long: syn::Type = syn::parse_str(thirteen).expect("tuple type");
+        let Err(error) = context.adapter_record(&modules[""], &too_long) else {
+            panic!("13-element tuple was accepted");
+        };
+        assert!(error
+            .to_string()
+            .contains("expected an unshadowed scalar, Vec<u8>, tuple, Option"));
+        let unsupported: syn::Type = syn::parse_quote!((Option<Vec<u16>>,));
+        let Err(error) = context.adapter_record(&modules[""], &unsupported) else {
+            panic!("Option<Vec<u16>> was accepted");
+        };
+        assert!(error
+            .to_string()
+            .contains("expected an unshadowed scalar, Vec<u8>, tuple, Option"));
         Ok(())
     }
 

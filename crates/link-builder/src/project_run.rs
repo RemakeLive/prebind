@@ -1,3 +1,5 @@
+pub(crate) mod direct;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, Read};
@@ -29,6 +31,8 @@ struct Options<'a> {
 enum Backend {
     Cargo,
     Forge,
+    Rustc,
+    Auto,
 }
 
 impl Backend {
@@ -36,7 +40,13 @@ impl Backend {
         match self {
             Self::Cargo => "cargo",
             Self::Forge => "forge",
+            Self::Rustc => "rustc",
+            Self::Auto => "auto",
         }
+    }
+
+    fn direct(self) -> bool {
+        matches!(self, Self::Rustc | Self::Auto)
     }
 }
 
@@ -67,7 +77,9 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
                 opts.backend = match backend.to_str() {
                     Some("cargo") => Backend::Cargo,
                     Some("forge") => Backend::Forge,
-                    _ => return Err(invalid("expected --backend cargo or forge")),
+                    Some("rustc") => Backend::Rustc,
+                    Some("auto") => Backend::Auto,
+                    _ => return Err(invalid("expected --backend cargo, forge, rustc, or auto")),
                 };
                 explicit_backend = true;
                 rest
@@ -106,6 +118,11 @@ fn options(mut input: &[OsString], dev: bool) -> io::Result<Options<'_>> {
     }
     if opts.release && opts.backend == Backend::Forge {
         return Err(invalid("--forge does not support --release"));
+    }
+    if opts.backend.direct() && (!dev || opts.once || opts.release) {
+        return Err(invalid(
+            "--backend rustc and auto require interactive debug dev",
+        ));
     }
     Ok(opts)
 }
@@ -223,6 +240,7 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
     let mut child = None;
     let mut staged = None;
     let mut metadata_cache = opts.turbo.then(MetadataCache::default);
+    let mut direct = direct::Session::default();
     loop {
         match receive.recv_timeout(tick) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -244,19 +262,13 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
         };
         if let Some(change) = rebuild {
             let started = Instant::now();
-            let profile = if opts.backend == Backend::Forge {
-                build::Profile::ForgeDebug
-            } else if opts.release {
-                build::Profile::OfflineRelease
-            } else {
-                build::Profile::OfflineDebug
-            };
             let result = candidate(
+                &opts,
                 &manifest,
                 &target,
                 storage.path(),
-                profile,
                 metadata_cache.as_mut(),
+                &mut direct,
                 started,
             );
             if done.load(Ordering::Acquire) {
@@ -482,11 +494,12 @@ fn hash_input(key: &mut Sha256, bytes: Option<&[u8]>) {
 }
 
 fn candidate(
+    opts: &Options<'_>,
     manifest: &Path,
     target: &Path,
     storage: &Path,
-    profile: build::Profile<'_>,
     metadata_cache: Option<&mut MetadataCache>,
+    direct: &mut direct::Session,
     started: Instant,
 ) -> io::Result<Candidate> {
     let mut project = install::Project::open(manifest)?;
@@ -513,9 +526,37 @@ fn candidate(
         })
         .and_then(|pkg| pkg["default_run"].as_str());
     let bin = build::select_bin(metadata, manifest, default)?.to_owned();
+    let inputs = opts
+        .backend
+        .direct()
+        .then(|| direct::Inputs::prepare(&project, &host));
     drop(project);
     let selected = Instant::now();
-    let source = build::compile(manifest, target, &host, &bin, profile)?;
+    let (source, backend) = if let Some(inputs) = inputs {
+        direct.compile(
+            direct::Build {
+                manifest,
+                target,
+                storage,
+                host: &host,
+                bin: &bin,
+            },
+            inputs,
+            opts.backend,
+        )?
+    } else {
+        let profile = if opts.backend == Backend::Forge {
+            build::Profile::ForgeDebug
+        } else if opts.release {
+            build::Profile::OfflineRelease
+        } else {
+            build::Profile::OfflineDebug
+        };
+        (
+            build::compile(manifest, target, &host, &bin, profile)?,
+            opts.backend,
+        )
+    };
     let built = Instant::now();
     let dir = cache::private_temp(storage, "run-")?;
     let exe = dir
@@ -534,6 +575,7 @@ fn candidate(
             built,
             staged_at,
             metadata_hit,
+            backend,
         },
     })
 }
@@ -567,6 +609,7 @@ struct Timing {
     built: Instant,
     staged_at: Instant,
     metadata_hit: bool,
+    backend: Backend,
 }
 
 impl Timing {
@@ -581,7 +624,7 @@ impl Timing {
         eprintln!(
             "link-dev-timing={}",
             link::json!({
-                "backend": opts.backend.name(),
+                "backend": self.backend.name(),
                 "turbo": opts.turbo,
                 "metadata_hit": self.metadata_hit,
                 "debounce_us": debounce,
@@ -666,6 +709,11 @@ mod tests {
             (&["--forge", "--forge"], true),
             (&["--turbo", "--turbo"], true),
             (&["--timings", "--timings"], true),
+            (&["--backend", "rustc"], false),
+            (&["--backend", "auto"], false),
+            (&["--backend", "rustc", "--once"], true),
+            (&["--backend", "auto", "--release"], true),
+            (&["--backend", "rustc", "--backend", "auto"], true),
         ] {
             assert!(parse(args, dev).is_err(), "{args:?}");
         }

@@ -153,6 +153,31 @@ cache hit, and phase durations in microseconds. It emits no paths or
 application data, and failed or superseded builds do not emit timings.
 Neither `--turbo` nor `--timings` is supported by `run` or `dev --once`.
 
+```sh
+cargo link dev --backend rustc --timings   # reject unsupported layouts
+cargo link dev --backend auto --timings    # use Cargo for unsupported layouts
+```
+
+These experimental backends are for interactive debug builds only. They
+support a standalone scaffold Micro bin with just the path SDK and its
+pinned `hmac-sha256` dependency. Build scripts, extra targets or dependencies,
+compiler overrides, and nonstandard Cargo configurations use Cargo in
+`auto` mode or are rejected in `rustc` mode. Existing Cargo and Forge commands
+are unchanged.
+
+The first build uses Cargo in a private session target; eligible follow-up
+edits replay that bin's compiler flags with the trusted `rustc` on `PATH`.
+The watcher still checks Link installation pins on every candidate. It
+recaptures if the manifest, lockfile, toolchain, SDK sources, or dependency
+artifacts change. Replay has a separate executable and incremental directory
+and never writes Cargo output. Timing reports the backend that actually built
+the launched binary (`cargo` or `rustc`). `auto` does not retry a failed
+`rustc` build with Cargo.
+
+Use this only with trusted local source and toolchains, and treat cached Cargo
+registry sources as immutable. This does not sandbox rustc or track arbitrary
+external inputs. Captures are not shared across watcher sessions.
+
 ## Inspect and update
 
 For providers already authorized in the project's local catalog and

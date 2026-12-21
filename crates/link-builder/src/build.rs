@@ -153,6 +153,7 @@ pub(crate) enum Profile<'a> {
     Release,
     OfflineRelease,
     OfflineDebug,
+    Capture(&'a Path),
     ForgeDebug,
     Watch(&'a [PathBuf]),
     Packaged(bool),
@@ -168,7 +169,9 @@ pub(crate) fn compile(
     let directory = manifest.parent().expect("absolute manifest path");
     let (option, folder, sources) = match profile {
         Profile::Release | Profile::OfflineRelease => ("--release", "release", None),
-        Profile::OfflineDebug | Profile::ForgeDebug => ("--offline", "debug", None),
+        Profile::OfflineDebug | Profile::Capture(_) | Profile::ForgeDebug => {
+            ("--offline", "debug", None)
+        }
         Profile::Watch(sources) => ("--offline", "debug", Some(sources)),
         Profile::Packaged(true) => ("--release", "release", None),
         Profile::Packaged(false) => ("--offline", "debug", None),
@@ -202,6 +205,12 @@ pub(crate) fn compile(
     }
     if matches!(profile, Profile::Packaged(_)) {
         command.env("LINK_PACKAGED", "1");
+    }
+    if let Profile::Capture(path) = profile {
+        command
+            .env("RUSTC", "rustc")
+            .env("RUSTC_WORKSPACE_WRAPPER", env::current_exe()?)
+            .env(crate::project_run::direct::CAPTURE, path);
     }
     let mut child = command
         .current_dir(directory)

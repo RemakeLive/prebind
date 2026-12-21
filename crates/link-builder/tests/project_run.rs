@@ -24,9 +24,9 @@ fn read_output(pipe: impl Read + Send + 'static, sender: Sender<String>) {
 }
 
 impl Watch {
-    fn start(cli: &mut Command) -> io::Result<Self> {
+    fn start(cli: &mut Command, backend: &str) -> io::Result<Self> {
         let mut child = cli
-            .args(["dev", "--backend", "cargo", "--turbo", "--timings"])
+            .args(["dev", "--backend", backend, "--turbo", "--timings"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -123,7 +123,7 @@ fn turbo_watch_reuses_metadata_on_edit_and_keeps_app_on_invalid_manifest() -> io
     );
     let source = project.join("src/main.rs");
     write_app(&source, "first")?;
-    let mut watch = Watch::start(&mut cli(&project))?;
+    let mut watch = Watch::start(&mut cli(&project), "cargo")?;
     let read_timing = |watch: &mut Watch, application: &str| {
         let previous = watch.seen.len();
         watch.until(|line| line == application);
@@ -178,5 +178,105 @@ fn turbo_watch_reuses_metadata_on_edit_and_keeps_app_on_invalid_manifest() -> io
             .count(),
         2
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn direct_watch_replays_source_edits_and_respects_its_guards() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let home = root.join("cargo-home");
+    fs::create_dir(&home)?;
+    let cached = std::env::var_os("CARGO_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().unwrap().join(".cargo"));
+    std::os::unix::fs::symlink(
+        cached.join("registry").canonicalize()?,
+        home.join("registry"),
+    )?;
+    let project = root.join("app");
+    let probe = root.join("probe");
+    let cli = |at: &Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_link-builder"));
+        cmd.current_dir(at)
+            .env("CARGO_HOME", &home)
+            .env_remove("RUSTC")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env("LINK_CACHE_DIR", root.join("cache"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("LINK_DEV_TEST_PROBE", &probe);
+        cmd
+    };
+    let scaffold = cli(&root)
+        .args(["new", "app", "--profile", "micro"])
+        .output()?;
+    assert!(
+        scaffold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scaffold.stderr)
+    );
+    let source = project.join("src/main.rs");
+    let app = |version: &str| -> io::Result<()> {
+        write_app(&source, version)?;
+        let code = fs::read_to_string(&source)?.replace(
+            "let probe =",
+            r#"assert!(link::MAX_FRAME > 0); assert_eq!(env!("CARGO_PKG_NAME"), "app"); let probe ="#,
+        );
+        fs::write(&source, code)
+    };
+    let launched = |watch: &mut Watch, application: &str, backend: &str| {
+        let previous = watch.seen.len();
+        let observed = watch
+            .until(|line| line == application || line.contains("keeping the previous application"));
+        assert_eq!(observed, application, "{}", watch.seen.join("\n"));
+        let line = watch.seen[previous..]
+            .iter()
+            .find(|line| line.starts_with("link-dev-timing="))
+            .cloned()
+            .unwrap_or_else(|| watch.until(|line| line.starts_with("link-dev-timing=")));
+        let data: link::Value =
+            link::serde_json::from_str(line.strip_prefix("link-dev-timing=").unwrap()).unwrap();
+        assert_eq!(data.as_object().unwrap().len(), 11);
+        assert_eq!(data["backend"], backend, "{}", watch.seen.join("\n"));
+    };
+    app("first")?;
+    let mut strict = Watch::start(&mut cli(&project), "rustc")?;
+    launched(&mut strict, "app=first", "cargo");
+    app("edited")?;
+    launched(&mut strict, "app=edited", "rustc");
+    let manifest = project.join("Cargo.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "{}\n# invalidates the captured plan\n",
+            fs::read_to_string(&manifest)?
+        ),
+    )?;
+    launched(&mut strict, "app=edited", "cargo");
+    app("after-refresh")?;
+    launched(&mut strict, "app=after-refresh", "rustc");
+    let build = project.join("build.rs");
+    fs::write(&build, "fn main() {}")?;
+    strict.until(|line| line.contains("strict rustc rejected this project"));
+    fs::write(&probe, "")?;
+    strict.until(|line| line == "still-running=after-refresh");
+    strict.quit()?;
+    fs::remove_file(&build)?;
+
+    let mut automatic = Watch::start(&mut cli(&project), "auto")?;
+    launched(&mut automatic, "app=after-refresh", "cargo");
+    fs::write(&source, "fn main(!!")?;
+    automatic.until(|line| line.contains("direct rustc build failed"));
+    fs::write(&probe, "")?;
+    automatic.until(|line| line == "still-running=after-refresh");
+    app("fixed")?;
+    launched(&mut automatic, "app=fixed", "rustc");
+    fs::write(build, "fn main() {}")?;
+    launched(&mut automatic, "app=fixed", "cargo");
+    automatic.quit()?;
     Ok(())
 }

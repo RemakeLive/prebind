@@ -24,6 +24,39 @@ Every fresh build and edit ran a pinned provider and checked the changed
 answer. The store was already populated; enabling it does not imply a hit.
 One no-store no-change build took 1270 ms. Generation, provider compilation,
 CLI checks and execution are outside the timed build.
+
+### Linker and compiler-cache comparison
+
+The [five-mode capture](linkers.json) is a separate run on Linux x86-64
+using the same Math fixture. Compare rows within this table, not to the
+earlier capture under different machine load. Five rotated rounds per mode,
+three verified edits per round; units are median milliseconds.
+
+| Mode | New target | No change | Edit |
+|---|---:|---:|---:|
+| Cargo (bundled LLD 23.1.5) | 1869 | 62 | 246 |
+| Cargo + Kache 2.5.0 | 291 | 87 | 304 |
+| Cargo + Clang / LLD 23.1.7 | 1913 | 62 | 248 |
+| Cargo + Clang / Mold 3.0.0 | 1967 | 59 | 280 |
+| Forge 0.2.3, no store or LLVM fallback | 1183 | 30 | 191 |
+
+Kache's first new-target build took 4557 ms; the other four took 278–293 ms.
+The wrapper cache was **not** cleared between target directories. This
+measures repeated builds of the same source, not a cold-cache first install.
+The harness calls the toolchain's Cargo directly to avoid a global Cargo
+shim, sets `RUSTC_WRAPPER` only for Kache, and uses `--ld-path` with the
+system Clang for the two explicit linkers. ELF `.comment` sections on the
+first round confirmed the three linker versions. Neither alternate linker
+improved median edits here. These timings exclude application startup;
+see the [watcher measurements](turbo.md) for end-to-end latency.
+
+```sh
+bun tooling/bench/iteration.ts "$CLI" "$MATH_EXE" "$PIN" --linkers
+```
+
+The optional matrix requires `/usr/bin/clang`, `/usr/bin/ld.lld`,
+`/usr/bin/mold`, Kache and Forge. Cranelift was not installed separately.
+
 The strict Forge Micro unit-test run also passed all 11 tests:
 `forge test --offline --locked --no-llvm-fallback -p link-lite --no-default-features --features micro -j2`.
 

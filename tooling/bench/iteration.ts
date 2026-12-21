@@ -2,9 +2,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const [cli, provider, pin] = Bun.argv.slice(2);
-if (!cli || !provider || !/^[a-f0-9]{64}$/.test(pin ?? "")) {
-  throw Error("usage: bun tooling/bench/iteration.ts CLI MATH_EXE SHA256");
+const [cli, provider, pin, matrix, ...extra] = Bun.argv.slice(2);
+if (!cli || !provider || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length ||
+    (matrix !== undefined && matrix !== "--linkers")) {
+  throw Error("usage: bun tooling/bench/iteration.ts CLI MATH_EXE SHA256 [--linkers]");
 }
 const root = process.cwd();
 const env = { ...process.env, RUSTC_WRAPPER: "", CARGO_INCREMENTAL: "1" };
@@ -43,18 +44,39 @@ edit(0);
 const rustc = run(["rustup", "which", "rustc"]).out;
 const cargo = run(["rustup", "which", "cargo"]).out;
 run([cargo, "generate-lockfile", "--offline"], dir);
-const modes = {
+const modes: Record<string, string[]> = matrix ? {
+  cargo: [cargo, "build"],
+  kache: [cargo, "build"],
+  lld: [cargo, "build"],
+  mold: [cargo, "build"],
+  forge: ["forge", "build", "--no-llvm-fallback", "--no-store"],
+} : {
   cargo: [cargo, "build"],
   forge: ["forge", "build", "--no-llvm-fallback", "--no-store"],
   shared: ["forge", "build", "--no-llvm-fallback"],
 };
+const linker = { lld: "/usr/bin/ld.lld", mold: "/usr/bin/mold" };
+const kache = matrix ? Bun.which("kache") : undefined;
+if (matrix && (!kache || process.platform !== "linux")) throw Error("linker matrix requires Linux and Kache");
+const versions = matrix ? {
+  kache: run([kache!, "--version"]).out,
+  clang: run(["/usr/bin/clang", "--version"]).out.split("\n")[0],
+  lld: run([linker.lld, "--version"]).out,
+  mold: run([linker.mold, "--version"]).out,
+} : undefined;
 const samples = [];
-for (let round = 0; round < 3; round++) {
+for (let round = 0; round < Object.keys(modes).length; round++) {
   const order = Object.entries(modes);
   for (const [mode, cmd] of [...order.slice(round), ...order.slice(0, round)]) {
     const target = `${dir}/${mode}-${round}`;
-    const build = () => run([...cmd, "--locked", "--offline", "-j2"], dir,
-      { CARGO_TARGET_DIR: target, ...(mode === "cargo" ? { RUSTC: rustc } : {}) }).ms;
+    const ld = mode === "lld" || mode === "mold" ? linker[mode] : undefined;
+    const build = () => run([...cmd, "--locked", "--offline", "-j2"], dir, {
+      CARGO_TARGET_DIR: target,
+      ...(cmd[0] === cargo ? { RUSTC: rustc } : {}),
+      ...(matrix ? { RUSTC_WORKSPACE_WRAPPER: "", CARGO_ENCODED_RUSTFLAGS: ld
+        ? `-Clinker=/usr/bin/clang\x1f-Clink-arg=--ld-path=${ld}` : "" } : {}),
+      ...(mode === "kache" ? { RUSTC_WRAPPER: kache! } : {}),
+    }).ms;
     const check = (n: number) => {
       if (run([`${target}/debug/iteration`, resolve(provider), pin], dir).out !== String(n + 11))
         throw Error("stale build or incorrect IPC result");
@@ -78,5 +100,5 @@ const p50 = Object.keys(modes).map(mode => {
   return { mode, fresh: median(rows.map(r => r.fresh)), warm: median(rows.map(r => r.warm)),
     edit: median(rows.flatMap(r => r.edits)) };
 });
-console.log(JSON.stringify({ rustc: run([rustc, "-V"]).out, forge: run(["forge", "-V"]).out,
+console.log(JSON.stringify({ rustc: run([rustc, "-V"]).out, forge: run(["forge", "-V"]).out, versions,
   pin, lock: Bun.SHA256.hash(readFileSync(`${dir}/Cargo.lock`), "hex"), unit: "ms", samples, p50 }, null, 2));

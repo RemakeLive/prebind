@@ -29,6 +29,33 @@ fn main() -> io::Result<()> {
         assert_eq!(body, [0; 4]);
         return io::stdout().write_all(b"unexpected header");
     }
+    if mode == "-q" {
+        assert_eq!(args.collect::<Vec<_>>(), [
+            "fdsrc", "fd=0", "!", "rawaudioparse", "format=pcm", "pcm-format=s16le",
+            "sample-rate=48000", "num-channels=2", "!", "flacenc", "!", "fdsink", "fd=1"
+        ]);
+        assert!(std::fs::read_dir(".")?.next().is_none());
+        let work = std::env::current_dir()?.canonicalize()?;
+        assert_eq!(std::env::var_os("GST_REGISTRY_1_0").unwrap(), work.join("registry.bin"));
+        assert_eq!(std::env::var_os("GST_REGISTRY_FORK").unwrap(), "no");
+        assert!(std::env::var_os("GST_PLUGIN_PATH_1_0").unwrap().is_empty());
+        assert_eq!(std::env::var_os("XDG_DATA_HOME").unwrap(), work.as_os_str());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(".")?.permissions().mode() & 0o077, 0);
+            assert_eq!(std::env::vars_os().count(), 4);
+        }
+        let mut body = Vec::new();
+        io::stdin().read_to_end(&mut body)?;
+        if body == [1; 4] {
+            io::stdout().write_all(b"fLaCpartial")?;
+            io::stdout().flush()?;
+            return Err(io::Error::other("fixture refused conversion"));
+        }
+        assert_eq!(body, [0; 4]);
+        return io::stdout().write_all(b"unexpected header");
+    }
     std::fs::write(args.next().unwrap(), std::process::id().to_string())?;
     let mut out = io::stdout().lock();
     match mode.to_str().unwrap() {
@@ -78,7 +105,13 @@ fn default_and_incomplete_engine_configuration_are_denied() {
             pin: Some("0".repeat(64)),
         },
     ] {
-        let mut provider = Provider(engine);
+        let mut provider = Provider {
+            gstreamer: Engine {
+                path: engine.path.clone(),
+                pin: engine.pin.clone(),
+            },
+            ffmpeg: engine,
+        };
         for error in [
             provider
                 .media_pcm_to_flac(vec![0; 2].into(), 8_000, 1)
@@ -88,6 +121,9 @@ fn default_and_incomplete_engine_configuration_are_denied() {
                 .unwrap_err(),
             provider
                 .media_rgba_to_video(vec![0; 4].into(), 1, 1, 1)
+                .unwrap_err(),
+            provider
+                .media_gst_pcm_to_flac(vec![0; 2].into(), 8_000, 1)
                 .unwrap_err(),
         ] {
             assert_eq!(error.kind(), ErrorKind::PermissionDenied);
@@ -108,13 +144,16 @@ fn invalid_media_is_refused_before_engine_lookup() {
         (2, 8_000, 2),
         (MAX_INPUT + 2, 8_000, 1),
     ] {
-        assert_eq!(
+        for error in [
             provider
                 .media_pcm_to_flac(vec![0; size].into(), rate, channels)
-                .unwrap_err()
-                .kind(),
-            ErrorKind::InvalidInput
-        );
+                .unwrap_err(),
+            provider
+                .media_gst_pcm_to_flac(vec![0; size].into(), rate, channels)
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        }
     }
     for (size, width, height) in [
         (0, 1, 1),
@@ -159,10 +198,13 @@ fn wrong_pin_and_symlink_are_refused() -> Result<()> {
     let root = temp.path().canonicalize()?;
     let path = fixture(&root)?;
     let pin = link::digest(&path)?;
-    let mut provider = Provider(Engine {
-        path: Some(path.clone()),
-        pin: Some("0".repeat(64)),
-    });
+    let mut provider = Provider {
+        ffmpeg: Engine {
+            path: Some(path.clone()),
+            pin: Some("0".repeat(64)),
+        },
+        ..Default::default()
+    };
     assert!(provider
         .media_rgba_to_png(vec![0; 4].into(), 1, 1)
         .unwrap_err()
@@ -172,20 +214,26 @@ fn wrong_pin_and_symlink_are_refused() -> Result<()> {
     {
         let alias = root.join("alias");
         std::os::unix::fs::symlink(&path, &alias)?;
-        let mut provider = Provider(Engine {
-            path: Some(alias),
-            pin: Some(pin.clone()),
-        });
+        let mut provider = Provider {
+            ffmpeg: Engine {
+                path: Some(alias),
+                pin: Some(pin.clone()),
+            },
+            ..Default::default()
+        };
         assert!(provider
             .media_rgba_to_png(vec![0; 4].into(), 1, 1)
             .unwrap_err()
             .to_string()
             .contains("without symlinks"));
     }
-    let mut provider = Provider(Engine {
-        path: Some(path.clone()),
-        pin: Some(pin),
-    });
+    let mut provider = Provider {
+        ffmpeg: Engine {
+            path: Some(path.clone()),
+            pin: Some(pin),
+        },
+        ..Default::default()
+    };
     let error = provider
         .media_rgba_to_png(vec![0; 4].into(), 1, 1)
         .unwrap_err();
@@ -200,6 +248,66 @@ fn wrong_pin_and_symlink_are_refused() -> Result<()> {
         .unwrap_err()
         .to_string()
         .contains("pin mismatch"));
+    Ok(())
+}
+
+#[test]
+fn gstreamer_checks_its_own_pin_and_requires_a_successful_flac_output() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = fixture(&root)?;
+    let pin = link::digest(&path)?;
+    let mut provider = Provider {
+        ffmpeg: Engine {
+            path: Some(path.clone()),
+            pin: Some(pin.clone()),
+        },
+        ..Default::default()
+    };
+    let convert = |provider: &mut Provider, byte| {
+        provider.media_gst_pcm_to_flac(vec![byte; 4].into(), 48_000, 2)
+    };
+    assert!(convert(&mut provider, 0)
+        .unwrap_err()
+        .to_string()
+        .contains("GStreamer access denied"));
+    provider.gstreamer = Engine {
+        path: Some(path.clone()),
+        pin: Some("0".repeat(64)),
+    };
+    assert!(convert(&mut provider, 0)
+        .unwrap_err()
+        .to_string()
+        .contains("GStreamer executable pin mismatch"));
+    provider.gstreamer.pin = Some(pin);
+    #[cfg(unix)]
+    {
+        let alias = root.join("engine-alias");
+        std::os::unix::fs::symlink(&path, &alias)?;
+        provider.gstreamer.path = Some(alias);
+        assert!(convert(&mut provider, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("without symlinks"));
+        provider.gstreamer.path = Some(path.clone());
+    }
+    let invalid = convert(&mut provider, 0).unwrap_err();
+    assert_eq!(invalid.kind(), ErrorKind::InvalidData);
+    assert!(invalid.to_string().contains("output header"));
+    let partial = convert(&mut provider, 1).unwrap_err();
+    assert_eq!(partial.kind(), ErrorKind::Other);
+    assert!(partial
+        .to_string()
+        .contains("convert media with the encoder"));
+    use std::io::Write as _;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)?
+        .write_all(b"changed")?;
+    assert!(convert(&mut provider, 0)
+        .unwrap_err()
+        .to_string()
+        .contains("GStreamer executable pin mismatch"));
     Ok(())
 }
 
@@ -230,39 +338,37 @@ fn subprocess_timeout_overflow_and_nonzero_exit_never_return_partial_output() ->
     Ok(())
 }
 
+fn decode(engine: &Engine, encoded: Bytes, input: &str, output: &[&str]) -> Result<Vec<u8>> {
+    let path = engine.verify(Tool::Ffmpeg)?;
+    let dir = tempfile::tempdir()?;
+    let mut command = engine::command(path, dir.path());
+    command
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            input,
+            "-i",
+            "pipe:0",
+        ])
+        .args(output)
+        .args(["-threads", "1", "pipe:1"]);
+    engine::run(&mut command, encoded.0, Duration::from_secs(3))
+}
+
 #[test]
 #[ignore = "requires a local FFmpeg executable and independently verified SHA-256 pin"]
 fn pinned_ffmpeg_round_trips_pcm_png_and_ffv1_including_alpha() -> Result<()> {
-    let mut provider = Provider(Engine::configured());
-    let engine = provider.0.path.clone().expect("set LINK_MEDIA_FFMPEG");
-    let pin = provider
-        .0
-        .pin
-        .clone()
-        .expect("set LINK_MEDIA_FFMPEG_SHA256");
-    let dir = tempfile::tempdir()?;
-    let decode = |encoded: Bytes, input: &str, output: &[&str]| -> Result<Vec<u8>> {
-        assert!(link::digest(&engine)?.eq_ignore_ascii_case(&pin));
-        let mut command = engine::command(&engine, dir.path());
-        command
-            .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-threads",
-                "1",
-                "-filter_threads",
-                "1",
-                "-protocol_whitelist",
-                "pipe",
-                "-f",
-                input,
-                "-i",
-                "pipe:0",
-            ])
-            .args(output)
-            .args(["-threads", "1", "pipe:1"]);
-        engine::run(&mut command, encoded.0, Duration::from_secs(3))
+    let mut provider = Provider {
+        ffmpeg: Engine::configured(Tool::Ffmpeg),
+        ..Default::default()
     };
     let pcm: Vec<_> = (-200i16..200)
         .flat_map(|sample| {
@@ -274,7 +380,12 @@ fn pinned_ffmpeg_round_trips_pcm_png_and_ffv1_including_alpha() -> Result<()> {
     let flac = provider.media_pcm_to_flac(pcm.clone().into(), 48_000, 2)?;
     assert!(flac.starts_with(b"fLaC"));
     assert_eq!(
-        decode(flac, "flac", &["-f", "s16le", "-c:a", "pcm_s16le"])?,
+        decode(
+            &provider.ffmpeg,
+            flac,
+            "flac",
+            &["-f", "s16le", "-c:a", "pcm_s16le"]
+        )?,
         pcm
     );
 
@@ -285,11 +396,52 @@ fn pinned_ffmpeg_round_trips_pcm_png_and_ffv1_including_alpha() -> Result<()> {
     let png = provider.media_rgba_to_png(frame.to_vec().into(), 4, 5)?;
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     let rawvideo = ["-f", "rawvideo", "-pix_fmt", "rgba"];
-    assert_eq!(decode(png, "image2pipe", &rawvideo)?, frame);
+    assert_eq!(
+        decode(&provider.ffmpeg, png, "image2pipe", &rawvideo)?,
+        frame
+    );
 
     let video = provider.media_rgba_to_video(rgba.clone().into(), 4, 5, 24)?;
     assert!(video.starts_with(b"\x1a\x45\xdf\xa3"));
-    assert_eq!(decode(video, "matroska", &rawvideo)?, rgba);
+    assert_eq!(
+        decode(&provider.ffmpeg, video, "matroska", &rawvideo)?,
+        rgba
+    );
     println!("Pinned FFmpeg FLAC, PNG and FFV1 round trips matched byte-for-byte");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires independently pinned local GStreamer and FFmpeg executables"]
+fn pinned_gstreamer_round_trips_mono_and_stereo_pcm() -> Result<()> {
+    let mut provider = Provider {
+        gstreamer: Engine::configured(Tool::GStreamer),
+        ..Default::default()
+    };
+    let decoder = Engine::configured(Tool::Ffmpeg);
+    for (rate, channels) in [(8_000, 1), (96_000, 2)] {
+        let pcm: Vec<_> = (-3072i16..3072)
+            .flat_map(|sample| [sample.wrapping_mul(157), sample.wrapping_mul(-511)])
+            .take(3072 * usize::from(channels))
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        let flac = provider.media_gst_pcm_to_flac(pcm.clone().into(), rate, channels)?;
+        assert!(flac.starts_with(b"fLaC"));
+        assert_eq!(flac[4] & 0x7f, 0);
+        let streaminfo = u64::from_be_bytes(flac[18..26].try_into().unwrap());
+        assert_eq!(streaminfo >> 44, u64::from(rate));
+        assert_eq!(((streaminfo >> 41) & 7) + 1, u64::from(channels));
+        assert_eq!(((streaminfo >> 36) & 31) + 1, 16);
+        assert_eq!(
+            decode(
+                &decoder,
+                flac,
+                "flac",
+                &["-f", "s16le", "-c:a", "pcm_s16le"]
+            )?,
+            pcm
+        );
+    }
+    println!("Pinned GStreamer mono and stereo FLAC round trips matched byte-for-byte");
     Ok(())
 }

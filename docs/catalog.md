@@ -157,7 +157,7 @@ pixels (four bytes per pixel, no header) and preserve alpha. Grayscale uses
 two-second GPU submission/readback budget. There are no caller-supplied
 shaders, file paths, or window-system requirements.
 
-## Media 1.0.0
+## Media 1.1.0
 
 `cargo link prepare media` and `cargo link add media` select the canonical
 `media` provider. It does not bundle, install, or search `PATH` for FFmpeg.
@@ -173,6 +173,7 @@ does not include that engine.
 | Method | Fixed conversion |
 | --- | --- |
 | `media_pcm_to_flac(pcm, rate, channels)` | Complete interleaved s16le PCM samples, 8,000–96,000 Hz, mono or stereo → lossless FLAC |
+| `media_gst_pcm_to_flac(pcm, rate, channels)` | The same bounded PCM-to-FLAC conversion through GStreamer, without FFmpeg |
 | `media_rgba_to_png(rgba, width, height)` | Exactly one packed RGBA8 frame → PNG |
 | `media_rgba_to_video(rgba, width, height, fps)` | 1–120 complete packed RGBA8 frames at 1–60 fps → lossless FFV1 (BGRA) in Matroska |
 
@@ -182,6 +183,16 @@ formats and pipe-only I/O, and takes no user paths, URLs, filters, or decoder
 options. Each conversion uses a private temporary directory, a three-second
 subprocess deadline, and a 512 KiB output cap; failures discard partial
 output.
+
+For the GStreamer method, independently set `LINK_MEDIA_GST_LAUNCH` to
+the trusted absolute `gst-launch-1.0` executable path without symlinks
+and `LINK_MEDIA_GST_LAUNCH_SHA256` to its authorized pin. The provider
+verifies this pin on every call. It runs a fixed `fdsrc → rawaudioparse →
+flacenc → fdsink` pipeline with a private plugin registry and no
+user-specific plugin paths. The system installation must supply those
+plugins; trust the installed plugins and linked libraries as well as the
+executable. GStreamer is not bundled, is not a fallback for FFmpeg, and
+does not expose general streaming or caller-controlled pipelines.
 
 ## Inference 1.1.0
 

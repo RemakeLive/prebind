@@ -13,13 +13,36 @@ const MAX_OUTPUT: usize = 512 * 1024;
 const DEADLINE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(5);
 
+#[derive(Clone, Copy)]
+pub(super) enum Tool {
+    Ffmpeg,
+    GStreamer,
+}
+
+impl Tool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ffmpeg => "FFmpeg",
+            Self::GStreamer => "GStreamer",
+        }
+    }
+}
+
 pub(super) enum Format {
     Flac { rate: u32, channels: u8 },
+    GstFlac { rate: u32, channels: u8 },
     Png { width: u32, height: u32 },
     Matroska { width: u32, height: u32, fps: u32 },
 }
 
 impl Format {
+    fn tool(&self) -> Tool {
+        match self {
+            Self::GstFlac { .. } => Tool::GStreamer,
+            _ => Tool::Ffmpeg,
+        }
+    }
+
     fn raw_video(command: &mut Command, width: u32, height: u32, fps: u32) {
         command
             .args(["-f", "rawvideo", "-pixel_format", "rgba", "-video_size"])
@@ -28,7 +51,27 @@ impl Format {
             .arg(fps.to_string());
     }
 
-    fn configure(&self, command: &mut Command) {
+    fn configure(&self, command: &mut Command, work: &Path) {
+        if let Self::GstFlac { rate, channels } = *self {
+            command
+                .env("GST_REGISTRY_1_0", work.join("registry.bin"))
+                .env("GST_REGISTRY_FORK", "no")
+                .env("GST_PLUGIN_PATH_1_0", "")
+                .env("XDG_DATA_HOME", work)
+                .args([
+                    "-q",
+                    "fdsrc",
+                    "fd=0",
+                    "!",
+                    "rawaudioparse",
+                    "format=pcm",
+                    "pcm-format=s16le",
+                ])
+                .arg(format!("sample-rate={rate}"))
+                .arg(format!("num-channels={channels}"))
+                .args(["!", "flacenc", "!", "fdsink", "fd=1"]);
+            return;
+        }
         command.args([
             "-nostdin",
             "-v",
@@ -50,6 +93,7 @@ impl Format {
             }
             Self::Png { width, height } => Self::raw_video(command, width, height, 1),
             Self::Matroska { width, height, fps } => Self::raw_video(command, width, height, fps),
+            Self::GstFlac { .. } => unreachable!(),
         }
         let stream = if matches!(self, Self::Flac { .. }) {
             "0:a:0"
@@ -81,13 +125,14 @@ impl Format {
             Self::Matroska { .. } => {
                 command.args(["-c:v", "ffv1", "-pix_fmt", "bgra", "-f", "matroska"])
             }
+            Self::GstFlac { .. } => unreachable!(),
         };
         command.args(["-threads", "1", "pipe:1"]);
     }
 
     pub(super) fn header(&self) -> &'static [u8] {
         match self {
-            Self::Flac { .. } => b"fLaC",
+            Self::Flac { .. } | Self::GstFlac { .. } => b"fLaC",
             Self::Png { .. } => b"\x89PNG\r\n\x1a\n",
             Self::Matroska { .. } => b"\x1a\x45\xdf\xa3",
         }
@@ -101,18 +146,35 @@ pub(super) struct Engine {
 }
 
 impl Engine {
-    pub(super) fn configured() -> Self {
+    pub(super) fn configured(tool: Tool) -> Self {
+        let (path, pin) = match tool {
+            Tool::Ffmpeg => ("LINK_MEDIA_FFMPEG", "LINK_MEDIA_FFMPEG_SHA256"),
+            Tool::GStreamer => ("LINK_MEDIA_GST_LAUNCH", "LINK_MEDIA_GST_LAUNCH_SHA256"),
+        };
         Self {
-            path: env::var_os("LINK_MEDIA_FFMPEG").map(PathBuf::from),
-            pin: env::var("LINK_MEDIA_FFMPEG_SHA256").ok(),
+            path: env::var_os(path).map(PathBuf::from),
+            pin: env::var(pin).ok(),
         }
     }
 
     pub(super) fn convert(&self, input: Bytes, format: Format) -> Result<Bytes> {
-        let path = self.verify()?;
-        let dir = tempfile::tempdir().map_err(|_| failed("create a private work directory"))?;
-        let mut command = command(path, dir.path());
-        format.configure(&mut command);
+        let path = self.verify(format.tool())?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder
+            .prefix("link-media-")
+            .tempdir()
+            .map_err(|_| failed("create a private work directory"))?;
+        let work = dir
+            .path()
+            .canonicalize()
+            .map_err(|_| failed("locate the private work directory"))?;
+        let mut command = command(path, &work);
+        format.configure(&mut command, &work);
         let output = run(&mut command, input.0, DEADLINE)?;
         if !output.starts_with(format.header()) {
             return Err(io::Error::new(
@@ -123,11 +185,12 @@ impl Engine {
         Ok(output.into())
     }
 
-    fn verify(&self) -> Result<&Path> {
+    pub(super) fn verify(&self, tool: Tool) -> Result<&Path> {
+        let name = tool.name();
         let Some((path, pin)) = self.path.as_deref().zip(self.pin.as_deref()) else {
-            return Err(denied(
-                "Media FFmpeg access denied; a path and SHA-256 pin are required",
-            ));
+            return Err(denied(format!(
+                "Media {name} access denied; a path and SHA-256 pin are required",
+            )));
         };
         if !path.is_absolute()
             || path
@@ -136,9 +199,9 @@ impl Engine {
             || pin.len() != 64
             || !pin.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
-            return Err(denied(
-                "Media requires an absolute FFmpeg executable and a SHA-256 pin",
-            ));
+            return Err(denied(format!(
+                "Media requires an absolute {name} executable and a SHA-256 pin",
+            )));
         }
         #[cfg(windows)]
         if !path
@@ -146,26 +209,29 @@ impl Engine {
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
         {
-            return Err(denied("Media requires a Windows FFmpeg .exe"));
+            return Err(denied(format!("Media requires a Windows {name} .exe")));
         }
         for (i, ancestor) in path.ancestors().enumerate() {
-            let metadata = fs::symlink_metadata(ancestor)
-                .map_err(|_| denied("Media FFmpeg executable or directory is unavailable"))?;
+            let metadata = fs::symlink_metadata(ancestor).map_err(|_| {
+                denied(format!(
+                    "Media {name} executable or directory is unavailable"
+                ))
+            })?;
             let valid = if i == 0 {
                 executable(&metadata)
             } else {
                 metadata.is_dir()
             };
             if !valid || symlink_or_reparse(&metadata) {
-                return Err(denied(
-                    "Media FFmpeg path must be a regular executable without symlinks",
-                ));
+                return Err(denied(format!(
+                    "Media {name} path must be a regular executable without symlinks",
+                )));
             }
         }
         let digest = link::digest(path)
-            .map_err(|_| denied("could not verify the Media FFmpeg executable"))?;
+            .map_err(|_| denied(format!("could not verify the Media {name} executable")))?;
         if !digest.eq_ignore_ascii_case(pin) {
-            return Err(denied("Media FFmpeg executable pin mismatch"));
+            return Err(denied(format!("Media {name} executable pin mismatch")));
         }
         Ok(path)
     }
@@ -225,10 +291,10 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| failed("start FFmpeg"))?,
+            .map_err(|_| failed("start the encoder"))?,
     );
-    let mut stdin = child.0.stdin.take().expect("piped FFmpeg stdin");
-    let stdout = child.0.stdout.take().expect("piped FFmpeg stdout");
+    let mut stdin = child.0.stdin.take().expect("piped encoder stdin");
+    let stdout = child.0.stdout.take().expect("piped encoder stdout");
     let (send, events) = mpsc::sync_channel(2);
     let done = send.clone();
     thread::Builder::new()
@@ -236,11 +302,11 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
         .spawn(move || {
             let result = stdin
                 .write_all(&input)
-                .map_err(|_| failed("write FFmpeg input"));
+                .map_err(|_| failed("write encoder input"));
             drop(stdin);
             let _ = done.send(Event::Written(result));
         })
-        .map_err(|_| failed("start the FFmpeg input worker"))?;
+        .map_err(|_| failed("start the encoder input worker"))?;
     thread::Builder::new()
         .name("link-media-output".into())
         .spawn(move || {
@@ -248,7 +314,7 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
             let result = stdout
                 .take(MAX_OUTPUT as u64 + 1)
                 .read_to_end(&mut output)
-                .map_err(|_| failed("read FFmpeg output"))
+                .map_err(|_| failed("read encoder output"))
                 .and_then(|size| {
                     if size > MAX_OUTPUT {
                         Err(io::Error::new(
@@ -261,7 +327,7 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
                 });
             let _ = send.send(Event::Read(result));
         })
-        .map_err(|_| failed("start the FFmpeg output worker"))?;
+        .map_err(|_| failed("start the encoder output worker"))?;
 
     let mut written = false;
     let mut output = None;
@@ -270,12 +336,16 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
         if remaining.is_zero() {
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
-                "Media FFmpeg deadline exceeded",
+                "Media encoder deadline exceeded",
             ));
         }
-        if let Some(status) = child.0.try_wait().map_err(|_| failed("wait for FFmpeg"))? {
+        if let Some(status) = child
+            .0
+            .try_wait()
+            .map_err(|_| failed("wait for the encoder"))?
+        {
             if !status.success() {
-                return Err(failed("convert media with FFmpeg"));
+                return Err(failed("convert media with the encoder"));
             }
             if written {
                 if let Some(output) = output.take() {
@@ -294,12 +364,14 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
             Err(mpsc::RecvTimeoutError::Disconnected) if written && output.is_some() => {
                 thread::sleep(wait)
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(failed("complete FFmpeg I/O")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(failed("complete encoder I/O"))
+            }
         }
     }
 }
 
-fn denied(message: &'static str) -> io::Error {
+fn denied(message: String) -> io::Error {
     io::Error::new(ErrorKind::PermissionDenied, message)
 }
 

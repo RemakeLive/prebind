@@ -17,6 +17,8 @@ fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() ->
             .env("CARGO_TARGET_DIR", root.join("target"))
             .env_remove("LINK_MEDIA_FFMPEG")
             .env_remove("LINK_MEDIA_FFMPEG_SHA256")
+            .env_remove("LINK_MEDIA_GST_LAUNCH")
+            .env_remove("LINK_MEDIA_GST_LAUNCH_SHA256")
             .args(args)
             .output()?;
         assert!(
@@ -32,6 +34,9 @@ fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() ->
     cli(&["add", "media"])?;
     cli(&["install"])?;
     assert!(cli(&["check"])?.contains("installation=verified"));
+    let info = cli(&["info", "media"])?;
+    assert!(info.contains("package_version=1.1.0"));
+    assert!(info.contains("method=media_gst_pcm_to_flac"));
     fs::write(
         app.join("src/main.rs"),
         r#"
@@ -45,6 +50,10 @@ fn main() -> link::Result<()> {
         ] {
             assert!(error.to_string().contains("Media FFmpeg access denied"));
         }
+        let gst = api.media_gst_pcm_to_flac(vec![0; 2].into(), 8000, 1).unwrap_err();
+        assert!(gst.to_string().contains("Media GStreamer access denied"));
+        let malformed = api.media_gst_pcm_to_flac(vec![0; 2].into(), 8000, 2).unwrap_err();
+        assert!(malformed.to_string().contains("expected bounded, aligned s16le PCM"));
         println!("Media Micro default deny passed");
         Ok(())
     })

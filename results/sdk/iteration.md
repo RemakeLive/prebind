@@ -27,6 +27,27 @@ CLI checks and execution are outside the timed build.
 The strict Forge Micro unit-test run also passed all 11 tests:
 `forge test --offline --locked --no-llvm-fallback -p link-lite --no-default-features --features micro -j2`.
 
+### End-to-end development loop
+
+The [installed CLI test](watch-final.json) times a write to `src/main.rs`
+until the restarted Micro application verifies a different SQLite query and
+prints the new value. This includes native file notifications, debounce,
+installation checks, build, staging, startup and actual IPC. Two independent
+sessions per mode ran in Cargo / Forge / Forge / Cargo order, with five edits
+each and no debug information. The first launch is excluded.
+
+| Watch mode | Median ms | Range ms |
+|---|---:|---:|
+| Cargo | 918 | 772–1490 |
+| Forge | 865 | 718–1223 |
+
+The median difference was about 53 ms; ranges overlap. The [earlier run](watch.json)
+had more background compilation and a particularly slow final Cargo session.
+It also used a different catalog and a watcher that queried metadata twice.
+Do not attribute the difference between captures to a single change. The
+current watcher reuses one metadata result within a candidate, never across
+edits. Both modes still verify the installation.
+
 ## Desktop smoke workload
 
 | Consumer | Fresh, s | No change, ms | Edit median, ms | Distinct Cargo packages |
@@ -78,6 +99,16 @@ separate incremental directory gives medians of 213 ms (rustc) and 311 ms
 IPC for Math; it demonstrates reuse of SDK rlibs, not a stable Rust ABI or
 safe interchange between toolchains. Do not distribute these intermediate files.
 
+The separate [native experiment](native-rlib.json) uses **no IPC**. A new
+Cargo build prepared `image` and bundled `rusqlite` in 20.40 s. It copied 30
+local compiler artifacts (65,900,368 bytes) into a separate lookup directory.
+Both Cargo and `rustc --extern` then built an edited program that resized a
+PNG and checked the pixel length with a parameterized SQLite query. After one
+warmup pair, six alternating pairs gave median edit times of 330 ms (Cargo)
+and 227 ms (rustc). Both reuse work. The direct route still requires the
+exact compiler, flags, dependency closure and native linker environment; it
+is a local experiment, not an alternative distribution format.
+
 ## Reproduce from the checkout
 
 ```sh
@@ -88,10 +119,13 @@ cli="$PWD/target/debug/link-builder"
 bun tooling/bench/iteration.ts "$cli" "$MATH_EXE" "$PIN"
 # Use the newly generated target/iteration-XXXXXX project, not an external tree.
 bun tooling/bench/rlib.ts "$ITERATION_PROJECT" "$MATH_EXE" "$PIN"
+bun tooling/bench/native-rlib.ts
 "$cli" bench startup "$MATH_EXE" "$PIN"
 xvfb-run -a bun tooling/bench/desktop.ts "$cli"
 # DESKTOP_PROJECT is the parent target/desktop-XXXXXX from the preceding run.
 xvfb-run -a bun tooling/bench/footprint.ts "$DESKTOP_PROJECT"
+# Use a trusted exported SDK and a catalog containing the sqlite alias.
+bun tooling/bench/watch.ts "$SDK/bin/cargo-link" "$CATALOG" "$CATALOG_PIN"
 ```
 
 Requires Rustup, Bun, Forge, the offline dependencies and Linux development

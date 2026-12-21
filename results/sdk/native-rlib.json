@@ -1,0 +1,68 @@
+{
+  "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+  "initialBuildMs": 20396.142172,
+  "warmupMs": {
+    "rustc": 514.4931980000001,
+    "cargo": 635.570499999998
+  },
+  "editsMs": [
+    {
+      "cargo": 389.7577119999987,
+      "rustc": 317.7227559999992
+    },
+    {
+      "rustc": 275.7007620000004,
+      "cargo": 325.4251379999987
+    },
+    {
+      "cargo": 376.4768120000008,
+      "rustc": 229.24140799999805
+    },
+    {
+      "rustc": 211.28571999999986,
+      "cargo": 335.38828600000124
+    },
+    {
+      "cargo": 309.8208510000004,
+      "rustc": 225.58523699999932
+    },
+    {
+      "rustc": 200.1898629999996,
+      "cargo": 298.5062739999994
+    }
+  ],
+  "bytes": 65900368,
+  "lock": "b6336384dbcff885f7a4bdd835328da40ac0f3e064e87c559b7b46cca70119af",
+  "hashes": {
+    "libsimd_adler32-6c1d9ace640e11e9.rlib": "7c907f444533349768a0c0ed15954454e6798d8491aa770ec170420873a8fba8",
+    "libfind_msvc_tools-29cf27cd7bcac0b1.rlib": "bbe2ae4874e01795e6ed7782c90a3280374c66137d5ecdbb7a0b2320cfc39f6d",
+    "libshlex-65fc2e8675510528.rlib": "fe1f96c0c954fb0466aaa5ddbc31da4e337b15c3c48bdca05ec883c0cce3e2c3",
+    "libadler2-0c3ae68f1ad98f45.rlib": "1e4afc03a3e48925f1c75305764108b4e81b853089edb6f7f024af65029427e1",
+    "libautocfg-c8777874728fb6d3.rlib": "83d5de30adc775625b5f7868a5d7eefee5ce09b642949ca6a5169c2cc8a55810",
+    "libcfg_if-3cffaa557641e3b1.rlib": "3d2b2d392f0c94827a5215671c85ff9c06a00103a91a0553db09c7690eb6c05e",
+    "libpkg_config-9d29c52815cba12d.rlib": "7ebd520fa692df41c893709587ff9cc129c39c339eb4e8ed0da69d3f72c514c3",
+    "libvcpkg-8e6ccdaa69901a4f.rlib": "9b0eef806bfddfcd2fd1f2bcd72005cd4f6cbe395e5227b6f02241b008d2078d",
+    "libcrc32fast-3d9c24af42e75a76.rlib": "398311301943cb1e9137c87164faa95cf663eeb00b758f80e66a9592ceff17d5",
+    "libcc-e16d8908e8184ee2.rlib": "378419b81a7360e60f72425b9f37eb11367e451a154b48c70f0074c16f02dedb",
+    "libminiz_oxide-6942aa842338e31c.rlib": "e14dc02f64ed5ad5c69020e4b3e34ff8357adcdcdf30c5369e2d3171a2d4930c",
+    "libfoldhash-043a3551f823671d.rlib": "67d3293676ff02b64d21887c329d27d69bed14cab285699d81d25c94eb0bd5c0",
+    "libbitflags-55513e3db50dad15.rlib": "29ac4c9d6c0456a6d3b1828124aca66f19bd77f5a72e3e9c4ea3ad9583a6d9de",
+    "libhashbrown-ff6bc3a660dbb1b7.rlib": "e8e6154122e7190c9ce9cecb6337b6c9a0d2b496df1e8020b7c52e8469ad6244",
+    "libflate2-c9762940777f4bca.rlib": "44c0bb83317fbab3b55310a53740b9108cce5652812f711b66985fc94d2f9134",
+    "libnum_traits-7428b940ac1c3cab.rlib": "e6d7f10169e87fea4b241e47cd7c0a3b8b20267f618644f9c5b1578c8635f401",
+    "libfdeflate-5617b52d91924677.rlib": "ff1941e5dbd6766c84ab51b2a927bafb2bad6fce5d37f7bc2a339e55e3a0ca76",
+    "libminiz_oxide-ec5524377b75adab.rlib": "51de68fb0f04a779ccc467296e3aa7efdebbcccf70616072a7400654c1470495",
+    "libpng-2ae02b5d02129c3f.rlib": "fbb114a989f11bb5c5f14ff699502b249227ffce179c13dfb0c7b51e3ef27582",
+    "liblibsqlite3_sys-83b2b7fe10b44d92.rlib": "c546b92a1841bda1c980011e24c23bf4efa25407c06e4581d39d861edefe018d",
+    "libhashlink-fb1907a0e84a32be.rlib": "546bc3df78f3b86c07f528a45046fae770dc67db56ed4293642de9c6d239c71e",
+    "libpxfm-62972de1e6084baa.rlib": "5e39207de43830bcafe567f9a0e5ee4d4d88aac02fc6ede59b438ffdb82be7da",
+    "libsmallvec-62ab15f22b5edb20.rlib": "a57c179eadb5bf92d876709e00c132400b3d89ee66e1f58772e4af81fbb8f5d1",
+    "libbytemuck-70c7c11dcdfe1ecb.rlib": "6d09448b160e4c427ea844f70358fc5f738cf209c79234ea77e6913b05f20c59",
+    "libbyteorder_lite-b55ba5fd8db2d889.rlib": "3a5169ab22beed478dcbca893260f603f7ca134cefa9ba887d246ad4bb89ee22",
+    "libfallible_iterator-9a353a48d2657e26.rlib": "feb6f4b7a4af999e2d20677ee083e3accbf0214650afe35163484dd62b740078",
+    "libfallible_streaming_iterator-8558ba8d63008b37.rlib": "d2fee50bcf29cc2be3a3f66b89fd6ba15ac7eb260d56a65efd58edbab2df285b",
+    "librusqlite-13b39bd754ca5307.rlib": "22a09e7a8403c78a0980508fe11f3fc52b2b7822478e629b7533bc3166f9176a",
+    "libmoxcms-441370fc65dded06.rlib": "5b4f61e7e44ceeb949b0d5a948c7c1ece068bc9c4ab6a7c63049765121382b96",
+    "libimage-f40ff08296ca6e14.rlib": "64f5a9a4492e15d295b88be3867afd4fc1b600c2699b228903134825e1b4e1cb"
+  }
+}

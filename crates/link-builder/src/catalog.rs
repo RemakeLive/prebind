@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use link::distribution::{hash, MAX_INSTALLS};
@@ -37,6 +37,54 @@ struct Entry {
     provider_sha256: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportMode {
+    Preview,
+    Merge,
+    Replace,
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+#[serde(crate = "link::serde", rename_all = "snake_case")]
+enum Action {
+    Add,
+    Unchanged,
+    Replace,
+}
+
+fn action<T: PartialEq + ?Sized>(prior: Option<&T>, incoming: &T) -> Action {
+    match prior {
+        None => Action::Add,
+        Some(prior) if prior == incoming => Action::Unchanged,
+        Some(_) => Action::Replace,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(crate = "link::serde")]
+struct Change<T> {
+    name: String,
+    action: Action,
+    previous: Option<T>,
+    incoming: T,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "link::serde")]
+struct Pins {
+    contract_sha256: String,
+    provider_sha256: String,
+}
+
+impl From<&Key> for Pins {
+    fn from(key: &Key) -> Self {
+        Self {
+            contract_sha256: key.contract.clone(),
+            provider_sha256: key.provider.clone(),
+        }
+    }
+}
+
 impl Entry {
     fn key(&self) -> io::Result<Key> {
         Key::new(&self.contract_sha256, &self.provider_sha256)
@@ -48,13 +96,23 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         [cmd, output, flags @ ..] if cmd == "export" && !output.is_empty() => {
             export(Path::new(output), install::manifest(flags)?)
         }
+        [cmd, input, pin, flags @ ..] if cmd == "preview" && !input.is_empty() => import(
+            Path::new(input),
+            cache::word(pin)?,
+            install::manifest(flags)?,
+            ImportMode::Preview,
+        ),
         [cmd, input, pin, flags @ ..] if cmd == "import" && !input.is_empty() => {
-            let (manifest, replace) = match flags {
-                [flag, rest @ ..] if flag == "--replace" => (install::manifest(rest)?, true),
-                [rest @ .., flag] if flag == "--replace" => (install::manifest(rest)?, true),
-                _ => (install::manifest(flags)?, false),
+            let (manifest, mode) = match flags {
+                [flag, rest @ ..] if flag == "--replace" => {
+                    (install::manifest(rest)?, ImportMode::Replace)
+                }
+                [rest @ .., flag] if flag == "--replace" => {
+                    (install::manifest(rest)?, ImportMode::Replace)
+                }
+                _ => (install::manifest(flags)?, ImportMode::Merge),
             };
-            import(Path::new(input), cache::word(pin)?, manifest, replace)
+            import(Path::new(input), cache::word(pin)?, manifest, mode)
         }
         [cmd, repo, tag, pin, flags @ ..] if cmd == "fetch" => fetch_release(
             fetch::Github::new(cache::word(repo)?, cache::word(tag)?)?,
@@ -138,7 +196,8 @@ fn export(output: &Path, manifest: &Path) -> io::Result<()> {
         aliases: BTreeMap::new(),
     };
     for (name, _) in providers.iter() {
-        let Some(selection) = fetch::candidate(&project.root, name, &host)? else {
+        install::module_name(name)?;
+        let Some(selection) = fetch::candidate_from(&spec, name, &host)? else {
             continue;
         };
         let key = selection.key;
@@ -275,12 +334,13 @@ fn fetch_release(github: fetch::Github, pin: &str, manifest: &Path) -> io::Resul
             fs::rename(download, destination)?;
         }
     }
-    import(root, pin, &manifest, false)
+    import(root, pin, &manifest, ImportMode::Merge)
 }
 
-fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result<()> {
+fn import(input: &Path, pin: &str, manifest: &Path, mode: ImportMode) -> io::Result<()> {
     let host = install::current_host()?;
-    let root = cache::absolute_tree(&std::env::current_dir()?.join(input), false)?;
+    let cwd = std::env::current_dir()?;
+    let root = cache::absolute_tree(&cwd.join(input), false)?;
     let index = read_index(&pinned_index(&root.join(INDEX), pin)?, &host)?;
     let mut entries = BTreeMap::new();
     let mut contracts = BTreeSet::new();
@@ -312,9 +372,21 @@ fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result
     exact(&root.join("contracts"), &contracts)?;
     exact(&root.join("providers"), &executables)?;
 
-    let project = Project::open(manifest)?;
-    let path = project.root.join("Link.toml");
+    let project = (mode != ImportMode::Preview)
+        .then(|| Project::open(manifest))
+        .transpose()?;
+    let path = if let Some(project) = &project {
+        project.root.join("Link.toml")
+    } else {
+        if manifest.file_name() != Some(std::ffi::OsStr::new("Cargo.toml")) {
+            return Err(invalid("expected an explicit Cargo.toml manifest"));
+        }
+        let manifest = build::regular_file(&cwd.join(manifest))?;
+        manifest.with_file_name("Link.toml")
+    };
     let (original, mut spec) = read_spec(&path)?;
+    let mut provider_changes = Vec::new();
+    let mut alias_changes = Vec::new();
     for (name, (key, _, _)) in &entries {
         if spec
             .get("aliases")
@@ -323,25 +395,32 @@ fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result
         {
             return Err(invalid("catalog provider collides with an existing alias"));
         }
-        let prior = if original.is_some()
-            && spec
-                .get("providers")
-                .and_then(|table| table.get(name))
-                .is_some()
+        let prior = if spec
+            .get("providers")
+            .and_then(|table| table.get(name))
+            .is_some()
         {
-            fetch::candidate(&project.root, name, &host)?
+            fetch::candidate_from(&spec, name, &host)?.map(|prior| prior.key)
         } else {
             None
         };
-        if let Some(prior) = prior {
-            if &prior.key == key {
-                continue;
-            }
-            if !replace {
-                return Err(invalid(format!(
-                    "catalog target for {name} conflicts; review pins and use --replace"
-                )));
-            }
+        let action = action(prior.as_ref(), key);
+        if action == Action::Replace && mode == ImportMode::Merge {
+            return Err(invalid(format!(
+                "catalog target for {name} conflicts; review pins and use --replace"
+            )));
+        }
+        let unchanged = action == Action::Unchanged;
+        if mode == ImportMode::Preview {
+            provider_changes.push(Change {
+                name: (*name).into(),
+                action,
+                previous: prior.as_ref().map(Pins::from),
+                incoming: Pins::from(key),
+            });
+        }
+        if unchanged {
+            continue;
         }
         let providers = edit::child(spec.as_table_mut(), "providers", true)?
             .as_table_like_mut()
@@ -371,14 +450,24 @@ fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result
         let aliases = edit::child(spec.as_table_mut(), "aliases", true)?
             .as_table_like_mut()
             .expect("checked aliases");
-        if aliases
-            .get(alias)
-            .is_some_and(|current| current.as_str() != Some(canonical))
-            && !replace
-        {
+        let prior = aliases.get(alias).and_then(Item::as_str);
+        let action = action(prior, canonical.as_str());
+        if action == Action::Replace && mode == ImportMode::Merge {
             return Err(invalid(
                 "catalog alias conflicts; review aliases and use --replace",
             ));
+        }
+        let unchanged = action == Action::Unchanged;
+        if mode == ImportMode::Preview {
+            alias_changes.push(Change {
+                name: alias.clone(),
+                action,
+                previous: prior.map(str::to_owned),
+                incoming: canonical.clone(),
+            });
+        }
+        if unchanged {
+            continue;
         }
         aliases.insert(alias, value(canonical));
         if aliases.len() > MAX_INSTALLS {
@@ -388,6 +477,24 @@ fn import(input: &Path, pin: &str, manifest: &Path, replace: bool) -> io::Result
     let revised = spec.to_string();
     if revised.len() > link_codegen::MAX_INPUT {
         return Err(invalid("merged Link.toml exceeds size limit"));
+    }
+    if mode == ImportMode::Preview {
+        let requires_replace = provider_changes
+            .iter()
+            .map(|change| &change.action)
+            .chain(alias_changes.iter().map(|change| &change.action))
+            .any(|action| *action == Action::Replace);
+        let report = link::json!({
+            "format": 1,
+            "target": host,
+            "index_sha256": pin.to_ascii_lowercase(),
+            "requires_replace": requires_replace,
+            "providers": provider_changes,
+            "aliases": alias_changes,
+        });
+        let mut out = io::stdout().lock();
+        link::serde_json::to_writer_pretty(&mut out, &report)?;
+        return writeln!(out);
     }
     let cache = Cache::open(&host)?;
     for (key, named, exe) in entries.values() {

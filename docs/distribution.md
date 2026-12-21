@@ -85,6 +85,7 @@ no current-host entries.
 ```sh
 cargo link catalog export /path/to/new-catalog
 # On the recipient machine, from the recipient's Link project:
+cargo link catalog preview /path/to/copied-catalog INDEX_SHA256
 cargo link catalog import /path/to/copied-catalog INDEX_SHA256
 cargo link add NAME
 cargo link install
@@ -96,7 +97,17 @@ pins without launching any provider; it stages them in the local cache and
 merges the authorized targets and aliases into the recipient's `Link.toml`.
 It does not change installed project pins. Different existing target
 mappings require explicit `--replace`; review the incoming pins before
-using it. Both commands accept `--manifest-path PATH`.
+using it. These commands accept `--manifest-path PATH`.
+
+`catalog preview` verifies the same pinned catalog and payloads as import
+and prints a deterministic JSON report for the current target. It lists
+providers and aliases by name, with `add`, `unchanged`, or `replace`
+actions and the previous and incoming values. `requires_replace` is true
+if any action is `replace`; preview does not accept `--replace`.
+An invalid catalog produces no report. Preview works offline, does not
+start providers, and writes neither the cache nor project files. It
+does not acquire a project lock, so its report is an advisory snapshot:
+a later import rechecks the inputs and may see intervening changes.
 
 ### Fetch a catalog from a GitHub release
 

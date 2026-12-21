@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use link::distribution::{self, hash, Lock};
+use link::Value;
 
 const SOURCE: &str = r#"
 #[link::library(name = "echo", version = 1)]
@@ -1025,11 +1026,23 @@ fn exported_and_installed_sdk_scaffold_without_checkout_paths() -> io::Result<()
 #[test]
 fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()> {
     let f = Fixture::new()?;
+    let toolbox = Fixture::with_contract(
+        &SOURCE
+            .replace(r#""echo""#, r#""toolbox""#)
+            .replace("fn echo(", "fn hex_echo("),
+        "1.0.0",
+    )?;
     let project = f.project("catalog-source")?;
     let consumer = f.project("catalog-destination")?;
     let catalog = f.root.join("exported-catalog");
     let starts = f.root.join("launches");
+    let manifest = consumer.join("Cargo.toml");
+    let original_manifest = fs::read(&manifest)?;
+    let project_lock = consumer.join(".link-project.lock");
+    let catalog_path = consumer.join("Link.toml");
+    let preview_cache = f.root.join("preview-cache");
     ok(f.put().output()?);
+    ok(toolbox.put().env("LINK_CACHE_DIR", f.cache()).output()?);
     rejected(
         f.cli(&project).args(["catalog", "export", ""]).output()?,
         "usage:",
@@ -1044,6 +1057,11 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
     );
     assert!(!catalog.exists());
     f.catalog(&project, distribution::TARGET, "")?;
+    let source_catalog = project.join("Link.toml");
+    fs::write(&source_catalog, format!(
+        "{}\n[providers.toolbox.targets.{}]\ncontract_sha256 = \"{}\"\nprovider_sha256 = \"{}\"\n[aliases]\nhex = \"toolbox\"\n",
+        fs::read_to_string(&source_catalog)?, distribution::TARGET, toolbox.contract_pin, toolbox.pin,
+    ))?;
     let output = ok(f
         .cli(&project)
         .args(["catalog", "export"])
@@ -1063,28 +1081,142 @@ fn catalog_transfer_verifies_pins_without_launching_provider() -> io::Result<()>
             .arg(index);
         command
     };
-    rejected(import(&"0".repeat(64)).output()?, "index SHA-256 mismatch");
-    let payload = catalog
-        .join("providers")
-        .join(format!("{}{}", f.pin, env::consts::EXE_SUFFIX));
-    let backup = catalog.join("provider-backup");
+    let preview = |at: &Path, index: &str| {
+        let mut command = f.cli(at);
+        command
+            .env("LINK_CACHE_DIR", &preview_cache)
+            .env("ECHO_STARTS", &starts)
+            .args(["catalog", "preview"])
+            .arg(&catalog)
+            .arg(index);
+        command
+    };
+    let preview_rejected = |output: Output, diagnostic: &str| {
+        assert!(
+            output.stdout.is_empty(),
+            "preview returned a report on failure"
+        );
+        rejected(output, diagnostic);
+    };
+    let read_preview =
+        |output| -> io::Result<Value> { Ok(link::serde_json::from_str(&ok(output))?) };
+    let no_changes = |expected_catalog: Option<&[u8]>, locked: bool| -> io::Result<()> {
+        assert_eq!(fs::read(&manifest)?, original_manifest);
+        if let Some(expected) = expected_catalog {
+            assert_eq!(fs::read(&catalog_path)?, expected);
+        } else {
+            assert!(!catalog_path.exists());
+        }
+        assert_eq!(project_lock.exists(), locked);
+        assert!(!preview_cache.exists());
+        assert!(!consumer.join(".link").exists());
+        assert!(!starts.exists());
+        Ok(())
+    };
+    let wrong_pin = format!(
+        "{}{}",
+        if pin.starts_with('0') { '1' } else { '0' },
+        &pin[1..]
+    );
+    preview_rejected(
+        preview(&consumer, &wrong_pin).output()?,
+        "index SHA-256 mismatch",
+    );
+    for flags in [
+        &["--replace"][..],
+        &["--manifest-path"],
+        &[
+            "--manifest-path",
+            "Cargo.toml",
+            "--manifest-path",
+            "Cargo.toml",
+        ],
+    ] {
+        preview_rejected(preview(&consumer, pin).args(flags).output()?, "usage:");
+    }
+    preview_rejected(
+        preview(&consumer, pin)
+            .args(["--manifest-path", "Cargo.lock"])
+            .output()?,
+        "expected an explicit Cargo.toml manifest",
+    );
+    let first = ok(preview(&consumer, pin).output()?);
+    assert_eq!(
+        first,
+        ok(preview(&f.root, pin)
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .output()?)
+    );
+    let echo_pins = link::json!({"contract_sha256": f.contract_pin, "provider_sha256": f.pin});
+    let toolbox_pins =
+        link::json!({"contract_sha256": toolbox.contract_pin, "provider_sha256": toolbox.pin});
+    let add_report = link::json!({
+        "format": 1, "target": distribution::TARGET, "index_sha256": pin, "requires_replace": false,
+        "providers": [
+            {"name": "echo", "action": "add", "previous": null, "incoming": echo_pins},
+            {"name": "toolbox", "action": "add", "previous": null, "incoming": toolbox_pins},
+        ],
+        "aliases": [{"name": "hex", "action": "add", "previous": null, "incoming": "toolbox"}],
+    });
+    assert_eq!(link::serde_json::from_str::<Value>(&first)?, add_report);
+    no_changes(None, false)?;
+    rejected(import(&wrong_pin).output()?, "index SHA-256 mismatch");
+    let payload =
+        catalog
+            .join("providers")
+            .join(format!("{}{}", toolbox.pin, env::consts::EXE_SUFFIX));
+    let backup = f.root.join("provider-backup");
     fs::rename(&payload, &backup)?;
     let mut wrong = fs::read(&backup)?;
     wrong.push(0);
     fs::write(&payload, wrong)?;
+    preview_rejected(preview(&consumer, pin).output()?, "pin mismatch");
     rejected(import(pin).output()?, "pin mismatch");
     fs::remove_file(&payload)?;
     fs::rename(&backup, &payload)?;
-    assert!(!consumer.join("Link.toml").exists());
+    no_changes(None, false)?;
     f.catalog(&consumer, distribution::TARGET, "")?;
-    let catalog_path = consumer.join("Link.toml");
-    let conflict = fs::read_to_string(&catalog_path)?.replace(&f.pin, &"0".repeat(64));
+    let wrong_provider = format!(
+        "{}{}",
+        if f.pin.starts_with('0') { '1' } else { '0' },
+        &f.pin[1..]
+    );
+    let conflict = fs::read_to_string(&catalog_path)?.replace(&f.pin, &wrong_provider);
     fs::write(&catalog_path, &conflict)?;
+    let mut expected_conflict = add_report.clone();
+    expected_conflict["requires_replace"] = true.into();
+    expected_conflict["providers"][0]["action"] = "replace".into();
+    expected_conflict["providers"][0]["previous"] =
+        link::json!({"contract_sha256": f.contract_pin, "provider_sha256": wrong_provider});
+    assert_eq!(
+        read_preview(preview(&consumer, pin).output()?)?,
+        expected_conflict
+    );
+    no_changes(Some(conflict.as_bytes()), false)?;
     rejected(import(pin).output()?, "conflicts");
     assert_eq!(fs::read_to_string(&catalog_path)?, conflict);
     ok(import(pin).arg("--replace").output()?);
+    let commented = fs::read_to_string(&catalog_path)?.replace(
+        r#"hex = "toolbox""#,
+        r#"hex = "toolbox" # keep alias comment"#,
+    );
+    assert!(commented.contains("# keep alias comment"));
+    fs::write(&catalog_path, &commented)?;
+    let mut expected_unchanged = add_report;
+    for table in ["providers", "aliases"] {
+        for item in expected_unchanged[table].as_array_mut().unwrap() {
+            item["action"] = "unchanged".into();
+            item["previous"] = item["incoming"].clone();
+        }
+    }
+    assert_eq!(
+        read_preview(preview(&consumer, pin).output()?)?,
+        expected_unchanged
+    );
+    no_changes(Some(commented.as_bytes()), true)?;
     ok(import(pin).output()?);
-    assert!(!starts.exists());
+    no_changes(Some(commented.as_bytes()), true)?;
     ok(f.cli(&consumer)
         .env("LINK_CACHE_DIR", f.root.join("import-cache"))
         .args(["add", "echo"])

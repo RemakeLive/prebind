@@ -57,7 +57,11 @@ pub(crate) fn selection_from(spec: &DocumentMut, name: &str, host: &str) -> io::
         .ok_or_else(|| invalid(format!("no Link.toml target {host} for {name}")))
 }
 
-fn candidate_from(spec: &DocumentMut, name: &str, host: &str) -> io::Result<Option<Selection>> {
+pub(crate) fn candidate_from(
+    spec: &DocumentMut,
+    name: &str,
+    host: &str,
+) -> io::Result<Option<Selection>> {
     let providers = spec
         .get("providers")
         .and_then(Item::as_table_like)

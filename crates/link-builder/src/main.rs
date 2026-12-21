@@ -271,7 +271,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 fn usage() -> io::Error {
     const PACKAGE: &str = "package [--release] [--bin NAME] [--out NEW_DIR] [--manifest-path Cargo.toml] | package verify DIR INDEX_SHA256";
-    const DISTRIBUTION: &str = "sdk export NEW_DIR | sdk verify DIR INDEX_SHA256 | sdk install SDK_DIR INDEX_SHA256 NEW_DIR | catalog export NEW_DIR [--manifest-path PATH] | catalog import DIR INDEX_SHA256 [--manifest-path PATH] [--replace] | catalog fetch OWNER/REPO TAG INDEX_SHA256 [--manifest-path PATH] | add NAME NAME... [--manifest-path PATH] | compose GROUPS.toml --out NEW_DIR";
+    const DISTRIBUTION: &str = "sdk export NEW_DIR | sdk verify DIR INDEX_SHA256 | sdk install SDK_DIR INDEX_SHA256 NEW_DIR | catalog export NEW_DIR [--manifest-path PATH] | catalog preview DIR INDEX_SHA256 [--manifest-path PATH] | catalog import DIR INDEX_SHA256 [--manifest-path PATH] [--replace] | catalog fetch OWNER/REPO TAG INDEX_SHA256 [--manifest-path PATH] | add NAME NAME... [--manifest-path PATH] | compose GROUPS.toml --out NEW_DIR";
     const PIPELINE: &str = "pipeline check|run|generate NAME.METHOD ...";
     const WRAP: &str = "wrap CRATE_OR_MANIFEST [--out NEW_DIR] | wrap analyze CRATE_OR_MANIFEST [--rustdoc-json FILE] (both accept [--manifest-path Cargo.toml] [--features a,b] [--contract-name MODULE] [--async PATH] [--stream PATH] [--events PATH] [--specialize function=TYPE]; --contract-name requires an explicit local manifest)";
     const DEV: &str = "dev [--once | [--turbo] [--timings] [--persist NAME]...] [--release] [--backend cargo|forge|cranelift|rustc|auto | --forge] [-- args]";

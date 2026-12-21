@@ -3,6 +3,8 @@
 
 #[doc(hidden)]
 pub mod codec;
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
+pub mod dev;
 #[cfg(any(
     feature = "standard-hello",
     all(feature = "micro", feature = "fast-pin")

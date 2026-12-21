@@ -16,6 +16,12 @@ use toml_edit::{DocumentMut, Item, Table};
 
 use crate::{build, cache, invalid, usage};
 
+#[allow(
+    dead_code,
+    reason = "shared with Link Lite, which uses the opposite codec direction"
+)]
+#[path = "../../link/src/dev_frame.rs"]
+mod frame;
 #[path = "modules_cache.rs"]
 mod persistent;
 use persistent::Persistent;
@@ -36,15 +42,29 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     };
     let mut once = false;
     let mut persistent = false;
+    let mut stdio = false;
     for flag in flags {
         match flag.to_str() {
             Some("--once") if !once => once = true,
             Some("--persistent") if !persistent => persistent = true,
+            Some("--stdio") if !stdio => stdio = true,
             _ => return Err(usage()),
         }
     }
+    let path = Path::new(path);
+    if stdio
+        && (once
+            || path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))))
+    {
+        return Err(invalid(
+            "--stdio requires a relative spec and cannot be combined with --once",
+        ));
+    }
     let root = std::env::current_dir()?.canonicalize()?;
-    let spec = Arc::new(Spec::read(&root, Path::new(path))?);
+    let spec = Arc::new(Spec::read(&root, path)?);
     let persistent = persistent.then(|| Persistent::open(&spec)).transpose()?;
     let storage = Arc::new(cache::private_temp(
         &build::ensure_tree(&root, &["target", "link-modules"])?,
@@ -58,6 +78,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         modules: Modules::new(()),
         active: BTreeMap::new(),
         failed: BTreeMap::new(),
+        stdio,
     };
     drive(watch, events, worker, once)
 }
@@ -685,6 +706,7 @@ struct Watch {
     modules: Modules<()>,
     active: BTreeMap<String, (String, Candidate)>,
     failed: BTreeMap<String, String>,
+    stdio: bool,
 }
 
 impl Watch {
@@ -725,11 +747,59 @@ impl Watch {
         self.failed.remove(name);
         let cache = prepared.origin.label();
         let session = self.modules.session(name)?;
-        println!(
+        let message = format!(
             "module={name} state={state} generation={} session={:016x}:{} cache={cache}",
             session.generation, session.instance, session.generation
         );
+        if self.stdio {
+            eprintln!("{message}");
+        } else {
+            println!("{message}");
+        }
         Ok(())
+    }
+
+    fn request(&mut self, request: frame::Request) -> frame::Reply {
+        use frame::{Reply, Request, Status};
+        let (name, command) = match request {
+            Request::View(name) => (name, None),
+            Request::Command(name, generation, text) => (name, Some((generation, text))),
+        };
+        if !self.spec.modules.contains_key(&name) {
+            return Reply {
+                status: Status::Unknown,
+                generation: 0,
+                text: String::new(),
+            };
+        }
+        let Ok(generation) = self.modules.generation(&name) else {
+            return Reply {
+                status: Status::Inactive,
+                generation: 0,
+                text: String::new(),
+            };
+        };
+        let error = |status| Reply {
+            status,
+            generation,
+            text: String::new(),
+        };
+        if let Some((expected, text)) = command {
+            if expected != generation {
+                return error(Status::Stale);
+            }
+            if self.modules.command(&name, text).is_err() {
+                return error(Status::Error);
+            }
+        }
+        match self.modules.view(&name) {
+            Ok(text) => Reply {
+                status: Status::Ok,
+                generation,
+                text,
+            },
+            Err(_) => error(Status::Error),
+        }
     }
 }
 
@@ -891,9 +961,20 @@ impl Worker {
     }
 }
 
-type Commands = mpsc::Receiver<io::Result<String>>;
+enum Input {
+    Console(String),
+    Protocol(frame::Request),
+}
 
-fn console() -> io::Result<(thread::JoinHandle<()>, Commands)> {
+type Commands = mpsc::Receiver<io::Result<Input>>;
+
+struct Terminal {
+    input: thread::JoinHandle<()>,
+    commands: Commands,
+    replies: Option<mpsc::SyncSender<Vec<u8>>>,
+}
+
+fn console() -> io::Result<Terminal> {
     let (sender, commands) = mpsc::sync_channel(16);
     let input = thread::Builder::new()
         .name("link-modules-stdin".into())
@@ -905,7 +986,7 @@ fn console() -> io::Result<(thread::JoinHandle<()>, Commands)> {
                     Ok(0) => break,
                     Ok(count) if count <= 4096 => {
                         let quit = line.trim() == "quit";
-                        if sender.send(Ok(line)).is_err() || quit {
+                        if sender.send(Ok(Input::Console(line))).is_err() || quit {
                             break;
                         }
                     }
@@ -918,12 +999,51 @@ fn console() -> io::Result<(thread::JoinHandle<()>, Commands)> {
                 }
             }
         })?;
-    Ok((input, commands))
+    Ok(Terminal {
+        input,
+        commands,
+        replies: None,
+    })
+}
+
+fn stdio() -> io::Result<Terminal> {
+    let (sender, commands) = mpsc::sync_channel(1);
+    let (reply, responses) = mpsc::sync_channel::<Vec<u8>>(1);
+    let input = thread::Builder::new()
+        .name("link-modules-stdio".into())
+        .spawn(move || {
+            let mut stdin = io::stdin().lock();
+            let mut stdout = io::stdout().lock();
+            let result = (|| {
+                while let Some(body) = frame::read(&mut stdin)? {
+                    let request = frame::Request::decode(&body)?;
+                    if sender.send(Ok(Input::Protocol(request))).is_err() {
+                        break;
+                    }
+                    let Ok(response) = responses.recv() else {
+                        break;
+                    };
+                    frame::write(&mut stdout, &response)?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let _ = sender.send(Err(error));
+            }
+        })?;
+    Ok(Terminal {
+        input,
+        commands,
+        replies: Some(reply),
+    })
 }
 
 fn drive(mut watch: Watch, mut events: Events, worker: Worker, once: bool) -> io::Result<()> {
-    let console = match (!once).then(console).transpose() {
-        Ok(console) => console,
+    let terminal = match (!once)
+        .then(if watch.stdio { stdio } else { console })
+        .transpose()
+    {
+        Ok(terminal) => terminal,
         Err(error) => {
             worker.stop()?;
             return Err(error);
@@ -962,15 +1082,27 @@ fn drive(mut watch: Watch, mut events: Events, worker: Worker, once: bool) -> io
                 Err(invalid("one or more modules did not activate"))
             };
         }
-        let Some((_, commands)) = &console else {
+        let Some(terminal) = &terminal else {
             thread::sleep(TICK);
             continue;
         };
-        match commands.recv_timeout(TICK) {
-            Ok(Ok(line)) if line.trim() == "quit" => break Ok(()),
-            Ok(Ok(line)) => {
+        match terminal.commands.recv_timeout(TICK) {
+            Ok(Ok(Input::Console(line))) if line.trim() == "quit" => break Ok(()),
+            Ok(Ok(Input::Console(line))) => {
                 if let Err(err) = command(&mut watch, &mut scheduler, line.trim()) {
                     eprintln!("module command failed: {err}");
+                }
+            }
+            Ok(Ok(Input::Protocol(request))) => {
+                let response = watch.request(request).encode();
+                if terminal
+                    .replies
+                    .as_ref()
+                    .expect("stdio replies")
+                    .try_send(response)
+                    .is_err()
+                {
+                    break Err(invalid("module stdio reply channel closed"));
                 }
             }
             Ok(Err(err)) => break Err(err),
@@ -978,11 +1110,22 @@ fn drive(mut watch: Watch, mut events: Events, worker: Worker, once: bool) -> io
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
+    let console = terminal.and_then(
+        |Terminal {
+             input,
+             commands,
+             replies,
+         }| {
+            drop(commands);
+            let console = replies.is_none();
+            drop(replies);
+            console.then_some(input)
+        },
+    );
     drop(watch);
     drop(events);
     let stopped = worker.stop();
-    if let Some((input, commands)) = console {
-        drop(commands);
+    if let Some(input) = console {
         input
             .join()
             .map_err(|_| invalid("module stdin reader panicked"))?;

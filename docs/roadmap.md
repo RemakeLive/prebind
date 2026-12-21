@@ -78,6 +78,9 @@ The [worker](live.md), [typed IPC streams](streams.md), and
 exercise slow consumers, cancellation and events, replacement, and stale
 handles. Replacement re-resolves the contract and its method IDs; an
 application-owned resource provider can keep its independent session.
+[Lite and Micro hosts](modules.md#keep-a-lite-or-micro-host-running) can
+also drive the watcher over pinned private stdio, keeping their own process
+alive while modules rebuild and migrate.
 
 Rust also ships explicit [multiplexing](mux.md) for opted-in providers,
 bounded [bulk transfers](bulk.md) with portable chunks and Linux sealed-input

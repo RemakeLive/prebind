@@ -54,6 +54,78 @@ Builds run one at a time on a background worker. `status`, `view`, and
 job to finish and be reaped; its result is discarded. They do not terminate
 arbitrary build scripts. The existing `cargo link dev live` remains separate.
 
+## Keep a Lite or Micro host running
+
+`link_lite::dev::Modules` runs the existing watcher as a pinned child over
+private stdio (`dev modules SPEC.toml --stdio`). Build the watcher from
+a trusted checkout with `cargo build --offline --locked -p link-builder`,
+and use its independently verified executable SHA-256 when starting it.
+For a runnable example, add this dependency to a Rust binary crate,
+adjusting the path to your checkout:
+
+```toml
+[dependencies]
+link-lite = { path = "/path/to/linux-link/crates/link-lite", default-features = false, features = ["micro"] }
+```
+
+Use this `main.rs` and run the host with the builder path, its SHA-256 pin,
+and the checkout root as arguments:
+
+```rust
+use link_lite::dev::Modules;
+use std::{io, path::Path, time::Duration};
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let [cli, pin, root] = args.as_slice() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected CLI PIN ROOT"));
+    };
+    let mut modules = Modules::start(
+        Path::new(cli), pin, Path::new(root),
+        Path::new("examples/live/modules.toml"), false, Duration::from_secs(10),
+    )?;
+    let mut clicks = 0;
+    println!("Enter increments the counter; EOF shuts down. Edit live-v1.rs while this runs.");
+    for line in io::stdin().lines() {
+        line?;
+        let view = match modules.view("counter") {
+            Ok(view) => view,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                println!("Still building; try again.");
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        match modules.command("counter", view.generation, "increment") {
+            Ok(view) => {
+                clicks += 1;
+                println!("host clicks={clicks}: {}", view.text);
+            }
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+                println!("Module reloaded; press Enter again to issue a new command.");
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    modules.shutdown()
+}
+```
+
+The host's PID, UI, database, and local state are independent of module
+activations. A failed build leaves the previous module serving; a successful
+activation migrates the module snapshot and increments its generation.
+Commands require the generation from the last view and are never replayed.
+Unknown module names return `NotFound`; a declared module that has not
+activated returns `WouldBlock`. Names longer than 64 bytes are invalid.
+A call may have changed state before a render or transport error; do not
+retry automatically. Calls are synchronous, so keep them off a UI thread.
+This is for trusted local projects, not a sandbox or remote service; the
+module watcher retains its usual build and source-tracking limits. Passing
+`true` for `persistent` opts into the build cache below. Shutdown closes
+stdin and waits up to the supplied timeout. If it times out during a build,
+the watcher still cleans up after Cargo returns and a background thread reaps
+it; dropping the session also closes stdin without waiting.
+
 ## What the watcher trusts and tracks
 
 - The [spec](../examples/live/modules.toml) declares exactly one local

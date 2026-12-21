@@ -64,7 +64,7 @@ pipeline and return no partial output.
 `studio` remains separate, with `sqlite`, `image`, `http`, `regex`, and `wav`
 aliases. `webview` remains its own provider.
 
-## Services 1.1.0
+## Services 1.2.0
 
 `cargo link prepare services` builds a separate provider; `cargo link add
 services` selects every method. For a narrower client, prepare and add one
@@ -77,7 +77,7 @@ or more aliases, which share the same pinned process:
 | `photo` | Fit PNG, JPEG, or WebP inside a box up to 256×256 and return PNG, or decode a static PNG up to 256×256 to packed RGBA8 |
 | `zipfile` | Pack and read one stored, regular ZIP32 entry with a simple ASCII name, without extracting it |
 | `audio` | Decode bounded PCM or 32-bit floating-point WAV and return its absolute sample peak, without playback |
-| `notify` | Observe creation or modification of a fixture file in a private temporary directory |
+| `notify` | Observe a private fixture or open a nonrecursive watch on an operator-configured directory |
 
 For example, from a Micro project:
 
@@ -100,11 +100,44 @@ row-major RGBA8 without padding.
 ZIP requires a single stored entry without comments, data descriptors, or
 ZIP64. Neither paths nor caller-controlled SQL or URLs cross these service
 methods. HTTP and SQL have a two-second deadline; the HTTP listener accepts
-one connection and is dropped on completion or timeout. File observation
-waits up to two seconds with a bounded event queue and returns `false` if
-it cannot observe the fixture event. It depends on the OS and filesystem
-watcher; on Windows use a user-private TEMP directory. These are local
-examples, not an Internet echo service or a sandbox.
+one connection and is dropped on completion or timeout. The original
+`notify_roundtrip` waits up to two seconds for a private fixture event
+and returns `false` if it cannot observe one. On Windows use a user-private
+TEMP directory for the fixture. These are local examples, not an Internet
+echo service or a sandbox.
+
+### Persistent directory notifications
+
+Add `notify` and configure an exact, trusted directory on the provider's
+environment, for example `LINK_SERVICES_WATCH_INBOX=/absolute/path/inbox`.
+Aliases use `[a-z][a-z0-9_]{0,31}` and are uppercased for the environment
+key; absent aliases are denied. A root must be an absolute directory
+with no symlink or reparse point in its path; Windows UNC and alternate
+data stream paths are not supported. Link only observes the root.
+
+Use the generated scoped resource to hold the same provider session
+across polls:
+
+```rust,ignore
+notify::with(|api| {
+    let mut watch = notify::DirectoryWatch::open(api, "inbox".into())?;
+    if let Some(change) = watch.poll()? {
+        println!("{}: {}", change.kind, change.name);
+    }
+    watch.close()
+})?;
+```
+
+Each session supports up to eight watches. Polling does not wait for an
+event: it returns `None` or one `create`, `modify`, or `remove` hint with
+an immediate child's UTF-8 basename, never a path or file contents.
+On rename, ambiguous names, or queue overflow, expect a `rescan` hint with
+an empty name, not a complete event history. Each queue holds at most 64
+events. Notifications can be coalesced or missed depending on the OS and
+filesystem. A reported backend failure or invalidated root closes the
+watch without reopening it. Use only stable, trusted roots; watching a
+directory is not filesystem isolation. IDs are valid only in their live
+provider session, and resource methods cannot be used in `cargo link pipeline`.
 
 ## Compute 1.0.0
 

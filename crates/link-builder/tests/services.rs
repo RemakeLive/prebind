@@ -9,14 +9,36 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let app = root.join("client");
-    let cli = |args: &[&str], in_app: bool| {
-        let output = Command::new(env!("CARGO_BIN_EXE_link-builder"))
-            .current_dir(if in_app { &app } else { &root })
+    let watched = root.join("watched");
+    fs::create_dir(&watched)?;
+    let command = |args: &[&str], configured: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_link-builder"));
+        command
+            .current_dir(if args.first() == Some(&"new") {
+                &root
+            } else {
+                &app
+            })
             .env("CARGO_NET_OFFLINE", "true")
             .env("LINK_CACHE_DIR", root.join("cache"))
             .env("CARGO_TARGET_DIR", root.join("target"))
-            .args(args)
-            .output()?;
+            .args(args);
+        for key in std::env::vars_os().map(|(key, _)| key) {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("LINK_SERVICES_WATCH_")
+            {
+                command.env_remove(key);
+            }
+        }
+        if configured {
+            command.env("LINK_SERVICES_WATCH_FIXTURE", &watched);
+        }
+        command
+    };
+    let cli = |args: &[&str], configured: bool| {
+        let output = command(args, configured).output()?;
         assert!(
             output.status.success(),
             "{args:?}\n{}\n{}",
@@ -27,7 +49,7 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
     };
     cli(&["new", "client", "--profile", "micro"], false)?;
     for alias in ["photo", "localnet", "sqlx", "zipfile", "audio", "notify"] {
-        let prepare = cli(&["prepare", alias], true)?;
+        let prepare = cli(&["prepare", alias], false)?;
         assert!(prepare.contains("provider=services"));
         assert_eq!(prepare.contains("provider_sha256="), alias == "photo");
     }
@@ -35,13 +57,30 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
         &[
             "add", "photo", "localnet", "sqlx", "zipfile", "audio", "notify", "services",
         ],
-        true,
+        false,
     )?;
-    let info = cli(&["info", "photo"], true)?;
-    assert!(info.contains("package_version=1.1.0"));
+    let info = cli(&["info", "photo"], false)?;
+    assert!(info.contains("package_version=1.2.0"));
     assert!(info.contains("method=photo_thumbnail"));
     assert!(info.contains("method=photo_png_rgba"));
     assert!(!info.contains("method=http_local_echo"));
+    cli(&["install"], false)?;
+    for method in [
+        "notify.notify_open",
+        "notify.notify_poll",
+        "notify.notify_close",
+    ] {
+        let result = command(&["pipeline", "check", method], false).output()?;
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{method}: {error}"
+        );
+        assert!(
+            error.contains("pipeline does not support resource methods"),
+            "{method}: {error}"
+        );
+    }
     fs::write(
         app.join("src/sample.png"),
         include_bytes!("../../../examples/resources/fixtures/sample.png"),
@@ -51,6 +90,25 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
         r#"
 include!("../.link/modules.rs");
 fn main() -> link::Result<()> {
+    if let Some(root) = std::env::var_os("LINK_SERVICES_WATCH_FIXTURE") {
+        let root = std::path::PathBuf::from(root);
+        notify::with(|api| {
+            let mut watch = notify::DirectoryWatch::open(api, "fixture".into())?;
+            assert!(watch.poll()?.is_none());
+            std::fs::write(root.join("micro-event"), b"synthetic")?;
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if watch.poll()?.is_some_and(|event| event.kind == "create" && event.name == "micro-event") {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end, "Micro watch missed the new file");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            watch.close()
+        })?;
+        println!("prepared Micro DirectoryWatch passed");
+        return Ok(());
+    }
     let photo = include_bytes!("sample.png");
     photo::with(|api| {
         let thumbnail = api.photo_thumbnail_ref(photo, 2, 2)?;
@@ -70,12 +128,18 @@ fn main() -> link::Result<()> {
     assert_eq!(&zipfile::with(|api| api.zip_read_ref(&archive, "one.txt"))?[..], b"bounded");
     assert!(audio::with(|api| api.audio_peak_ref(b"not WAV")).is_err());
     assert!(notify::with(|api| api.notify_roundtrip_ref(b"watched"))?);
+    notify::with(|api| {
+        let denied = notify::DirectoryWatch::open(api, "fixture".into()).err().expect("unconfigured alias");
+        assert!(denied.to_string().contains("denied by policy"));
+        Ok(())
+    })?;
     println!("prepared Micro Services passed");
     Ok(())
 }
 "#,
     )?;
-    assert!(cli(&["run"], true)?.contains("prepared Micro Services passed"));
-    assert!(cli(&["check"], true)?.contains("installation=verified"));
+    assert!(cli(&["run"], false)?.contains("prepared Micro Services passed"));
+    assert!(cli(&["run"], true)?.contains("prepared Micro DirectoryWatch passed"));
+    assert!(cli(&["check"], false)?.contains("installation=verified"));
     Ok(())
 }

@@ -1,5 +1,19 @@
 use link::{Bytes, Result};
 
+#[link::data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchId {
+    pub session: u64,
+    pub serial: u64,
+}
+
+#[link::data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    pub kind: String,
+    pub name: String,
+}
+
 /// Bounded local service operations; no external destinations or user paths.
 #[link::library(name = "services", version = 1)]
 pub trait Services {
@@ -19,4 +33,10 @@ pub trait Services {
     fn audio_peak(&mut self, wav: Bytes) -> Result<f32>;
     /// Write a fixture in a private temporary directory and wait for its file event.
     fn notify_roundtrip(&mut self, data: Bytes) -> Result<bool>;
+    /// Observe immediate children of an operator-configured directory alias.
+    fn notify_open(&mut self, alias: String) -> Result<WatchId>;
+    /// Poll one change without waiting for an event.
+    fn notify_poll(&mut self, id: WatchId) -> Result<Option<FileChange>>;
+    /// Release a directory watch.
+    fn notify_close(&mut self, id: WatchId) -> Result<()>;
 }

@@ -135,6 +135,27 @@ fn gateway() -> io::Result<link_codegen::Artifact> {
     Ok(artifact)
 }
 
+fn services() -> io::Result<link_codegen::Artifact> {
+    use link_codegen::{Resource, ResourceMethod};
+
+    let mut artifact = link_codegen::export(SERVICES, "Services", "1.2.0")?;
+    artifact.resources.push(Resource {
+        name: "DirectoryWatch".into(),
+        id: "services::WatchId".into(),
+        constructor: ResourceMethod {
+            name: "open".into(),
+            method: "notify_open".into(),
+        },
+        methods: vec![ResourceMethod {
+            name: "poll".into(),
+            method: "notify_poll".into(),
+        }],
+        close: "notify_close".into(),
+    });
+    artifact.contract()?;
+    Ok(artifact)
+}
+
 pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> {
     let (provider, prefix) = prepared(name).ok_or_else(|| {
         invalid("unknown prepared provider or alias; see docs/catalog.md for the allowlist")
@@ -187,7 +208,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
         "webview" => link_codegen::export(WEBVIEW, "Desktop", "1.1.0")?,
         "studio" => link_codegen::recipe(STUDIO)?.artifact,
         "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.1.0")?,
-        "services" => link_codegen::export(SERVICES, "Services", "1.1.0")?,
+        "services" => services()?,
         "gateway" => gateway()?,
         "compute" => link_codegen::export(COMPUTE, "Compute", "1.0.0")?,
         "media" => link_codegen::export(MEDIA, "Media", "1.0.0")?,

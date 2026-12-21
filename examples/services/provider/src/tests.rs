@@ -10,7 +10,7 @@ mod fixtures;
 
 #[test]
 fn photo_accepts_three_formats_and_rejects_dimensions_before_decoding() -> Result<()> {
-    let mut api = Adapters;
+    let mut api = Adapters::default();
     for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
         let mut bytes = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(40, 20)
@@ -50,7 +50,7 @@ fn photo_decodes_bounded_static_png_to_exact_rgba() -> Result<()> {
             .map_err(external)?;
         Ok(png.into_inner())
     };
-    let mut api = Adapters;
+    let mut api = Adapters::default();
     let png = fixture()?;
     assert_eq!(api.photo_png_rgba(png.clone().into())?.as_ref(), pixels);
     let mut junk = png.clone();
@@ -76,7 +76,7 @@ fn photo_decodes_bounded_static_png_to_exact_rgba() -> Result<()> {
 
 #[test]
 fn strict_zip_rejects_unsafe_names_links_and_extra_entries() -> Result<()> {
-    let mut api = Adapters;
+    let mut api = Adapters::default();
     let zip = api.zip_pack("one.txt".into(), Bytes(vec![0, 1, 2]))?;
     assert_eq!(
         api.zip_read(zip.clone(), "one.txt".into())?.as_ref(),
@@ -121,7 +121,7 @@ fn strict_zip_rejects_unsafe_names_links_and_extra_entries() -> Result<()> {
 
 #[test]
 fn local_operations_and_bad_inputs_are_bounded() -> Result<()> {
-    let mut api = Adapters;
+    let mut api = Adapters::default();
     assert_eq!(
         api.http_local_echo(Bytes(vec![20; MAX_BYTES]))?.len(),
         MAX_BYTES
@@ -145,7 +145,7 @@ fn local_operations_and_bad_inputs_are_bounded() -> Result<()> {
 
 #[test]
 fn malformed_wav_cannot_supply_out_of_range_metadata_or_partial_samples() -> Result<()> {
-    let mut api = Adapters;
+    let mut api = Adapters::default();
     let original = fixtures::wav();
     let peak = api.audio_peak(Bytes(original.clone()))?;
     assert_eq!(peak, 0.5);

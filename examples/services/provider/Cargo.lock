@@ -866,15 +866,17 @@ dependencies = [
 
 [[package]]
 name = "link-services-provider"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "crc32fast",
+ "getrandom",
  "image",
  "link",
  "notify",
  "reqwest",
  "rodio",
+ "same-file",
  "sqlx",
  "tempfile",
  "tokio",

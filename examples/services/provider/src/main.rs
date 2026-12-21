@@ -6,17 +6,21 @@ mod media;
 mod services;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use std::io;
 
-use contract::{Services, ServicesService};
+use contract::{FileChange, Services, ServicesService, WatchId};
 use link::{Bytes, Result};
 
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_VALUES: usize = 1024;
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
-struct Adapters;
+#[derive(Default)]
+struct Adapters {
+    watches: watch::Pool,
+}
 
 impl Services for Adapters {
     fn http_local_echo(&mut self, body: Bytes) -> Result<Bytes> {
@@ -52,6 +56,15 @@ impl Services for Adapters {
         bounded(data.len())?;
         services::notify_roundtrip(&data)
     }
+    fn notify_open(&mut self, alias: String) -> Result<WatchId> {
+        self.watches.open(&alias)
+    }
+    fn notify_poll(&mut self, id: WatchId) -> Result<Option<FileChange>> {
+        self.watches.poll(id)
+    }
+    fn notify_close(&mut self, id: WatchId) -> Result<()> {
+        self.watches.close(id)
+    }
 }
 
 fn bounded(len: usize) -> Result<()> {
@@ -73,5 +86,5 @@ fn external(error: impl std::fmt::Display) -> io::Error {
 }
 
 fn main() -> Result<()> {
-    link::serve(ServicesService(Adapters))
+    link::serve(ServicesService(Adapters::default()))
 }

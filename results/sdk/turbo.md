@@ -57,6 +57,29 @@ graph and recomputes every pin. The median outside interval with Forge and
 Turbo fell to 50.10 ms. This experiment does not apply to `fast-pin`,
 which uses a different digest implementation.
 
+## Single-pass buffered staging
+
+Replacing the separate source-hash pass and 8 KiB `std::io::copy` in
+`crates/link-builder/src/build.rs` with a 64 KiB `copy_and_hash` loop
+(while retaining the post-flush on-disk verification pass) cut staging
+dramatically across four fresh Cargo Turbo watchers per CLI and five
+verified SQLite edits per watcher (ABBA BAAB order, nightly `080cc2714`,
+same Candle/Vision catalog):
+
+| CLI | Stage median (ms) | Stage range (ms) | Verify (ms) | Build (ms) | Edit to result (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before (`reviewed-plans-sdk`) | 120.8 | 111.4–213.4 | 31.3 | 298.9 | 533.4 |
+| After (`single-pass-stage-sdk`) | 24.5 | 23.1–26.5 | 31.5 | 291.9 | 428.5 |
+
+Every session dropped from 113.5–132.0 ms to 23.6–25.0 ms in staging
+with zero range overlap. The same helper also backs durable `copy_pinned`
+writes without changing pin, permission, or non-clobber guarantees.
+[Raw results](watch-single-pass.json).
+
+```sh
+bun tooling/bench/watch.ts "$OLD_SDK/bin/cargo-link" "$CATALOG" "$PIN" --compare-cli "$NEW_SDK/bin/cargo-link"
+```
+
 ## Lean Micro preset
 
 With the `3b66438` SDK, Linux x86-64 and stable Rust 1.100.1, I compared

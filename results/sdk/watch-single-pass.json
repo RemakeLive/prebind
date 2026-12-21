@@ -1,0 +1,747 @@
+{
+  "pin": "e251c819b286e818588c36dc8917a875107d26ad635fd207651661df46f91134",
+  "mode": "--compare-cli",
+  "compiler": "rustc 1.101.0-nightly (080cc2714 2026-10-11)\nbinary: rustc\ncommit-hash: 080cc27146389dbb5c8772c476b1937be9c6110f\ncommit-date: 2026-10-11\nhost: x86_64-unknown-linux-gnu\nrelease: 1.101.0-nightly\nLLVM version: 23.1.3",
+  "binaries": [
+    "169171081a41170feb34c83b2f421964897dcd5a2bdef51f957835a66f49dd72",
+    "28d4f0b5fa31f024b41fc06b0e866e16f2a7e7b29c43a233f12a857d6d8e3708"
+  ],
+  "rows": [
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": false,
+      "editsMs": [
+        560.3867759999994,
+        535.7864959999997,
+        542.5867450000005,
+        524.6673849999997,
+        622.0050459999993
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 3430128,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 25949,
+          "restart_us": 307,
+          "select_us": 20,
+          "stage_us": 111752,
+          "total_us": 3602109,
+          "turbo": true,
+          "verify_us": 33949
+        },
+        {
+          "backend": "cargo",
+          "build_us": 306406,
+          "debounce_us": 15421,
+          "metadata_hit": true,
+          "prepare_us": 11943,
+          "restart_us": 465,
+          "select_us": 39,
+          "stage_us": 130001,
+          "total_us": 487567,
+          "turbo": true,
+          "verify_us": 38711
+        },
+        {
+          "backend": "cargo",
+          "build_us": 281718,
+          "debounce_us": 16659,
+          "metadata_hit": true,
+          "prepare_us": 11341,
+          "restart_us": 294,
+          "select_us": 23,
+          "stage_us": 151525,
+          "total_us": 476730,
+          "turbo": true,
+          "verify_us": 31826
+        },
+        {
+          "backend": "cargo",
+          "build_us": 302570,
+          "debounce_us": 19992,
+          "metadata_hit": true,
+          "prepare_us": 12296,
+          "restart_us": 443,
+          "select_us": 25,
+          "stage_us": 131954,
+          "total_us": 479875,
+          "turbo": true,
+          "verify_us": 32584
+        },
+        {
+          "backend": "cargo",
+          "build_us": 299442,
+          "debounce_us": 19962,
+          "metadata_hit": true,
+          "prepare_us": 11441,
+          "restart_us": 305,
+          "select_us": 21,
+          "stage_us": 121049,
+          "total_us": 461267,
+          "turbo": true,
+          "verify_us": 29007
+        },
+        {
+          "backend": "cargo",
+          "build_us": 300769,
+          "debounce_us": 19165,
+          "metadata_hit": true,
+          "prepare_us": 12693,
+          "restart_us": 353,
+          "select_us": 20,
+          "stage_us": 213373,
+          "total_us": 557449,
+          "turbo": true,
+          "verify_us": 30240
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": true,
+      "editsMs": [
+        469.1814750000012,
+        391.2192209999994,
+        409.38325299999997,
+        440.7594449999997,
+        408.7416940000003
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 3096112,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 24305,
+          "restart_us": 331,
+          "select_us": 23,
+          "stage_us": 25817,
+          "total_us": 3181382,
+          "turbo": true,
+          "verify_us": 34792
+        },
+        {
+          "backend": "cargo",
+          "build_us": 327577,
+          "debounce_us": 19183,
+          "metadata_hit": true,
+          "prepare_us": 12452,
+          "restart_us": 409,
+          "select_us": 22,
+          "stage_us": 25641,
+          "total_us": 398895,
+          "turbo": true,
+          "verify_us": 32791
+        },
+        {
+          "backend": "cargo",
+          "build_us": 263356,
+          "debounce_us": 15375,
+          "metadata_hit": true,
+          "prepare_us": 13122,
+          "restart_us": 319,
+          "select_us": 21,
+          "stage_us": 23621,
+          "total_us": 329402,
+          "turbo": true,
+          "verify_us": 28959
+        },
+        {
+          "backend": "cargo",
+          "build_us": 281688,
+          "debounce_us": 15474,
+          "metadata_hit": true,
+          "prepare_us": 13176,
+          "restart_us": 307,
+          "select_us": 23,
+          "stage_us": 24244,
+          "total_us": 349531,
+          "turbo": true,
+          "verify_us": 30091
+        },
+        {
+          "backend": "cargo",
+          "build_us": 313222,
+          "debounce_us": 17336,
+          "metadata_hit": true,
+          "prepare_us": 12658,
+          "restart_us": 290,
+          "select_us": 22,
+          "stage_us": 23617,
+          "total_us": 381051,
+          "turbo": true,
+          "verify_us": 31240
+        },
+        {
+          "backend": "cargo",
+          "build_us": 280299,
+          "debounce_us": 19122,
+          "metadata_hit": true,
+          "prepare_us": 11466,
+          "restart_us": 351,
+          "select_us": 30,
+          "stage_us": 23323,
+          "total_us": 344233,
+          "turbo": true,
+          "verify_us": 28762
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": true,
+      "editsMs": [
+        411.831804999998,
+        428.1768000000011,
+        413.88346399999864,
+        533.5782849999996,
+        502.4362579999979
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 2876701,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 28034,
+          "restart_us": 343,
+          "select_us": 22,
+          "stage_us": 24148,
+          "total_us": 2962829,
+          "turbo": true,
+          "verify_us": 33578
+        },
+        {
+          "backend": "cargo",
+          "build_us": 281036,
+          "debounce_us": 18157,
+          "metadata_hit": true,
+          "prepare_us": 12220,
+          "restart_us": 340,
+          "select_us": 23,
+          "stage_us": 25033,
+          "total_us": 350837,
+          "turbo": true,
+          "verify_us": 32183
+        },
+        {
+          "backend": "cargo",
+          "build_us": 292914,
+          "debounce_us": 18775,
+          "metadata_hit": true,
+          "prepare_us": 12363,
+          "restart_us": 305,
+          "select_us": 20,
+          "stage_us": 25360,
+          "total_us": 364886,
+          "turbo": true,
+          "verify_us": 33921
+        },
+        {
+          "backend": "cargo",
+          "build_us": 282323,
+          "debounce_us": 17927,
+          "metadata_hit": true,
+          "prepare_us": 11626,
+          "restart_us": 282,
+          "select_us": 22,
+          "stage_us": 26345,
+          "total_us": 352515,
+          "turbo": true,
+          "verify_us": 31914
+        },
+        {
+          "backend": "cargo",
+          "build_us": 403866,
+          "debounce_us": 17894,
+          "metadata_hit": true,
+          "prepare_us": 12741,
+          "restart_us": 397,
+          "select_us": 26,
+          "stage_us": 24581,
+          "total_us": 471320,
+          "turbo": true,
+          "verify_us": 29707
+        },
+        {
+          "backend": "cargo",
+          "build_us": 354967,
+          "debounce_us": 17089,
+          "metadata_hit": true,
+          "prepare_us": 33407,
+          "restart_us": 362,
+          "select_us": 22,
+          "stage_us": 24592,
+          "total_us": 442117,
+          "turbo": true,
+          "verify_us": 28764
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": false,
+      "editsMs": [
+        507.80348199999935,
+        546.8933550000002,
+        505.76712699999916,
+        533.7014989999989,
+        533.0447559999993
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 2851934,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 25111,
+          "restart_us": 330,
+          "select_us": 20,
+          "stage_us": 113824,
+          "total_us": 3025276,
+          "turbo": true,
+          "verify_us": 34055
+        },
+        {
+          "backend": "cargo",
+          "build_us": 288493,
+          "debounce_us": 18644,
+          "metadata_hit": true,
+          "prepare_us": 12533,
+          "restart_us": 343,
+          "select_us": 22,
+          "stage_us": 111683,
+          "total_us": 443624,
+          "turbo": true,
+          "verify_us": 30549
+        },
+        {
+          "backend": "cargo",
+          "build_us": 294576,
+          "debounce_us": 17166,
+          "metadata_hit": true,
+          "prepare_us": 11635,
+          "restart_us": 290,
+          "select_us": 24,
+          "stage_us": 148091,
+          "total_us": 486762,
+          "turbo": true,
+          "verify_us": 32142
+        },
+        {
+          "backend": "cargo",
+          "build_us": 288772,
+          "debounce_us": 15203,
+          "metadata_hit": true,
+          "prepare_us": 11948,
+          "restart_us": 282,
+          "select_us": 19,
+          "stage_us": 113519,
+          "total_us": 444876,
+          "turbo": true,
+          "verify_us": 30332
+        },
+        {
+          "backend": "cargo",
+          "build_us": 294255,
+          "debounce_us": 17871,
+          "metadata_hit": true,
+          "prepare_us": 12401,
+          "restart_us": 319,
+          "select_us": 20,
+          "stage_us": 129009,
+          "total_us": 467250,
+          "turbo": true,
+          "verify_us": 31245
+        },
+        {
+          "backend": "cargo",
+          "build_us": 313179,
+          "debounce_us": 19424,
+          "metadata_hit": true,
+          "prepare_us": 12523,
+          "restart_us": 478,
+          "select_us": 20,
+          "stage_us": 112560,
+          "total_us": 470101,
+          "turbo": true,
+          "verify_us": 31339
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": true,
+      "editsMs": [
+        429.1565069999997,
+        423.54132500000196,
+        437.18613099999857,
+        403.5662570000022,
+        404.81787500000064
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 3082830,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 25608,
+          "restart_us": 284,
+          "select_us": 21,
+          "stage_us": 23990,
+          "total_us": 3167066,
+          "turbo": true,
+          "verify_us": 34330
+        },
+        {
+          "backend": "cargo",
+          "build_us": 290894,
+          "debounce_us": 18628,
+          "metadata_hit": true,
+          "prepare_us": 14400,
+          "restart_us": 502,
+          "select_us": 22,
+          "stage_us": 26457,
+          "total_us": 366345,
+          "turbo": true,
+          "verify_us": 34068
+        },
+        {
+          "backend": "cargo",
+          "build_us": 290282,
+          "debounce_us": 18057,
+          "metadata_hit": true,
+          "prepare_us": 12916,
+          "restart_us": 339,
+          "select_us": 20,
+          "stage_us": 23601,
+          "total_us": 359413,
+          "turbo": true,
+          "verify_us": 32251
+        },
+        {
+          "backend": "cargo",
+          "build_us": 306773,
+          "debounce_us": 15334,
+          "metadata_hit": true,
+          "prepare_us": 12886,
+          "restart_us": 393,
+          "select_us": 40,
+          "stage_us": 23445,
+          "total_us": 374613,
+          "turbo": true,
+          "verify_us": 31074
+        },
+        {
+          "backend": "cargo",
+          "build_us": 272803,
+          "debounce_us": 19385,
+          "metadata_hit": true,
+          "prepare_us": 11896,
+          "restart_us": 285,
+          "select_us": 21,
+          "stage_us": 24366,
+          "total_us": 338931,
+          "turbo": true,
+          "verify_us": 29558
+        },
+        {
+          "backend": "cargo",
+          "build_us": 272513,
+          "debounce_us": 16436,
+          "metadata_hit": true,
+          "prepare_us": 13590,
+          "restart_us": 333,
+          "select_us": 21,
+          "stage_us": 23068,
+          "total_us": 339393,
+          "turbo": true,
+          "verify_us": 29866
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": false,
+      "editsMs": [
+        530.6361189999952,
+        551.7380210000047,
+        510.41238200000225,
+        513.8295349999971,
+        514.3847869999954
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 2982916,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 25574,
+          "restart_us": 409,
+          "select_us": 22,
+          "stage_us": 134112,
+          "total_us": 3177612,
+          "turbo": true,
+          "verify_us": 34576
+        },
+        {
+          "backend": "cargo",
+          "build_us": 308657,
+          "debounce_us": 18263,
+          "metadata_hit": true,
+          "prepare_us": 12623,
+          "restart_us": 474,
+          "select_us": 22,
+          "stage_us": 115758,
+          "total_us": 468306,
+          "turbo": true,
+          "verify_us": 30770
+        },
+        {
+          "backend": "cargo",
+          "build_us": 320193,
+          "debounce_us": 18766,
+          "metadata_hit": true,
+          "prepare_us": 19521,
+          "restart_us": 346,
+          "select_us": 20,
+          "stage_us": 113947,
+          "total_us": 485899,
+          "turbo": true,
+          "verify_us": 31869
+        },
+        {
+          "backend": "cargo",
+          "build_us": 292265,
+          "debounce_us": 16165,
+          "metadata_hit": true,
+          "prepare_us": 12436,
+          "restart_us": 450,
+          "select_us": 20,
+          "stage_us": 115515,
+          "total_us": 450893,
+          "turbo": true,
+          "verify_us": 30206
+        },
+        {
+          "backend": "cargo",
+          "build_us": 278147,
+          "debounce_us": 15386,
+          "metadata_hit": true,
+          "prepare_us": 11893,
+          "restart_us": 293,
+          "select_us": 19,
+          "stage_us": 131587,
+          "total_us": 456329,
+          "turbo": true,
+          "verify_us": 34387
+        },
+        {
+          "backend": "cargo",
+          "build_us": 289199,
+          "debounce_us": 15721,
+          "metadata_hit": true,
+          "prepare_us": 12357,
+          "restart_us": 555,
+          "select_us": 21,
+          "stage_us": 121066,
+          "total_us": 454406,
+          "turbo": true,
+          "verify_us": 31206
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": false,
+      "editsMs": [
+        558.2980329999991,
+        539.0146579999928,
+        557.7147499999992,
+        505.0614310000019,
+        514.8063180000026
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 3155156,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 26462,
+          "restart_us": 359,
+          "select_us": 25,
+          "stage_us": 118182,
+          "total_us": 3333643,
+          "turbo": true,
+          "verify_us": 33457
+        },
+        {
+          "backend": "cargo",
+          "build_us": 334740,
+          "debounce_us": 18849,
+          "metadata_hit": true,
+          "prepare_us": 13982,
+          "restart_us": 386,
+          "select_us": 21,
+          "stage_us": 113125,
+          "total_us": 494432,
+          "turbo": true,
+          "verify_us": 32177
+        },
+        {
+          "backend": "cargo",
+          "build_us": 311451,
+          "debounce_us": 17704,
+          "metadata_hit": true,
+          "prepare_us": 13098,
+          "restart_us": 303,
+          "select_us": 21,
+          "stage_us": 120467,
+          "total_us": 477341,
+          "turbo": true,
+          "verify_us": 31999
+        },
+        {
+          "backend": "cargo",
+          "build_us": 325307,
+          "debounce_us": 18593,
+          "metadata_hit": true,
+          "prepare_us": 13674,
+          "restart_us": 287,
+          "select_us": 19,
+          "stage_us": 121688,
+          "total_us": 492425,
+          "turbo": true,
+          "verify_us": 31446
+        },
+        {
+          "backend": "cargo",
+          "build_us": 285920,
+          "debounce_us": 16449,
+          "metadata_hit": true,
+          "prepare_us": 11893,
+          "restart_us": 437,
+          "select_us": 21,
+          "stage_us": 113471,
+          "total_us": 441684,
+          "turbo": true,
+          "verify_us": 29939
+        },
+        {
+          "backend": "cargo",
+          "build_us": 298365,
+          "debounce_us": 15724,
+          "metadata_hit": true,
+          "prepare_us": 12509,
+          "restart_us": 410,
+          "select_us": 21,
+          "stage_us": 111402,
+          "total_us": 453858,
+          "turbo": true,
+          "verify_us": 31149
+        }
+      ]
+    },
+    {
+      "forge": false,
+      "turbo": true,
+      "candidate": true,
+      "editsMs": [
+        434.1440250000014,
+        447.5782629999958,
+        428.752413000002,
+        437.91387399999803,
+        412.47093999999925
+      ],
+      "launches": [
+        {
+          "backend": "cargo",
+          "build_us": 3253243,
+          "debounce_us": 0,
+          "metadata_hit": false,
+          "prepare_us": 26317,
+          "restart_us": 321,
+          "select_us": 22,
+          "stage_us": 24106,
+          "total_us": 3338335,
+          "turbo": true,
+          "verify_us": 34323
+        },
+        {
+          "backend": "cargo",
+          "build_us": 302827,
+          "debounce_us": 18505,
+          "metadata_hit": true,
+          "prepare_us": 12808,
+          "restart_us": 282,
+          "select_us": 21,
+          "stage_us": 24396,
+          "total_us": 371929,
+          "turbo": true,
+          "verify_us": 31593
+        },
+        {
+          "backend": "cargo",
+          "build_us": 313524,
+          "debounce_us": 17696,
+          "metadata_hit": true,
+          "prepare_us": 12748,
+          "restart_us": 294,
+          "select_us": 43,
+          "stage_us": 25707,
+          "total_us": 384653,
+          "turbo": true,
+          "verify_us": 32335
+        },
+        {
+          "backend": "cargo",
+          "build_us": 296202,
+          "debounce_us": 16108,
+          "metadata_hit": true,
+          "prepare_us": 13783,
+          "restart_us": 359,
+          "select_us": 23,
+          "stage_us": 25731,
+          "total_us": 368252,
+          "turbo": true,
+          "verify_us": 32151
+        },
+        {
+          "backend": "cargo",
+          "build_us": 299198,
+          "debounce_us": 17213,
+          "metadata_hit": true,
+          "prepare_us": 15276,
+          "restart_us": 299,
+          "select_us": 23,
+          "stage_us": 24974,
+          "total_us": 376311,
+          "turbo": true,
+          "verify_us": 36538
+        },
+        {
+          "backend": "cargo",
+          "build_us": 285245,
+          "debounce_us": 17006,
+          "metadata_hit": true,
+          "prepare_us": 12634,
+          "restart_us": 311,
+          "select_us": 22,
+          "stage_us": 23828,
+          "total_us": 353416,
+          "turbo": true,
+          "verify_us": 31374
+        }
+      ]
+    }
+  ]
+}

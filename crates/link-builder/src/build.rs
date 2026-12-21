@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use link::{serde_json, Value, PROTOCOL_VERSION};
+use sha2::{Digest, Sha256};
 
 use crate::{invalid, usage};
 
@@ -451,11 +452,11 @@ fn stage(
 }
 
 pub(crate) fn copy_pinned(source: &Path, dest: &Path, digest: &str) -> io::Result<()> {
-    copy_executable(source, dest, digest, Staging::Durable)
+    copy_executable(source, dest, Some(digest), Staging::Durable)
 }
 
 pub(crate) fn stage_dev_executable(source: &Path, dest: &Path) -> io::Result<()> {
-    copy_executable(source, dest, &link::digest(source)?, Staging::Session)
+    copy_executable(source, dest, None, Staging::Session)
 }
 
 enum Staging {
@@ -463,10 +464,33 @@ enum Staging {
     Session,
 }
 
-fn copy_executable(source: &Path, dest: &Path, digest: &str, staging: Staging) -> io::Result<()> {
+fn copy_and_hash(source: &mut File, dest: &mut File) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+        dest.write_all(&buffer[..count])?;
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn copy_executable(
+    source: &Path,
+    dest: &Path,
+    expected: Option<&str>,
+    staging: Staging,
+) -> io::Result<()> {
     let mut temporary =
         tempfile::NamedTempFile::new_in(dest.parent().expect("destination parent"))?;
-    io::copy(&mut File::open(source)?, temporary.as_file_mut())?;
+    let copied = copy_and_hash(&mut File::open(source)?, temporary.as_file_mut())?;
+    let digest = expected.unwrap_or(&copied);
+    if copied != digest {
+        return Err(invalid("executable digest mismatch while staging"));
+    }
     temporary.flush()?;
     if link::digest(temporary.path())? != digest {
         return Err(invalid("executable digest mismatch while staging"));
@@ -626,7 +650,7 @@ mod tests {
             fs::write(&source, b"first")?;
             let digest = link::digest(&source)?;
             fs::write(&source, b"changed before copy")?;
-            let error = copy_executable(&source, &dest, &digest, staging).unwrap_err();
+            let error = copy_executable(&source, &dest, Some(&digest), staging).unwrap_err();
             assert!(error.to_string().contains("digest mismatch while staging"));
             assert_eq!(fs::read_dir(root.path())?.count(), 1);
         }

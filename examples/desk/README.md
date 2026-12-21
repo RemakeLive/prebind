@@ -22,7 +22,8 @@ cd /path/to/new/desk
 cargo link run
 ```
 
-The destination must not exist. The script copies the Rust template and
+The destination must not exist. The script scaffolds a Micro `--lean`
+project, copies the Rust template and
 sample PNG and installs the catalog's pinned providers offline. The app
 depends on the installed SDK, not this checkout. With no arguments it
 uses the embedded image and an in-memory history.
@@ -88,23 +89,27 @@ replacement leaves the last good image and proof in place. A watcher
 failure stops automatic reloads without disabling manual resizing.
 Reloads do not add history rows; a new proof action does.
 
-## Optional GPU effects
+## Optional proof effects
 
 Create Desk with `--effects` (independently of `--gateway`) to add the
-Grayscale and Invert proof modes. The catalog must include Services 1.1 or
-newer, Compute, and Media. Original remains the default and does not
-access the GPU or FFmpeg. Selecting an effect applies it to the chosen
+Grayscale, Invert, and Edges proof modes. The catalog must include Services
+1.1 or newer, Compute, and Media 1.3 or newer. Original remains the default
+and does not access those engines. Selecting an effect applies it to the chosen
 size (Medium until you choose another). Desk resizes through Studio,
-decodes through Services, transforms packed RGBA8 through Compute, and
-encodes through Media. It checks the resulting PNG against the exact
+decodes through Services, and encodes through Media. It checks the resulting PNG against the exact
 transformed RGBA8 before continuing to gzip, echo, and history.
 
-Set `LINK_COMPUTE_GPU=1` and the operator's `LINK_MEDIA_FFMPEG` absolute
-executable path and `LINK_MEDIA_FFMPEG_SHA256` pin to authorize the
-engines. FFmpeg is not bundled. Desk has no CPU fallback; if an effect
-fails, Desk keeps the previous proof and history, displays a fixed error,
-and lets you choose Original. History still records only resize presets,
-dimensions, and byte counts; it does not distinguish effects.
+All three effects require the operator's `LINK_MEDIA_FFMPEG` absolute
+executable path and `LINK_MEDIA_FFMPEG_SHA256` pin. Grayscale and Invert
+also require `LINK_COMPUTE_GPU=1`. Edges does not use Compute or require a
+GPU: it runs Canny with thresholds 20 and 100 through the [local OpenCV
+helper](../../docs/catalog.md#media-130), keeping the resized source alpha.
+Set `LINK_MEDIA_OPENCV` and `LINK_MEDIA_OPENCV_SHA256` to the helper's
+absolute executable path and independently authorized pin. FFmpeg and the
+helper are not bundled. Desk does not switch engines or fall back to
+Original if an effect fails; it keeps the previous proof and history,
+displays a fixed error, and lets you choose Original. History still
+records only resize presets, dimensions, and byte counts.
 
 ```sh
 bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk --effects --gateway
@@ -130,12 +135,22 @@ xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
   LINK_COMPUTE_GPU=1 LINK_MEDIA_FFMPEG=/usr/bin/ffmpeg \
   LINK_MEDIA_FFMPEG_SHA256="$(sha256sum /usr/bin/ffmpeg | cut -d' ' -f1)" \
   bun examples/desk/effects-smoke.ts /path/to/packaged/desk
+# For Edges, use trusted local paths and independently authorized pins:
+env -u LINK_COMPUTE_GPU xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+  LINK_MEDIA_FFMPEG=/usr/bin/ffmpeg LINK_MEDIA_FFMPEG_SHA256="$FFMPEG_PIN" \
+  LINK_MEDIA_OPENCV="$OPENCV_HELPER" LINK_MEDIA_OPENCV_SHA256="$OPENCV_PIN" \
+  bun examples/desk/edges-smoke.ts /path/to/packaged/desk
 ```
 
 The effects smoke clicks the DOM controls and uses `--smoke-effect gray`
 and `--smoke-effect invert` with `--smoke` to compare every RGB and alpha
 byte against a CPU reference. It also checks denial without GPU permission
 and with an incorrect FFmpeg pin, with no history changes.
+The Edges smoke uses `--smoke-effect edges` with `--smoke` to click the
+Edges control. It checks a synthetic 96×72 image against an exact
+vertical edge mask with preserved alpha, without GPU permission. Missing
+or incorrect OpenCV pins and incorrect FFmpeg pins must leave history
+unchanged. Original still works with neither engine authorized.
 The watch smoke verifies live reload in one process, with no history
 added for an invalid replacement. `--smoke-watch` requires `--watch` and
 `--smoke`; it delays the existing DOM Medium click until a valid change

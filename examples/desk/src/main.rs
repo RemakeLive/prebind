@@ -25,16 +25,18 @@ enum Effect {
     Original,
     Gray,
     Invert,
+    Edges,
 }
 
 impl Effect {
-    const ALL: [Self; 3] = [Self::Original, Self::Gray, Self::Invert];
+    const ALL: [Self; 4] = [Self::Original, Self::Gray, Self::Invert, Self::Edges];
 
     fn key(self) -> &'static str {
         match self {
             Self::Original => "original",
             Self::Gray => "gray",
             Self::Invert => "invert",
+            Self::Edges => "edges",
         }
     }
 
@@ -43,6 +45,7 @@ impl Effect {
             Self::Original => "Original",
             Self::Gray => "Grayscale",
             Self::Invert => "Invert",
+            Self::Edges => "Edges",
         }
     }
 
@@ -65,7 +68,7 @@ struct Options {
 impl Options {
     fn parse() -> link::Result<Self> {
         let usage = || {
-            input("usage: desk [--png FILE [--watch ALIAS] | --remote-png ALIAS] [--history DIRECTORY] [--smoke [--smoke-effect gray|invert] [--smoke-watch]]")
+            input("usage: desk [--png FILE [--watch ALIAS] | --remote-png ALIAS] [--history DIRECTORY] [--smoke [--smoke-effect gray|invert|edges] [--smoke-watch]]")
         };
         let mut args = std::env::args_os().skip(1);
         let mut opts = Self::default();
@@ -91,11 +94,13 @@ impl Options {
                     opts.history = Some(PathBuf::from(value))
                 }
                 Some("--smoke-effect") if opts.smoke_effect.is_none() => {
-                    opts.smoke_effect = Some(match value.to_str() {
-                        Some("gray") => Effect::Gray,
-                        Some("invert") => Effect::Invert,
-                        _ => return Err(usage()),
-                    });
+                    opts.smoke_effect = Some(
+                        value
+                            .to_str()
+                            .and_then(Effect::parse)
+                            .filter(|effect| *effect != Effect::Original)
+                            .ok_or_else(usage)?,
+                    );
                 }
                 Some("--watch") if watch_alias.is_none() => {
                     let alias = value.into_string().map_err(|_| usage())?;
@@ -400,19 +405,50 @@ fn apply_effect(
         if source.len() != (width * height * 4) as usize {
             return Err(io::Error::other("unexpected resized RGBA length"));
         }
-        let transformed = compute::with(|api| match effect {
-            Effect::Gray => api.gpu_grayscale_ref(&source),
-            Effect::Invert => api.gpu_invert_ref(&source),
-            Effect::Original => Err(input("expected a GPU effect")),
-        })?;
+        let transformed = match effect {
+            Effect::Gray => compute::with(|api| api.gpu_grayscale_ref(&source))?,
+            Effect::Invert => compute::with(|api| api.gpu_invert_ref(&source))?,
+            Effect::Edges => {
+                let mask =
+                    media::with(|api| api.media_opencv_canny_ref(&source, width, height, 20, 100))?;
+                if mask.len() != (width * height) as usize
+                    || !mask.iter().all(|&m| matches!(m, 0 | 255))
+                {
+                    return Err(io::Error::other("invalid OpenCV edge mask"));
+                }
+                let rgba = mask
+                    .iter()
+                    .zip(source.as_chunks::<4>().0)
+                    .flat_map(|(&m, source)| [m, m, m, source[3]])
+                    .collect::<Vec<_>>();
+                rgba.into()
+            }
+            Effect::Original => return Err(input("expected a proof effect")),
+        };
         let encoded = media::with(|api| api.media_rgba_to_png_ref(&transformed, width, height))?;
         let decoded = photo::with(|api| api.photo_png_rgba_ref(&encoded))?;
         if decoded != transformed {
             return Err(io::Error::other("transformed PNG pixel round trip differs"));
         }
-        if check_reference {
+        if check_reference && effect == Effect::Edges {
+            let mut mask_hex = String::with_capacity(decoded.len() / 2);
+            for (&[r, g, b, a], source) in decoded
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(source.as_chunks::<4>().0)
+            {
+                if !matches!(r, 0 | 255) || r != g || r != b || a != source[3] {
+                    return Err(io::Error::other(
+                        "edge PNG pixels are not a binary mask with source alpha",
+                    ));
+                }
+                write!(mask_hex, "{r:02x}").unwrap();
+            }
+            println!("edge_mask_hex={mask_hex}");
+        } else if check_reference {
             let mut expected = source;
-            for pixel in expected.0.chunks_exact_mut(4) {
+            for pixel in expected.0.as_chunks_mut::<4>().0 {
                 match effect {
                     Effect::Gray => {
                         let gray = (77 * u32::from(pixel[0])
@@ -423,7 +459,7 @@ fn apply_effect(
                         pixel[..3].fill(gray as u8);
                     }
                     Effect::Invert => pixel[..3].iter_mut().for_each(|value| *value ^= 0xff),
-                    Effect::Original => return Err(input("expected a GPU effect")),
+                    Effect::Original | Effect::Edges => return Err(input("expected a GPU effect")),
                 }
             }
             if decoded != expected {
@@ -578,6 +614,8 @@ fn page(
         .map_or_else(|| "—".into(), |bytes| format!("{bytes} B"));
     let status = if state.effect_failed {
         EFFECT_ERROR
+    } else if effect == Effect::Edges {
+        "OpenCV edges applied; PNG and round trips verified"
     } else if effect != Effect::Original {
         "GPU effect applied; PNG and round trips verified"
     } else if active.is_some() {
@@ -648,7 +686,8 @@ const STYLE: &str = r#"
 :root{color-scheme:light;--paper:#f8f2e5;--ink:#203e31;--muted:#536256;--rule:#d6ccba;--amber:#a04c21;background:var(--paper);color:var(--ink);font:15px system-ui,sans-serif}
 *{box-sizing:border-box}body{margin:0}header,footer{display:flex;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--rule)}header{padding-inline:clamp(20px,5vw,64px);font-weight:850;letter-spacing:.12em}main{max-width:1250px;margin:auto;padding:24px clamp(20px,5vw,64px)}h1,h2{font-family:Georgia,serif;letter-spacing:-.045em;font-weight:500}h1{font-size:clamp(48px,8vw,90px);line-height:1;margin:4px 0 8px}h1 span,.accent{color:var(--amber)}h2{font-size:28px;margin:6px 0 14px}.intro{margin:0 0 24px;color:var(--muted)}.meta,small,dd,td{font:11px ui-monospace,monospace;letter-spacing:.05em}.layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:26px}.frame{background:#fffaf0;border:1px solid var(--rule);padding:12px}.stage{display:grid;place-items:center;min-height:265px;overflow:hidden;background:repeating-conic-gradient(#e7ddc8 0% 25%,#f0e8d7 0% 50%) 50% / 24px 24px}.stage img{width:min(78%,385px);max-height:245px;object-fit:contain;image-rendering:pixelated}.caption{display:flex;justify-content:space-between;padding:10px 2px 0}.layout aside section{border-top:1px solid var(--rule);padding:8px 0 12px}.layout aside .meta{margin:7px 0 0}dl{display:grid;grid-template-columns:auto 1fr;gap:9px 12px}dd{margin:0;text-align:right}dt{color:var(--muted)}table{border-collapse:collapse;width:100%;text-align:left;font-size:12px}th,td{padding:7px 2px;border-bottom:1px solid var(--rule)}small{color:var(--muted)}.status{padding:7px 9px;background:#e8ecdc;border-left:3px solid var(--ink);font-size:13px}fieldset{border:0;padding:0;margin:16px 0 0}legend{padding:0 0 7px}.controls{display:flex;gap:7px}.controls button{flex:1;display:grid;gap:3px;text-align:left;padding:8px 10px;background:#fffaf0;color:var(--ink);border:1px solid var(--rule);font:inherit;cursor:pointer}.controls button[aria-pressed=true]{background:#ebddbc;border-color:var(--amber)}.controls button:hover,.controls button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}footer{margin-top:19px;border-top:1px solid var(--rule);border-bottom:none;color:var(--muted)}
 @media(max-width:690px){.layout{grid-template-columns:1fr}.stage{min-height:200px}footer{flex-wrap:wrap}}
-.controls.effects{gap:0}.controls.effects button{text-align:center}.controls.effects button+button{margin-left:-1px}.controls.effects button[aria-pressed=true],.controls.effects button:focus-visible{position:relative;z-index:1}
+.controls.effects{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}.controls.effects button{text-align:center;min-width:0;overflow-wrap:anywhere}.controls.effects button[aria-pressed=true],.controls.effects button:focus-visible{position:relative;z-index:1}
+@media(max-width:420px){.controls.effects{grid-template-columns:repeat(2,minmax(0,1fr))}}
 "#;
 
 const BRIDGE: &str = r#"
@@ -656,7 +695,7 @@ const buttons = [...document.querySelectorAll('button[data-size]')];
 const effects = [...document.querySelectorAll('button[data-effect]')];
 function resize(size, mode) {
   const revision = document.querySelector('meta[name=link-revision]')?.content;
-  if (revision && ['0','1','2'].includes(size) && ['original','gray','invert'].includes(mode))
+  if (revision && ['0','1','2'].includes(size) && ['original','gray','invert','edges'].includes(mode))
     window.ipc.postMessage(`action:${revision}:resize:${size}-${mode}`);
 }
 for (const button of buttons) button.addEventListener('click', () => resize(button.dataset.size, document.body.dataset.mode));

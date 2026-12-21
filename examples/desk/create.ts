@@ -25,14 +25,13 @@ function run(cwd: string, ...args: string[]) {
   if (exitCode !== 0) throw new Error(`cargo link ${args[0]} failed (${exitCode})`);
 }
 
-run(dirname(app), "new", app, "--profile", "micro");
+run(dirname(app), "new", app, "--profile", "micro", "--lean");
 run(app, "catalog", "import", catalog, indexPin);
 run(app, "add", "webview", "sqlite", "image", "pipeline", "base64", "localnet",
   ...(gateway ? ["gateway"] : []), ...(effects ? ["photo", "compute", "media"] : []),
   ...(flags.has("--watch") ? ["notify"] : []));
 copyFileSync(join(import.meta.dir, "src/main.rs"), join(app, "src/main.rs"));
 copyFileSync(join(import.meta.dir, "../resources/fixtures/sample.png"), join(app, "src/sample.png"));
-appendFileSync(join(app, "Cargo.toml"), "\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n");
 const features = [...flags].map(flag => flag.slice(2));
 if (features.length) appendFileSync(join(app, "Cargo.toml"),
   `\n[features]\ndefault = ${JSON.stringify(features)}\n${features.map(name => `${name} = []`).join("\n")}\n`);

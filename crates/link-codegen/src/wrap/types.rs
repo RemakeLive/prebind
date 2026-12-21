@@ -7,7 +7,7 @@ use syn::{GenericArgument, Path, PathArguments, ReturnType, Type};
 use crate::{invalid, Case, Definition, DefinitionKind, Payload, Primitive, Shape};
 
 use super::{
-    adapter_item, member, primitive,
+    adapter_bytes, adapter_item, member, primitive,
     scan::{self, Decl, Module},
     unit, AdapterItem, Model,
 };
@@ -149,7 +149,8 @@ impl<'a> Context<'a> {
     }
 
     pub fn adapter_record(&mut self, module: &Module, ty: &Type) -> io::Result<AdapterItem> {
-        let expected = || invalid("expected an unshadowed scalar or a public flat record");
+        let expected =
+            || invalid("expected an unshadowed scalar, Vec<u8>, or a public flat record");
         let Type::Path(ty) = ty else {
             return Err(expected());
         };
@@ -167,7 +168,7 @@ impl<'a> Context<'a> {
         };
         if !(1..=16).contains(&fields.named.len()) {
             return Err(invalid(
-                "adapter records require 1–16 public named scalar fields",
+                "adapter records require 1–16 public named scalar or Vec<u8> fields",
             ));
         }
         let (scope, _) = path.rsplit_once("::").unwrap_or(("", &path));
@@ -178,6 +179,10 @@ impl<'a> Context<'a> {
             crate::identifier(&name)?;
             if name.starts_with("__wrap_") {
                 return Err(invalid("reserved adapter field prefix"));
+            }
+            if adapter_bytes(defined_in, &field.ty) {
+                write!(byte_cost, ".saturating_add(__wrap_value.{name}.len())").unwrap();
+                continue;
             }
             let width = match adapter_item(defined_in, &field.ty)? {
                 Primitive::Bool | Primitive::I8 | Primitive::U8 => "1",

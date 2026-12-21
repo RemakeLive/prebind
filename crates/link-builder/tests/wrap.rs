@@ -5,6 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use link_codegen::{Primitive, Shape};
+
 const CLI: &str = env!("CARGO_BIN_EXE_link-builder");
 const SOURCE: &str = r#"
 #![allow(dead_code)]
@@ -292,12 +294,20 @@ pub fn text() -> impl Iterator<Item = String> {
         _ => "再見".into(),
     })
 }
+fn binary_data(bytes: u32, start: u8) -> Vec<u8> {
+    (0..bytes).map(|i| if i % 2 == 0 { start } else { !start }).collect()
+}
+pub fn binary() -> impl Iterator<Item = Vec<u8>> {
+    [65536, 65537, 0].into_iter().map(|bytes| binary_data(bytes, 0))
+}
 pub mod domain {
     pub mod report {
         #[doc = "Owned progress notice."]
         pub struct Notice {
             #[doc = "Unicode message."]
             pub text: String,
+            #[doc = "Raw payload."]
+            pub payload: Vec<u8>,
             #[doc = "Sequence identifier."]
             pub id: u64,
             #[doc = "Whether work is done."]
@@ -313,10 +323,11 @@ fn notice_text(bytes: u32) -> String {
 pub fn records() -> impl Iterator<Item = crate::domain::report::Notice> {
     (0..3).map(|index| crate::domain::report::Notice {
         text: match index {
-            0 => notice_text(65527),
-            1 => notice_text(65528),
+            0 => notice_text(65525),
+            1 => notice_text(65526),
             _ => "再見".into(),
         },
+        payload: vec![0, 255],
         id: u64::MAX - index,
         done: index == 2,
     })
@@ -331,10 +342,16 @@ pub mod callbacks {
     pub fn text(count: u32, repeats: u32, mut callback: impl FnMut(String)) {
         for _ in 0..count { callback("é".repeat(repeats as usize)); }
     }
+    pub fn binary(count: u32, bytes: u32, mut callback: impl FnMut(Vec<u8>)) {
+        for index in 0..count {
+            callback(super::binary_data(bytes, if index % 2 == 0 { 0 } else { 255 }));
+        }
+    }
     pub fn records(count: u32, bytes: u32, mut callback: impl FnMut(crate::domain::report::Notice)) {
         for index in 0..count {
             callback(crate::domain::report::Notice {
                 text: if bytes == 0 { "café 世界".into() } else { super::notice_text(bytes) },
+                payload: vec![0, 255],
                 id: u64::MAX - u64::from(index),
                 done: index + 1 == count,
             });
@@ -352,7 +369,8 @@ pub fn wrong_item() -> impl Iterator<Item = usize> { 0..3 }
 pub fn borrowed_item() -> impl Iterator<Item = &'static str> { ["borrowed"].into_iter() }
 pub fn borrowed_event(mut cb: impl FnMut(&str)) { cb("borrowed"); }
 pub fn float_item() -> impl Iterator<Item = f64> { [0.0].into_iter() }
-pub fn vec_event(mut cb: impl FnMut(Vec<u8>)) { cb(vec![1]); }
+pub fn vec_event(mut cb: impl FnMut(Vec<u16>)) { cb(vec![1]); }
+pub fn nested_vec() -> impl Iterator<Item = Vec<Vec<u8>>> { std::iter::empty() }
 type Text = String;
 pub fn aliased_item() -> impl Iterator<Item = Text> { ["aliased".into()].into_iter() }
 pub fn nested(mut cb: impl FnMut((u32,))) { cb((1,)); }
@@ -373,6 +391,19 @@ pub mod shadow_items {
     pub fn unshadowed() -> impl Iterator<Item = u8> { [255].into_iter() }
     pub struct ShadowedRecord { pub text: String }
 }
+pub mod shadow_vec {
+    type Vec<T> = Option<T>;
+    pub fn binary() -> impl Iterator<Item = Vec<u8>> { [Some(1)].into_iter() }
+    pub struct Packet { pub bytes: Vec<u8> }
+    pub fn packet(_callback: impl FnMut(Packet)) {}
+}
+pub mod shadow_u8 {
+    #[allow(non_camel_case_types)]
+    type u8 = bool;
+    pub fn binary(_callback: impl FnMut(Vec<u8>)) {}
+    pub struct Packet { pub bytes: Vec<u8> }
+    pub fn packet() -> impl Iterator<Item = Packet> { std::iter::empty() }
+}
 pub mod invalid_records {
     pub type Alias = crate::domain::report::Notice;
     pub use crate::domain::report::Notice as Reexport;
@@ -380,7 +411,8 @@ pub mod invalid_records {
     pub struct Nested { pub value: crate::domain::report::Notice }
     pub struct FloatField { pub value: f32 }
     pub struct AliasedField { pub value: super::Text }
-    pub struct ListField { pub values: Vec<u8> }
+    pub struct ListField { pub values: Vec<u32> }
+    pub struct NestedBlob { pub values: Vec<Vec<u8>> }
     pub struct BorrowedField { pub text: &'static str }
     pub struct ReservedField { pub __wrap_value: bool }
     pub struct Wide {
@@ -396,6 +428,7 @@ pub mod invalid_records {
     pub fn float(_callback: impl FnMut(FloatField)) {}
     pub fn alias_field(_callback: impl FnMut(AliasedField)) {}
     pub fn list() -> impl Iterator<Item = ListField> { std::iter::empty() }
+    pub fn nested_blob(_callback: impl FnMut(NestedBlob)) {}
     pub fn borrowed() -> impl Iterator<Item = BorrowedField> { std::iter::empty() }
     pub fn reserved(_callback: impl FnMut(ReservedField)) {}
     pub fn reserved_path(_callback: impl FnMut(crate::invalid_records::__wrap_nested::Record)) {}
@@ -442,6 +475,11 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--events", "nested"],
         &["--events", "borrowed_event"],
         &["--events", "vec_event"],
+        &["--stream", "nested_vec"],
+        &["--stream", "shadow_vec::binary"],
+        &["--events", "shadow_vec::packet"],
+        &["--events", "shadow_u8::binary"],
+        &["--stream", "shadow_u8::packet"],
         &["--events", "pointer"],
         &["--events", "wrong_result"],
         &["--events", "shadow::fake_callback"],
@@ -455,6 +493,7 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--events", "invalid_records::float"],
         &["--events", "invalid_records::alias_field"],
         &["--stream", "invalid_records::list"],
+        &["--events", "invalid_records::nested_blob"],
         &["--stream", "invalid_records::borrowed"],
         &["--events", "invalid_records::reserved"],
         &["--events", "invalid_records::reserved_path"],
@@ -508,11 +547,15 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             "records",
             "--events",
             "callbacks::records",
+            "--stream",
+            "binary",
+            "--events",
+            "callbacks::binary",
         ],
     )?);
     let provenance = fs::read_to_string(wrapper.join("Link.toml"))?;
-    assert!(provenance.contains(r#"streams = ["explicit", "flags", "records", "sequence", "shadow_items::unshadowed", "signed", "text", "unsigned"]"#));
-    assert!(provenance.contains(r#"events = ["callbacks::emit", "callbacks::flags", "callbacks::records", "callbacks::signed", "callbacks::text", "callbacks::unsigned"]"#));
+    assert!(provenance.contains(r#"streams = ["binary", "explicit", "flags", "records", "sequence", "shadow_items::unshadowed", "signed", "text", "unsigned"]"#));
+    assert!(provenance.contains(r#"events = ["callbacks::binary", "callbacks::emit", "callbacks::flags", "callbacks::records", "callbacks::signed", "callbacks::text", "callbacks::unsigned"]"#));
     let artifact = link_codegen::Artifact::parse(&fs::read(wrapper.join("contract.json"))?)?;
     let mut notices = artifact.types.iter().filter(|def| def.name == "Notice");
     let notice = notices.next().expect("shared Notice DTO");
@@ -521,23 +564,33 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
     let link_codegen::DefinitionKind::Struct(fields) = &notice.kind else {
         panic!("expected Notice struct");
     };
-    for (field, (name, doc)) in fields.iter().zip([
-        ("text", "Unicode message."),
-        ("id", "Sequence identifier."),
-        ("done", "Whether work is done."),
+    for (field, (name, doc, primitive)) in fields.iter().zip([
+        ("text", "Unicode message.", Primitive::String),
+        ("payload", "Raw payload.", Primitive::Bytes),
+        ("id", "Sequence identifier.", Primitive::U64),
+        ("done", "Whether work is done.", Primitive::Bool),
     ]) {
         assert_eq!(field.name, name);
         assert_eq!(field.docs, [doc]);
+        assert_eq!(field.shape, Shape::Primitive(primitive));
     }
-    assert_eq!(fields.len(), 3);
+    assert_eq!(fields.len(), 4);
     for (method, shape) in [
         (
             "records_next",
-            link_codegen::Shape::Optional(Box::new(link_codegen::Shape::Ref(notice.id.clone()))),
+            Shape::Optional(Box::new(Shape::Ref(notice.id.clone()))),
         ),
         (
             "callbacks_records_events",
-            link_codegen::Shape::List(Box::new(link_codegen::Shape::Ref(notice.id.clone()))),
+            Shape::List(Box::new(Shape::Ref(notice.id.clone()))),
+        ),
+        (
+            "binary_next",
+            Shape::Optional(Box::new(Shape::Primitive(Primitive::Bytes))),
+        ),
+        (
+            "callbacks_binary_events",
+            Shape::List(Box::new(Shape::Primitive(Primitive::Bytes))),
         ),
     ] {
         assert_eq!(
@@ -608,24 +661,42 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             assert_eq!(text.next()?.as_deref(), Some("再見"));
             assert_eq!(text.next()?, None);
             text.close()?;
+            let expected = [0, 255].repeat(32768);
+            let mut binary = BinaryStream::open(&mut api)?;
+            let item: link::Bytes = binary.next()?.unwrap();
+            assert_eq!(&item[..], &expected);
+            assert_eq!(binary.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+            assert!(binary.next()?.unwrap().is_empty());
+            assert!(binary.next()?.is_none());
+            binary.close()?;
             let mut records = RecordsStream::open(&mut api)?;
             let first: Notice = records.next()?.unwrap();
-            assert_eq!(first.text, "é".repeat(32763) + "x");
+            assert_eq!(first.text, "é".repeat(32762) + "x");
+            assert_eq!(&first.payload[..], &[0, 255]);
             assert_eq!((first.id, first.done), (u64::MAX, false));
             assert_eq!(records.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
             let after = records.next()?.unwrap();
             assert_eq!((after.text.as_str(), after.id, after.done), ("再見", u64::MAX - 2, true));
+            assert_eq!(&after.payload[..], &[0, 255]);
             assert!(records.next()?.is_none());
             records.close()?;
             let notices: Vec<Notice> = api.callbacks_records_events(2, 0)?;
             assert_eq!(notices.iter().map(|item| (item.text.as_str(), item.id, item.done)).collect::<Vec<_>>(),
                        [("café 世界", u64::MAX, false), ("café 世界", u64::MAX - 1, true)]);
-            let exact = api.callbacks_records_events(2, 32759)?;
+            assert!(notices.iter().all(|item| item.payload.as_ref() == [0, 255]));
+            let exact = api.callbacks_records_events(2, 32757)?;
             assert_eq!(exact.len(), 2);
-            assert!(exact.iter().all(|item| item.text == "é".repeat(16379) + "x"));
-            assert_eq!(api.callbacks_records_events(2, 32760).unwrap_err().to_string(),
+            assert!(exact.iter().all(|item| item.text == "é".repeat(16378) + "x"));
+            assert_eq!(api.callbacks_records_events(2, 32758).unwrap_err().to_string(),
                        "event adapter exceeded 64 KiB of record data");
             assert_eq!(api.callbacks_records_events(1, 0)?[0].text, "café 世界");
+            let blobs: Vec<link::Bytes> = api.callbacks_binary_events(2, 32768)?;
+            assert_eq!(blobs.len(), 2);
+            assert_eq!(&blobs[0][..], &[0, 255].repeat(16384));
+            assert_eq!(&blobs[1][..], &[255, 0].repeat(16384));
+            assert_eq!(api.callbacks_binary_events(2, 32769).unwrap_err().to_string(),
+                       "event adapter exceeded 64 KiB of binary data");
+            assert_eq!(&api.callbacks_binary_events(1, 2)?[0][..], &[0, 255]);
             assert_eq!(api.callbacks_unsigned_events()?, [u64::MAX]);
             assert_eq!(api.callbacks_signed_events()?, [i16::MIN, -1]);
             assert_eq!(api.callbacks_flags_events()?, [false, true]);

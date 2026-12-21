@@ -648,17 +648,17 @@ impl Model {
             let (params, args, _) = arguments(context, module, &owned, None, false)?;
             let separation = if args.is_empty() { "" } else { ", " };
             let (byte_counter, check_bytes) = if let Some(cost) = &item.byte_cost {
-                let text = if item.shape == primitive(Primitive::String) {
-                    " of text"
-                } else {
-                    " of record data"
+                let kind = match item.shape {
+                    Shape::Primitive(Primitive::String) => "text",
+                    Shape::Primitive(Primitive::Bytes) => "binary data",
+                    _ => "record data",
                 };
                 (
                     "let mut __wrap_bytes = 0usize;",
                     format!(
                         "__wrap_bytes = __wrap_bytes.saturating_add({cost});
                          if __wrap_bytes > {MAX_ADAPTER_BYTES} {{
-                             __wrap_error = Some(\"event adapter exceeded 64 KiB{text}\");
+                             __wrap_error = Some(\"event adapter exceeded 64 KiB of {kind}\");
                              return;
                          }}"
                     ),
@@ -931,7 +931,7 @@ fn adapter_item(module: &Module, ty: &Type) -> io::Result<Primitive> {
         .filter(|_| path.qself.is_none())
         .map(ToString::to_string)
         .ok_or_else(unsupported)?;
-    if module.glob || module.bindings.contains(&name) {
+    if adapter_shadowed(module, &name) {
         return Err(unsupported());
     }
     match Primitive::parse(&name) {
@@ -951,6 +951,33 @@ fn adapter_item(module: &Module, ty: &Type) -> io::Result<Primitive> {
     }
 }
 
+fn adapter_shadowed(module: &Module, name: &str) -> bool {
+    module.glob || module.bindings.contains(name) || module.bindings.contains(&format!("r#{name}"))
+}
+
+fn adapter_bytes(module: &Module, ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    if path.qself.is_some()
+        || path.path.leading_colon.is_some()
+        || path.path.segments.len() != 1
+        || adapter_shadowed(module, "Vec")
+    {
+        return false;
+    }
+    let segment = &path.path.segments[0];
+    if segment.ident != "Vec" {
+        return false;
+    }
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return false;
+    };
+    args.colon2_token.is_none()
+        && args.args.len() == 1
+        && matches!(args.args.first(), Some(GenericArgument::Type(item)) if adapter_item(module, item).is_ok_and(|scalar| scalar == Primitive::U8))
+}
+
 fn adapter_plan(context: &mut Context<'_>, module: &Module, ty: &Type) -> io::Result<AdapterItem> {
     if let Ok(item) = adapter_item(module, ty) {
         let shape = primitive(item);
@@ -959,6 +986,13 @@ fn adapter_plan(context: &mut Context<'_>, module: &Module, ty: &Type) -> io::Re
             shape,
             converted: "__wrap_value".into(),
             byte_cost: (item == Primitive::String).then(|| "__wrap_value.len()".into()),
+        })
+    } else if adapter_bytes(module, ty) {
+        Ok(AdapterItem {
+            shape: primitive(Primitive::Bytes),
+            source_type: "::std::vec::Vec<u8>".into(),
+            converted: "::link::Bytes(__wrap_value)".into(),
+            byte_cost: Some("__wrap_value.len()".into()),
         })
     } else {
         context.adapter_record(module, ty)
@@ -1118,5 +1152,36 @@ mod tests {
             assert!(adapter_item(&module, &ty).is_err(), "{unsupported}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn adapter_blobs_are_exactly_bare_unshadowed_byte_vectors() {
+        let mut module = Module::default();
+        let bytes = syn::parse_str("Vec<u8>").unwrap();
+        assert!(adapter_bytes(&module, &bytes));
+        for unsupported in [
+            "Vec",
+            "Vec<u16>",
+            "Vec<Vec<u8>>",
+            "Vec<u8, A>",
+            "Vec<&u8>",
+            "Vec::<u8>",
+            "::Vec<u8>",
+            "std::vec::Vec<u8>",
+            "Vec<std::primitive::u8>",
+            "<T as Trait>::Vec<u8>",
+            "&[u8]",
+            "Bytes",
+        ] {
+            let ty = syn::parse_str(unsupported).unwrap();
+            assert!(!adapter_bytes(&module, &ty), "{unsupported}");
+        }
+        for shadowed in ["Vec", "u8", "r#Vec", "r#u8"] {
+            module.bindings.insert(shadowed.into());
+            assert!(!adapter_bytes(&module, &bytes), "{shadowed}");
+            module.bindings.clear();
+        }
+        module.glob = true;
+        assert!(!adapter_bytes(&module, &bytes));
     }
 }

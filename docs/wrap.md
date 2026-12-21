@@ -68,24 +68,27 @@ owned parameters returning `impl Iterator<Item = T>` (or the
 without pulling an item, `name_next` advances once and returns `None` at
 EOF, and `name_close` releases the resource. Use explicit close; stale IDs
 are call errors. The pool bounds the number of open streams, not the
-iterator's own memory or execution time. A string or record larger than
-64 KiB returns a call error and is consumed; the next call can continue.
+iterator's own memory or execution time. A string, byte vector, or record
+larger than 64 KiB returns a call error and is consumed; the next call can
+continue.
 
 `--events` accepts a unit-returning function with supported owned
 parameters followed by `callback: impl FnMut(T)`. `name_events` collects
 values in callback order and returns one `Vec<T>`. More than 1,024 events
-or more than 64 KiB of string or record data across the batch returns a call error,
-not a partial list. This synchronous adapter cannot preempt a producer or
-roll back its effects.
+or more than 64 KiB of string, binary, or record data across the batch
+returns a call error, not a partial list. This synchronous adapter cannot
+preempt a producer or roll back its effects.
 
 For either adapter, `T` may be an unshadowed bare `bool`, `i8`, `i16`,
-`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, or owned `String`. It may also be
-a directly named public struct with 1–16 public named fields of those same
-scalar types. Generated bindings preserve the record's name, documentation,
-and field order. The budget counts UTF-8 string bytes and each record
-scalar's fixed byte width (one byte for `bool`), not serialization
-overhead. Aliases, imported names, nested records, borrowed values,
-collections, tuples, floats, and pointer-sized integers are not supported.
+`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, owned `String`, or `Vec<u8>`.
+It may also be a directly named public struct with 1–16 public named fields
+of those same types. Generated bindings preserve the record's name,
+documentation, and field order, and expose `Vec<u8>` as `link::Bytes`,
+not as a list of integers. The budget counts UTF-8 string bytes, raw bytes,
+and each record scalar's fixed byte width (one byte for `bool`), not
+serialization overhead. Aliases, imported names, nested records, borrowed
+values, other collections, tuples, floats, and pointer-sized integers are
+not supported.
 Neither option accepts conditional declarations,
 shadowed traits, borrowed inputs, extra bounds, generic functions, or
 conflicts with another adapter for the same path.

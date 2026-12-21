@@ -74,6 +74,7 @@ mod contract;
 #[cfg(feature = "distribution")]
 pub mod distribution;
 mod metrics;
+#[cfg(feature = "mux")]
 pub mod mux;
 mod process;
 mod registry;

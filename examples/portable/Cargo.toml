@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-link = { path = "../../crates/link" }
+link = { path = "../../crates/link", features = ["mux"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

@@ -8,6 +8,7 @@ publish = false
 default = ["macros", "distribution"]
 macros = ["dep:link-macros"]
 distribution = []
+mux = []
 
 [dependencies]
 base64-simd = "=0.8.0"

@@ -50,6 +50,15 @@ IDs, and generated `*_many` batches. The handshake and dynamic calls still use
 JSON. See the [contract guide](docs/contracts.md) for wire types and error
 semantics. A pin identifies the artifact; it does not sandbox it.
 
+The `link` crate enables `macros` (typed bindings) and `distribution`
+(installed provider support) by default. To use [multiplexed IPC](docs/mux.md),
+enable the non-default `mux` feature in both the provider and client:
+
+```toml
+[dependencies]
+link = { path = "path/to/linux-link/crates/link", features = ["mux"] }
+```
+
 ## Pick the deployment boundary
 
 | Option | Status and use |
@@ -73,7 +82,7 @@ separate, import-free probe, not a general provider loader.
   typed SQLite history, and optional live module replacement.
 - **Async and live state:** [`link-live`](docs/live.md) adds a worker for
   generated clients, [typed pull-based IPC streams](docs/streams.md),
-  [opt-in multiplexed IPC](docs/mux.md), [bounded bulk transfers](docs/bulk.md), and
+  [bounded bulk transfers](docs/bulk.md), and
   [named modular reload](docs/modules.md) over pinned providers. Run
   `cargo link dev modules examples/live/modules.toml --once` for a Rust-only
   run. Without `--once` it watches edits and builds in the background;

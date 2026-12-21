@@ -1,8 +1,15 @@
 # Multiplexed Rust IPC
 
-Multiplexing is separate from standard and Lite process IPC. Both ends opt
-in explicitly: `link::mux::serve` and `link::mux::Pool::spawn`. Passing a
-standard provider to `Pool` fails negotiation; the pool never falls back.
+Multiplexing is separate from standard and Lite process IPC. Enable the
+non-default `mux` feature in both the provider and the client:
+
+```toml
+[dependencies]
+link = { path = "path/to/linux-link/crates/link", features = ["mux"] }
+```
+
+Both ends also opt in at runtime: `link::mux::serve` and `link::mux::Pool::spawn`.
+Passing a standard provider to `Pool` fails negotiation; the pool never falls back.
 Standard clients and providers still use the original protocol 2 hello.
 
 ## Serve

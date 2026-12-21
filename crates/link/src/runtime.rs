@@ -25,6 +25,7 @@ enum Backend {
     InvalidLocal(io::Error),
     Remote(Remote<RuntimeMetrics>),
     Binary(Box<dyn BinaryTransport>),
+    #[cfg(feature = "mux")]
     Multiplexed(Box<dyn BinaryTransport>),
     Closed,
 }
@@ -125,6 +126,7 @@ impl Runtime {
         Ok(Self::new(contract, Backend::Binary(Box::new(transport))))
     }
 
+    #[cfg(feature = "mux")]
     pub(crate) fn from_mux(contract: Contract, transport: impl BinaryTransport + 'static) -> Self {
         Self::new(contract, Backend::Multiplexed(Box::new(transport)))
     }
@@ -226,6 +228,7 @@ impl Runtime {
             Backend::Binary(transport) => transport
                 .exchange(&self.request)
                 .map(|reply| self.reply = reply),
+            #[cfg(feature = "mux")]
             Backend::Multiplexed(transport) => {
                 self.reply = transport.exchange(&self.request)?;
                 Ok(())
@@ -245,7 +248,9 @@ impl Runtime {
             Err(error) => {
                 match &mut self.backend {
                     Backend::Remote(remote) => remote.stop(false),
-                    Backend::Binary(_) | Backend::Multiplexed(_) => self.backend = Backend::Closed,
+                    Backend::Binary(_) => self.backend = Backend::Closed,
+                    #[cfg(feature = "mux")]
+                    Backend::Multiplexed(_) => self.backend = Backend::Closed,
                     _ => {}
                 }
                 Err(error)
@@ -262,7 +267,13 @@ impl Runtime {
         if let Backend::InvalidLocal(error) = &self.backend {
             return Err(invalid(error.to_string()));
         }
-        if let Backend::Binary(_) | Backend::Multiplexed(_) = &self.backend {
+        let typed_only = match &self.backend {
+            Backend::Binary(_) => true,
+            #[cfg(feature = "mux")]
+            Backend::Multiplexed(_) => true,
+            _ => false,
+        };
+        if typed_only {
             return Err(io::Error::new(
                 ErrorKind::Unsupported,
                 "dynamic calls are not available on this transport",
@@ -271,7 +282,9 @@ impl Runtime {
         let method = check_input(&self.contract, name, &args)?;
         match &mut self.backend {
             Backend::InvalidLocal(error) => Err(invalid(error.to_string())),
-            Backend::Binary(_) | Backend::Multiplexed(_) => Err(ErrorKind::Unsupported.into()),
+            Backend::Binary(_) => Err(ErrorKind::Unsupported.into()),
+            #[cfg(feature = "mux")]
+            Backend::Multiplexed(_) => Err(ErrorKind::Unsupported.into()),
             Backend::Closed => Err(ErrorKind::BrokenPipe.into()),
             Backend::Local(service) => {
                 let mut measured = self.metrics.as_ref().map(RuntimeMetrics::begin);

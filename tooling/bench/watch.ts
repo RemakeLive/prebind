@@ -5,19 +5,21 @@ import { resolve } from "node:path";
 
 const [cli, catalog, pin, mode, ...extra] = Bun.argv.slice(2);
 const compare = mode === "--compare-cli";
+const leanCompare = mode === "--lean-compare";
 const leanMatrix = mode === "--lean-matrix";
-if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || (compare ? extra.length !== 1 || !extra[0] : extra.length) ||
-    !compare && !leanMatrix &&
+const secondCli = compare || leanCompare;
+if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || (secondCli ? extra.length !== 1 || !extra[0] : extra.length) ||
+    !secondCli && !leanMatrix &&
     (mode && !["--turbo-matrix", "--digest-matrix", "--direct-matrix", "--session-matrix", "--cranelift-matrix"].includes(mode)))
-  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix|--session-matrix|--cranelift-matrix|--lean-matrix|--compare-cli SECOND_CLI]");
+  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix|--session-matrix|--cranelift-matrix|--lean-matrix|--compare-cli SECOND_CLI|--lean-compare SECOND_CLI]");
 const session = mode === "--session-matrix";
 const codegen = mode === "--cranelift-matrix";
-const isolated = session || codegen || compare || leanMatrix || mode === "--direct-matrix";
+const isolated = session || codegen || compare || leanCompare || leanMatrix || mode === "--direct-matrix";
 const dir = mkdtempSync(resolve(isolated ? tmpdir() : "target", "watch-"));
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", RUSTC_WRAPPER: "",
   LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: isolated ? undefined : "0" };
 let compiler: string | undefined;
-if (leanMatrix) {
+if (leanMatrix || leanCompare) {
   const version = Bun.spawnSync(["rustc", "-vV"], { env });
   if (!version.success) throw Error(version.stderr.toString());
   compiler = version.stdout.toString().trim();
@@ -35,13 +37,14 @@ if (codegen || compare) {
   if (!version.success) throw Error(version.stderr.toString());
   compiler = version.stdout.toString().trim();
 }
-const binaries = compare ? await Promise.all([cli, extra[0]].map(async path =>
+const binaries = secondCli ? await Promise.all([cli, extra[0]].map(async path =>
   new Bun.CryptoHasher("sha256").update(await Bun.file(path).arrayBuffer()).digest("hex"))) : undefined;
 if (binaries && binaries[0] === binaries[1]) throw Error("expected different CLI binaries");
 const rows = [];
 // Reverse the second pass so each configuration has the same mean run position.
 // Bits: Forge, Turbo, direct, auto, persistent, Cranelift, second CLI, lean.
-const order = leanMatrix ? [10, 138, 138, 10, 138, 10, 10, 138] :
+const order = leanCompare ? [138, 202, 202, 138, 202, 138, 138, 202] :
+  leanMatrix ? [10, 138, 138, 10, 138, 10, 10, 138] :
   compare ? [2, 66, 66, 2, 66, 2, 2, 66] :
   codegen ? [2, 34, 34, 2, 34, 2, 2, 34] :
   session ? [2, 3, 6, 10, 26, 26, 10, 6, 3, 2] :
@@ -64,7 +67,7 @@ for (const [i, variant] of order.entries()) {
     if (!p.success) throw Error(p.stderr.toString());
   }
   link("new", cwd, "--profile", "micro", ...(lean ? ["--lean"] : []));
-  if (!leanMatrix && (mode === "--digest-matrix" || isolated))
+  if (!leanMatrix && !leanCompare && (mode === "--digest-matrix" || isolated))
     appendFileSync(`${cwd}/Cargo.toml`, '\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n');
   link("catalog", "import", resolve(catalog), pin);
   link("add", "sqlite");
@@ -143,6 +146,6 @@ fn main() -> link::Result<()> {
         sum > t.total_us || t.total_us - sum >= stages.length)
       throw Error(`inconsistent stage profile for launch ${n}: ${JSON.stringify(t)}`);
   }
-  rows.push({ forge, turbo, ...(direct && { direct }), ...(session && { auto, persist }), ...(codegen && { cranelift }), ...(compare && { candidate }), ...(leanMatrix && { auto, lean }), editsMs, launches: timings });
+  rows.push({ forge, turbo, ...(direct && { direct }), ...(session && { auto, persist }), ...(codegen && { cranelift }), ...(secondCli && { candidate }), ...((leanMatrix || leanCompare) && { auto, lean }), editsMs, launches: timings });
 }
 console.log(JSON.stringify({ pin, mode, compiler, binaries, rows }, null, 2));

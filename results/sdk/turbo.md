@@ -57,6 +57,28 @@ graph and recomputes every pin. The median outside interval with Forge and
 Turbo fell to 50.10 ms. This experiment does not apply to `fast-pin`,
 which uses a different digest implementation.
 
+## Session compiler probe cache
+
+Micro Lean `dev --backend auto --turbo` spawns `rustc -vV` once in
+`prepare` and again in `select` on every edit. Caching that probe for the
+watcher session, invalidated when the resolved `rustc` executable changes
+path, size, or modification time, removed both spawns. Four fresh watchers
+per CLI and five verified SQLite edits per watcher (ABBA BAAB order, stable
+Rust 1.100.1, same Candle/Vision catalog):
+
+| CLI | Prepare (ms) | Select (ms) | Build (ms) | Edit to result (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Before (`single-pass-stage-sdk`) | 13.0 | 15.6 | 191.7 | 327.0 |
+| After (`toolchain-probe-sdk`) | 0.3 | 2.1 | 182.6 | 288.3 |
+
+Median edit-to-result fell 12%, and the fastest edit was 264 ms. An
+explicit `RUSTC` override still runs both probes per rebuild.
+[Raw results](watch-toolchain-probe.json).
+
+```sh
+bun tooling/bench/watch.ts "$OLD_SDK/bin/cargo-link" "$CATALOG" "$PIN" --lean-compare "$NEW_SDK/bin/cargo-link"
+```
+
 ## Single-pass buffered staging
 
 Replacing the separate source-hash pass and 8 KiB `std::io::copy` in

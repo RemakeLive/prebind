@@ -11,7 +11,7 @@ use std::sync::{
     mpsc, Arc, Mutex,
 };
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::{Event, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
@@ -290,8 +290,11 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
     });
     let mut child = None;
     let mut staged = None;
-    let mut metadata_cache = opts.turbo.then(MetadataCache::default);
-    let mut direct = direct::Session::default();
+    let mut state = SessionState {
+        metadata_cache: opts.turbo.then(MetadataCache::default),
+        toolchain: Toolchain::default(),
+        direct: direct::Session::default(),
+    };
     let mut broker = broker::Broker::default();
     loop {
         match receive.recv_timeout(tick) {
@@ -319,8 +322,7 @@ pub(crate) fn dev(args: &[OsString]) -> io::Result<()> {
                 &manifest,
                 &target,
                 storage.path(),
-                metadata_cache.as_mut(),
-                &mut direct,
+                &mut state,
                 started,
             );
             if done.load(Ordering::Acquire) {
@@ -432,6 +434,121 @@ impl MetadataCache {
         }
         Ok((metadata, false))
     }
+}
+
+struct SessionState {
+    metadata_cache: Option<MetadataCache>,
+    toolchain: Toolchain,
+    direct: direct::Session,
+}
+
+#[derive(Default)]
+struct Toolchain {
+    probe: Option<Probe>,
+}
+
+struct Probe {
+    key: ToolKey,
+    host: String,
+    version: Vec<u8>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ToolKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Toolchain {
+    /// Reuse one `rustc -vV` probe while the resolved default compiler is unchanged.
+    ///
+    /// An explicit `RUSTC` override still runs the host and input probes on every
+    /// rebuild so both keep their previous sources.
+    fn probe(&mut self, root: &Path) -> io::Result<(String, Vec<u8>)> {
+        let default = std::env::var_os("RUSTC").is_none_or(|value| value.is_empty());
+        if default {
+            if let Some(probe) = &self.probe {
+                if tool_key().is_some_and(|key| probe.key == key) {
+                    return Ok((probe.host.clone(), probe.version.clone()));
+                }
+            }
+        }
+        let output = if default {
+            build::tool("rustc", "RUSTC").arg("-vV").output()?
+        } else {
+            let host = build::host()?;
+            if host != link::distribution::TARGET {
+                return Err(invalid("builder target differs from rustc host"));
+            }
+            let output = Command::new("rustc")
+                .current_dir(root)
+                .arg("-vV")
+                .output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!(
+                    "rustc -vV failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )));
+            }
+            return Ok((host, output.stdout));
+        };
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "rustc -vV failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+        let host =
+            build::host_from(std::str::from_utf8(&output.stdout).map_err(io::Error::other)?)?;
+        if host != link::distribution::TARGET {
+            return Err(invalid("builder target differs from rustc host"));
+        }
+        if let Some(key) = tool_key() {
+            self.probe = Some(Probe {
+                key,
+                host: host.clone(),
+                version: output.stdout.clone(),
+            });
+        }
+        Ok((host, output.stdout))
+    }
+}
+
+fn tool_key() -> Option<ToolKey> {
+    let path = resolve_tool(Path::new("rustc"))?;
+    let metadata = fs::metadata(&path).ok()?;
+    Some(ToolKey {
+        path,
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+fn resolve_tool(name: &Path) -> Option<PathBuf> {
+    let candidate = if name.components().count() > 1 || name.is_absolute() {
+        name.to_path_buf()
+    } else {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path).find_map(|directory| {
+            if directory.as_os_str().is_empty() {
+                return None;
+            }
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            #[cfg(windows)]
+            {
+                let with_extension = candidate.with_extension("exe");
+                if with_extension.is_file() {
+                    return Some(with_extension);
+                }
+            }
+            None
+        })?
+    };
+    candidate.canonicalize().ok()
 }
 
 fn single_package(metadata: &link::Value, project: &install::Project) -> bool {
@@ -555,17 +672,18 @@ fn candidate(
     manifest: &Path,
     target: &Path,
     storage: &Path,
-    metadata_cache: Option<&mut MetadataCache>,
-    direct: &mut direct::Session,
+    state: &mut SessionState,
     started: Instant,
 ) -> io::Result<Candidate> {
     let mut project = install::Project::open(manifest)?;
-    let (metadata, metadata_hit) = match metadata_cache {
+    let (metadata, metadata_hit) = match state.metadata_cache.as_mut() {
         Some(cache) => cache.load(&project)?,
         None => (Arc::new(install::cargo_metadata(&project)?), false),
     };
     project.set_dev_metadata(metadata);
-    let host = install::current_host()?;
+    let (host, version) = state
+        .toolchain
+        .probe(manifest.parent().expect("manifest parent"))?;
     let prepared = Instant::now();
     let lock = install::ensure_open(&project, &host)?;
     let verified = Instant::now();
@@ -587,16 +705,17 @@ fn candidate(
     let inputs = opts
         .backend
         .direct()
-        .then(|| direct::Inputs::prepare(&project, &host));
+        .then(|| direct::Inputs::prepare(&project, &host, &version));
     drop(project);
     let selected = Instant::now();
     let (source, backend) = if let Some(inputs) = inputs {
-        direct.compile(
+        state.direct.compile(
             direct::Build {
                 manifest,
                 target,
                 storage,
                 host: &host,
+                version: &version,
                 bin: &bin,
                 persistent: !persistence.is_empty(),
             },
@@ -891,6 +1010,23 @@ mod tests {
         assert!(!hit()?);
         assert!(tracked(&root, &root.join("rust-toolchain")));
         assert!(tracked(&root, &root.join("rust-toolchain.toml")));
+        Ok(())
+    }
+
+    #[test]
+    fn toolchain_probe_reuses_the_default_compiler_probe() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut toolchain = Toolchain::default();
+        let (host, version) = toolchain.probe(&root)?;
+        assert_eq!(host, link::distribution::TARGET);
+        assert!(!version.is_empty());
+        let default = std::env::var_os("RUSTC").is_none_or(|value| value.is_empty());
+        assert_eq!(toolchain.probe.is_some(), default);
+        let (again_host, again_version) = toolchain.probe(&root)?;
+        assert_eq!(again_host, host);
+        assert_eq!(again_version, version);
+        assert!(resolve_tool(Path::new("rustc")).is_some());
         Ok(())
     }
 }

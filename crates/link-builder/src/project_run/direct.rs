@@ -111,7 +111,7 @@ fn unsupported(reason: &str) -> io::Error {
 pub(super) struct Inputs([u8; 32]);
 
 impl Inputs {
-    pub(super) fn prepare(project: &Project, host: &str) -> io::Result<Self> {
+    pub(super) fn prepare(project: &Project, host: &str, version: &[u8]) -> io::Result<Self> {
         let metadata = project.dev_metadata();
         let bin_only = metadata["packages"][0]["targets"].as_array().is_some_and(
             |targets| matches!(targets.as_slice(), [bin] if bin["kind"] == link::json!(["bin"])),
@@ -119,10 +119,10 @@ impl Inputs {
         if !single_package(metadata, project) || !bin_only {
             return Err(unsupported("projects without one conventional bin"));
         }
-        Self::read(project, host)
+        Self::read(project, host, version)
     }
 
-    fn read(project: &Project, host: &str) -> io::Result<Self> {
+    fn read(project: &Project, host: &str, version: &[u8]) -> io::Result<Self> {
         let root = &project.root;
         let mut hash = Sha256::new();
         hash_input(&mut hash, Some(&metadata_key(project)?));
@@ -223,18 +223,12 @@ impl Inputs {
             );
             tree(&crate_dir.join("src"), Some(&mut hash), &mut 512, 0)?;
         }
-        let version = Command::new("rustc")
-            .current_dir(root)
-            .arg("-vV")
-            .output()?;
-        if !version.status.success()
-            || version.stdout.len() > 4096
-            || build::host_from(std::str::from_utf8(&version.stdout).map_err(io::Error::other)?)?
-                != host
+        if version.len() > 4096
+            || build::host_from(std::str::from_utf8(version).map_err(io::Error::other)?)? != host
         {
             return Err(unsupported("mismatched rustc toolchains"));
         }
-        for bytes in [host.as_bytes(), &version.stdout] {
+        for bytes in [host.as_bytes(), version] {
             hash_input(&mut hash, Some(bytes));
         }
         Ok(Self(hash.finalize().into()))
@@ -411,6 +405,7 @@ pub(super) struct Build<'a> {
     pub target: &'a Path,
     pub storage: &'a Path,
     pub host: &'a str,
+    pub version: &'a [u8],
     pub bin: &'a str,
     pub persistent: bool,
 }
@@ -477,7 +472,7 @@ impl Session {
         let file = directory.path().join(RECORD);
         let source = paths.cargo(&target, build::Profile::Capture(&file))?;
         let post = Project::open(paths.manifest)?;
-        if Inputs::read(&post, paths.host)? != inputs {
+        if Inputs::read(&post, paths.host, paths.version)? != inputs {
             return Err(invalid(
                 "direct compiler inputs changed during Cargo capture",
             ));

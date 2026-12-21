@@ -60,7 +60,7 @@ pub(crate) fn write_frame(writer: &mut impl Write, binary: bool, body: &[u8]) ->
     writer.flush()
 }
 
-pub(crate) fn spawn_pinned(path: &Path, pin: &str) -> Result<Child> {
+pub(crate) fn spawn_pinned(path: &Path, pin: &str, address_space: Option<u64>) -> Result<Child> {
     if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -74,10 +74,29 @@ pub(crate) fn spawn_pinned(path: &Path, pin: &str) -> Result<Child> {
             "executable pin mismatch or non-file",
         ));
     }
-    Command::new(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
+    let mut command = match address_space {
+        None => Command::new(&path),
+        Some(0) => return Err(ErrorKind::InvalidInput.into()),
+        #[cfg(target_os = "linux")]
+        Some(u64::MAX) => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "address-space limit must be finite",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        Some(bytes) => {
+            let mut command = Command::new("/usr/bin/prlimit");
+            command
+                .arg(format!("--as={bytes}:{bytes}"))
+                .arg("--")
+                .arg(&path);
+            command
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(_) => return Err(ErrorKind::Unsupported.into()),
+    };
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
 }
 
 pub(crate) fn reap(mut child: Child, grace: Duration) {
@@ -132,11 +151,16 @@ impl<T: Write, M: Meter> Write for Metered<'_, T, M> {
 }
 
 impl<M: Meter> Remote<M> {
-    pub(crate) fn spawn(path: &Path, pin: &str, timeout: Duration) -> Result<Self> {
+    pub(crate) fn spawn(
+        path: &Path,
+        pin: &str,
+        timeout: Duration,
+        address_space: Option<u64>,
+    ) -> Result<Self> {
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
             return Err(io::Error::new(ErrorKind::InvalidInput, "invalid timeout"));
         }
-        let mut child = spawn_pinned(path, pin)?;
+        let mut child = spawn_pinned(path, pin, address_space)?;
         let mut input = child.stdin.take().expect("piped stdin");
         let mut output = child.stdout.take().expect("piped stdout");
         let (request_tx, request_rx) = mpsc::sync_channel::<Exchange<M>>(1);

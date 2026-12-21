@@ -106,7 +106,7 @@ impl Runtime {
     /// Check the explicit executable pin, then start the process with ordinary OS permissions.
     /// The deadline covers blocking pipe writes and reads. A pin is not a sandbox.
     pub fn spawn(path: &Path, pin: &str, timeout: std::time::Duration) -> Result<Self> {
-        let mut remote = Remote::spawn(path, pin, timeout)?;
+        let mut remote = Remote::spawn(path, pin, timeout, None)?;
         let hello = (|| {
             let Packet::Json(reply) = remote.receive()? else {
                 return Err(invalid("expected a protocol hello"));

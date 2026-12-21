@@ -462,7 +462,7 @@ impl Pipes {
         inbox: Arc<Inbox>,
         counters: Arc<Counters>,
     ) -> Result<(Self, Hello, u16, Vec<bool>)> {
-        let mut child = process::spawn_pinned(path, pin)?;
+        let mut child = process::spawn_pinned(path, pin, None)?;
         let mut input = child.stdin.take().expect("piped mux stdin");
         let mut output = child.stdout.take().expect("piped mux stdout");
         let (tx, writes) = mpsc::sync_channel(config.inflight * 2);

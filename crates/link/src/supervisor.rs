@@ -21,6 +21,7 @@ pub struct Supervisor {
     required: Contract,
     timeout: Duration,
     policy: RestartPolicy,
+    address_space: Option<u64>,
     generation: u64,
     attempts: u32,
     last_attempt: Option<Instant>,
@@ -31,9 +32,42 @@ impl Supervisor {
     pub fn spawn(
         path: &Path,
         pin: &str,
+        required: Contract,
+        timeout: Duration,
+        policy: RestartPolicy,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(path, pin, required, timeout, policy, None)
+    }
+
+    /// Launch the pinned provider and every replacement through Linux `/usr/bin/prlimit`
+    /// with equal soft and hard virtual address-space limits. This is not a sandbox.
+    /// Zero and the unlimited sentinel are invalid limits. Non-Linux hosts do not
+    /// support address-space limits.
+    pub fn spawn_limited(
+        path: &Path,
+        pin: &str,
+        required: Contract,
+        timeout: Duration,
+        policy: RestartPolicy,
+        address_space_bytes: u64,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(
+            path,
+            pin,
+            required,
+            timeout,
+            policy,
+            Some(address_space_bytes),
+        )
+    }
+
+    fn spawn_inner(
+        path: &Path,
+        pin: &str,
         mut required: Contract,
         timeout: Duration,
         policy: RestartPolicy,
+        address_space: Option<u64>,
     ) -> io::Result<Self> {
         required.normalize()?;
         let path = if path.is_absolute() {
@@ -41,7 +75,7 @@ impl Supervisor {
         } else {
             std::env::current_dir()?.join(path)
         };
-        let runtime = Runtime::spawn(&path, pin, timeout)?;
+        let runtime = Runtime::spawn_with_limit(&path, pin, timeout, address_space)?;
         runtime.require(required.clone())?;
         Ok(Self {
             runtime: Some(runtime),
@@ -50,6 +84,7 @@ impl Supervisor {
             required,
             timeout,
             policy,
+            address_space,
             generation: 1,
             attempts: 0,
             last_attempt: None,
@@ -167,7 +202,8 @@ impl Supervisor {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("provider generation exhausted"))?;
         drop(self.runtime.take());
-        let runtime = Runtime::spawn(&self.path, &self.pin, self.timeout)?;
+        let runtime =
+            Runtime::spawn_with_limit(&self.path, &self.pin, self.timeout, self.address_space)?;
         runtime.require(self.required.clone())?;
         self.runtime = Some(runtime);
         self.generation = generation;

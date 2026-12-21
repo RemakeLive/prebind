@@ -34,6 +34,23 @@ lost its connection may already have committed its side effects. The
 supervisor does not sandbox the provider, discover alternate pins, or
 provide exactly-once execution.
 
+## Linux address-space limit
+
+Use `Supervisor::spawn_limited(exe, pin, required, timeout, policy, bytes)`
+to set both the soft and hard virtual address-space limits on a pinned
+provider. The same limit applies to every replacement, including an
+automatic retry. Link checks the executable pin first and invokes the
+trusted util-linux `/usr/bin/prlimit` by absolute path on Linux. If the
+tool is missing or cannot apply the limit, startup fails rather than
+launching without the limit. Non-Linux platforms do not support this
+option. Zero and the unlimited sentinel are not valid limits.
+
+The limit constrains virtual address space, not resident memory (RSS).
+Even a provider with a small RSS may need substantial address space for
+its libraries, thread stacks, or mappings; too low a limit can prevent
+startup. This is not a sandbox and does not change what the executable
+is otherwise permitted to do.
+
 ## Caller-driven probes and retry
 
 If the provider advertises a reviewed `ping` method with no arguments and a

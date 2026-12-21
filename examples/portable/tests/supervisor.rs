@@ -41,6 +41,60 @@ fn copy(dir: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn limited_sessions_keep_the_same_soft_and_hard_limits_after_restart() -> io::Result<()> {
+    const LIMIT: u64 = 536_870_912;
+    let source = fixture();
+    let pin = link::digest(source)?;
+    let policy = RestartPolicy {
+        max_restarts: 1,
+        cooldown: Duration::from_secs(60),
+    };
+    let spawn =
+        |pin, limit| Supervisor::spawn_limited(source, pin, contract(), TIMEOUT, policy, limit);
+    for invalid_limit in [0, u64::MAX] {
+        assert_eq!(
+            spawn(&pin, invalid_limit).err().unwrap().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    let wrong_pin = "0".repeat(64);
+    assert_eq!(
+        spawn(&wrong_pin, LIMIT).err().unwrap().kind(),
+        ErrorKind::PermissionDenied
+    );
+    let mut supervisor = spawn(&pin, LIMIT)?;
+    let assert_limits = |runtime: &mut link::Runtime| -> io::Result<()> {
+        let pid = runtime.provider_pid().expect("fixture is running");
+        let limits = fs::read_to_string(format!("/proc/{pid}/limits"))?;
+        let limits = limits
+            .lines()
+            .find_map(|line| line.strip_prefix("Max address space"))
+            .expect("kernel exposes the virtual address-space limit");
+        assert!(limits
+            .split_ascii_whitespace()
+            .eq(["536870912", "536870912", "bytes"]));
+        Ok(())
+    };
+    supervisor.with(|runtime, generation| {
+        assert_eq!(generation, 1);
+        assert_limits(runtime)
+    })?;
+    supervisor.restart()?;
+    assert_eq!(supervisor.generation(), 2);
+    supervisor.with_idempotent_retry(|runtime, generation| {
+        assert_limits(runtime)?;
+        match generation {
+            2 => runtime.call("terminate", json!({})),
+            3 => runtime.call("ping", json!({})),
+            _ => panic!("unexpected session generation"),
+        }
+    })?;
+    assert_eq!(supervisor.generation(), 3);
+    Ok(())
+}
+
 #[test]
 fn loss_is_never_replayed_and_a_new_generation_has_no_old_session_state() -> io::Result<()> {
     let source = fixture();

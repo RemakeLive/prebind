@@ -57,7 +57,16 @@ impl Runtime {
     /// private locations between hashing and launch. This is not a sandbox.
     /// The timeout applies separately to the handshake and each call's pipe I/O.
     pub fn spawn(path: &Path, pin: &str, timeout: Duration) -> Result<Self> {
-        let mut remote = Remote::spawn(path, pin, timeout)?;
+        Self::spawn_with_limit(path, pin, timeout, None)
+    }
+
+    pub(crate) fn spawn_with_limit(
+        path: &Path,
+        pin: &str,
+        timeout: Duration,
+        address_space: Option<u64>,
+    ) -> Result<Self> {
+        let mut remote = Remote::spawn(path, pin, timeout, address_space)?;
         let result = (|| {
             let Reply::Hello {
                 protocol: PROTOCOL,

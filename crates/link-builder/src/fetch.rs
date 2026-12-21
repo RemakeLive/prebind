@@ -37,11 +37,23 @@ pub(crate) fn selection(root: &Path, name: &str, host: &str) -> io::Result<Selec
 
 pub(crate) fn candidate(root: &Path, name: &str, host: &str) -> io::Result<Option<Selection>> {
     install::module_name(name)?;
+    candidate_from(&read_catalog(root)?, name, host)
+}
+
+pub(crate) fn read_catalog(root: &Path) -> io::Result<DocumentMut> {
     let bytes = cache::read_bounded(&root.join("Link.toml"), link_codegen::MAX_INPUT)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| invalid(error.to_string()))?;
-    let spec = text
-        .parse::<DocumentMut>()
-        .map_err(|error| invalid(error.to_string()))?;
+    text.parse()
+        .map_err(|error: toml_edit::TomlError| invalid(error.to_string()))
+}
+
+pub(crate) fn selection_from(spec: &DocumentMut, name: &str, host: &str) -> io::Result<Selection> {
+    install::module_name(name)?;
+    candidate_from(spec, name, host)?
+        .ok_or_else(|| invalid(format!("no Link.toml target {host} for {name}")))
+}
+
+fn candidate_from(spec: &DocumentMut, name: &str, host: &str) -> io::Result<Option<Selection>> {
     let providers = spec
         .get("providers")
         .and_then(Item::as_table_like)
@@ -53,7 +65,7 @@ pub(crate) fn candidate(root: &Path, name: &str, host: &str) -> io::Result<Optio
     {
         return Err(invalid("invalid Link.toml provider catalog"));
     }
-    let name = crate::prepare::catalog_alias(&spec, name)?.map_or(name, |(provider, _)| provider);
+    let name = crate::prepare::catalog_alias(spec, name)?.map_or(name, |(provider, _)| provider);
     let Some(entry) = providers.get(name) else {
         return Ok(None);
     };

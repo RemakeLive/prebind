@@ -765,6 +765,30 @@ fn project_update_previews_applies_and_refuses_incompatible_pins() -> io::Result
 }
 
 #[test]
+fn multi_add_does_not_publish_a_valid_prefix_of_a_failed_request() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let project = f.project("batch")?;
+    f.catalog(&project, distribution::TARGET, "")?;
+    ok(f.put().output()?);
+    let manifest = project.join("Cargo.toml");
+    let original = fs::read(&manifest)?;
+    let refs = f.entry().join("refs");
+    for (args, reason) in [
+        (&["add", "echo", "unknown"][..], "for unknown"),
+        (&["add", "echo", "echo"], "duplicate provider name"),
+        (
+            &["add", "echo", "unknown", "--methods", "echo"],
+            "only accept --manifest-path",
+        ),
+    ] {
+        rejected(f.cli(&project).args(args).output()?, reason);
+        assert_eq!(fs::read(&manifest)?, original);
+        assert_eq!(fs::read_dir(&refs)?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn interrupted_aot_publication_recovers_only_on_explicit_install() -> io::Result<()> {
     let f = Fixture::new()?;
     ok(f.put().output()?);

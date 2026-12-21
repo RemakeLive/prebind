@@ -85,6 +85,11 @@ It does not change installed project pins. Different existing target
 mappings require explicit `--replace`; review the incoming pins before
 using it. Both commands accept `--manifest-path PATH`.
 
+Use `cargo link add NAME NAME... [--manifest-path PATH]` for one manifest
+edit covering up to 32 distinct names from the authorized local catalog.
+All selected entries must already be cached. Use single-name commands for
+custom pins, cached digests, or method selections.
+
 To intentionally install an older cached version, first authorize its pins
 in `Link.toml`, for example by importing a previously trusted catalog with
 `--replace`. Run `cargo link rollback NAME` to preview and

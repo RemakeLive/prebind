@@ -155,6 +155,11 @@ Neither `--turbo` nor `--timings` is supported by `run` or `dev --once`.
 
 ## Inspect and update
 
+For providers already authorized in the project's local catalog and
+present in its cache, `cargo link add webview sqlite image` records all
+three names in one manifest edit. A failed request records none of them.
+Use separate `add` commands for explicit executable pins or `--methods`.
+
 `check` and `doctor` verify the installed bindings and pins without launching
 providers. `outdated` compares configured cached providers with locally
 trusted `Link.toml` entries; it does not look online.

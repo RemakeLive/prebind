@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -22,6 +22,13 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         return Err(usage());
     };
     let requested = checked_name(name)?;
+    let count = args
+        .iter()
+        .take_while(|arg| !arg.to_string_lossy().starts_with('-'))
+        .count();
+    if count > 1 {
+        return add_many(&args[..count], &args[count..]);
+    }
     let mut options_map = BTreeMap::new();
     let mut cached = None;
     let mut options = options;
@@ -52,7 +59,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         options = remaining;
     }
     let host = install::current_host()?;
-    let mut methods = options_map
+    let methods = options_map
         .remove("--methods")
         .map(|value| crate::portable::method_names(value))
         .transpose()?;
@@ -99,6 +106,129 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         target.insert("sha256", value(pin));
         (named, Some(path), None)
     };
+    stage_binding(
+        &project,
+        &mut manifest,
+        &host,
+        Binding {
+            requested,
+            name,
+            prefix,
+            methods,
+            named: &named,
+            contract_path,
+            target,
+            key: cache.as_ref().map(|(_, key)| key),
+        },
+    )?;
+    match cache {
+        Some((cache, key)) => publish_claims(&project, manifest, &cache, &[key])?,
+        None => manifest.save()?,
+    }
+    println!("configured={requested}\ntarget={host}");
+    Ok(())
+}
+
+fn add_many(names: &[OsString], options: &[OsString]) -> io::Result<()> {
+    let path = match options {
+        [] => Path::new("Cargo.toml"),
+        [flag, path] if flag == "--manifest-path" && !path.is_empty() => Path::new(path),
+        _ => return Err(invalid("multiple names only accept --manifest-path")),
+    };
+    if names.len() > MAX_INSTALLS {
+        return Err(invalid("expected at most 32 distinct provider names"));
+    }
+    let mut unique = BTreeSet::new();
+    for name in names {
+        if !unique.insert(checked_name(name)?) {
+            return Err(invalid("duplicate provider name in add"));
+        }
+    }
+    let host = install::current_host()?;
+    let project = Project::open(path)?;
+    let mut manifest = Manifest::read(&project.manifest)?;
+    let spec = fetch::read_catalog(&project.root)?;
+    let mut selections = Vec::new();
+    for requested in unique {
+        let (name, prefix) = crate::prepare::catalog_alias(&spec, requested)?
+            .map_or((requested, None), |(name, prefix)| (name, Some(prefix)));
+        let key = fetch::selection_from(&spec, name, &host)?.key;
+        selections.push((requested, name, prefix, key));
+    }
+    selections.sort_by_key(|(requested, _, prefix, _)| (prefix.is_some(), *requested));
+    let cache = Cache::open(&host)?;
+    let mut keys = Vec::new();
+    for (requested, name, prefix, key) in &selections {
+        let (named, _) = cache.read(key)?;
+        let mut target = Table::new();
+        target.insert("provider_sha256", value(&key.provider));
+        stage_binding(
+            &project,
+            &mut manifest,
+            &host,
+            Binding {
+                requested,
+                name,
+                prefix: *prefix,
+                methods: None,
+                named: &named,
+                contract_path: None,
+                target,
+                key: Some(key),
+            },
+        )?;
+        if !keys.contains(key) {
+            keys.push(key.clone());
+        }
+    }
+    let link = link_item(&mut manifest.document, false)?
+        .as_table_like()
+        .expect("checked table");
+    if link.len()
+        + link
+            .iter()
+            .filter_map(|(_, entry)| entry.get("aliases").and_then(Item::as_array))
+            .map(toml_edit::Array::len)
+            .sum::<usize>()
+        > 2 * MAX_INSTALLS
+    {
+        return Err(invalid("too many provider aliases"));
+    }
+    publish_claims(&project, manifest, &cache, &keys)?;
+    for (requested, ..) in selections {
+        println!("configured={requested}");
+    }
+    println!("target={host}");
+    Ok(())
+}
+
+struct Binding<'a> {
+    requested: &'a str,
+    name: &'a str,
+    prefix: Option<&'a str>,
+    methods: Option<Vec<&'a str>>,
+    named: &'a install::Named,
+    contract_path: Option<String>,
+    target: Table,
+    key: Option<&'a Key>,
+}
+
+fn stage_binding(
+    project: &Project,
+    manifest: &mut Manifest,
+    host: &str,
+    binding: Binding<'_>,
+) -> io::Result<()> {
+    let Binding {
+        requested,
+        name,
+        prefix,
+        mut methods,
+        named,
+        contract_path,
+        target,
+        key,
+    } = binding;
     if named.artifact.name != name {
         return Err(invalid(
             "portable contract name does not match requested provider",
@@ -148,7 +278,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         let override_contract = if prefix.is_some() {
             entry
                 .get("targets")
-                .and_then(|targets| targets.get(&host))
+                .and_then(|targets| targets.get(host))
                 .and_then(|target| target.get("contract_sha256"))
         } else {
             None
@@ -194,14 +324,9 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
             .and_then(Item::as_table_like)
             .ok_or_else(|| invalid("expected a targets table"))?;
         if prefix.is_some() {
-            let pin = cache
-                .as_ref()
-                .expect("prepared cache entry")
-                .1
-                .provider
-                .as_str();
+            let pin = key.expect("prepared cache entry").provider.as_str();
             if targets
-                .get(&host)
+                .get(host)
                 .and_then(|target| target.get("provider_sha256"))
                 .and_then(Item::as_str)
                 != Some(pin)
@@ -252,7 +377,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
                 );
             }
             entry.insert("aliases", value(aliases));
-        } else if targets.contains_key(&host) {
+        } else if targets.contains_key(host) {
             return Err(io::Error::new(
                 ErrorKind::AlreadyExists,
                 format!("target {host} is already configured for {name}"),
@@ -261,7 +386,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
             child(entry, "targets", false)?
                 .as_table_like_mut()
                 .expect("checked table")
-                .insert(&host, Item::Table(target));
+                .insert(host, Item::Table(target));
         }
     } else {
         if link.len() >= MAX_INSTALLS {
@@ -269,14 +394,14 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         }
         let mut targets = Table::new();
         targets.set_implicit(true);
-        targets.insert(&host, Item::Table(target));
+        targets.insert(host, Item::Table(target));
         let mut entry = Table::new();
         entry.insert("version", value(version));
         entry.insert("api", value(api));
         if let Some(path) = contract_path {
             entry.insert("contract", value(path));
         }
-        entry.insert("contract_sha256", value(named.sha256));
+        entry.insert("contract_sha256", value(&named.sha256));
         if let Some(methods) = methods {
             entry.insert(
                 "methods",
@@ -292,19 +417,39 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         entry.insert("targets", Item::Table(targets));
         link.insert(name, Item::Table(entry));
     }
-    let claimed = match &cache {
-        Some((cache, key)) => cache.claim(key, &project.manifest)?,
-        None => false,
-    };
-    if let Err(error) = manifest.save() {
-        if let Some((cache, key)) = &cache {
-            if claimed {
-                cache.release(key, &project.manifest)?;
+    Ok(())
+}
+
+fn publish_claims(
+    project: &Project,
+    manifest: Manifest,
+    cache: &Cache,
+    keys: &[Key],
+) -> io::Result<()> {
+    let mut claimed = Vec::new();
+    let result = (|| {
+        for key in keys {
+            if cache.claim(key, &project.manifest)? {
+                claimed.push(key);
             }
         }
-        return Err(error);
+        manifest.save()
+    })();
+    if let Err(error) = result {
+        let mut rollback = None;
+        for key in claimed {
+            if let Err(error) = cache.release(key, &project.manifest) {
+                rollback.get_or_insert(error);
+            }
+        }
+        return match rollback {
+            Some(rollback) => Err(io::Error::new(
+                error.kind(),
+                format!("{error}; cache claim rollback failed: {rollback}"),
+            )),
+            None => Err(error),
+        };
     }
-    println!("configured={requested}\ntarget={host}");
     Ok(())
 }
 

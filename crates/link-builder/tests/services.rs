@@ -30,8 +30,13 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
         let prepare = cli(&["prepare", alias], true)?;
         assert!(prepare.contains("provider=services"));
         assert_eq!(prepare.contains("provider_sha256="), alias == "photo");
-        cli(&["add", alias], true)?;
     }
+    cli(
+        &[
+            "add", "photo", "localnet", "sqlx", "zipfile", "audio", "notify", "services",
+        ],
+        true,
+    )?;
     let info = cli(&["info", "photo"], true)?;
     assert!(info.contains("package_version=1.0.0"));
     assert!(info.contains("method=photo_thumbnail"));

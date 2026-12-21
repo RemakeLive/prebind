@@ -1,10 +1,10 @@
 # Link Desk
 
 Link Desk is a native PNG inspector built from an independent Link Micro
-SDK and a pinned provider catalog. It displays an embedded source image,
+SDK and a pinned provider catalog. It displays an embedded or local PNG,
 resizes it through Studio, checks a gzip round trip through Toolbox and a
 loopback echo through Services, then shows the six latest resize results
-from an in-memory SQLite database. The WebView loads no external URLs.
+from SQLite. The WebView loads no external URLs.
 Use the Small, Medium, and Large buttons by mouse, Tab/Enter, or keys 1–3.
 
 ## Create and run
@@ -23,8 +23,23 @@ cargo link run
 
 The destination must not exist. The script copies the Rust template and
 sample PNG and installs the catalog's pinned providers offline. The app
-depends on the installed SDK, not this checkout. SQLite history lasts for
-one app session and no user files are opened.
+depends on the installed SDK, not this checkout. With no arguments it
+uses the embedded image and an in-memory history.
+
+To inspect a local PNG and keep resize history across launches:
+
+```sh
+mkdir -p "$HOME/desk-history"
+cargo link run -- --png "/path/to/my photo.png" --history "$HOME/desk-history"
+cargo link package --release
+./dist/desk/desk --png "/path/to/my photo.png" --history "$HOME/desk-history"
+```
+
+Use a trusted, existing history directory. Desk uses only the fixed
+database name `link-desk-v1.sqlite3` and records resize presets, dimensions,
+and byte counts, not paths or pixels. Omit `--history` for an isolated
+session or `--png` for the embedded image. Local PNGs must be regular,
+non-symlink files at most 160 KiB and within the Studio decoder's limits.
 
 For a bounded native smoke, including a real button event and checks of the
 resulting PNG dimensions, gzip, echo, and SQL row:
@@ -33,6 +48,8 @@ resulting PNG dimensions, gzip, echo, and SQL row:
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 cargo link dev --once -- --smoke
 # Optional strict Forge backend: add --backend forge before --.
 cargo link package --release
+# From the template checkout, verify two persistent runs and session isolation:
+xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/smoke.ts /path/to/packaged/desk
 ```
 
 Xvfb is for headless Linux; a normal desktop does not need it. On Linux the

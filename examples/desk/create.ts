@@ -24,8 +24,8 @@ function run(cwd: string, ...args: string[]) {
 run(dirname(app), "new", app, "--profile", "micro");
 run(app, "catalog", "import", catalog, indexPin);
 run(app, "add", "webview", "sqlite", "image", "pipeline", "base64", "localnet");
-run(app, "install");
-run(app, "check");
 copyFileSync(join(import.meta.dir, "src/main.rs"), join(app, "src/main.rs"));
 copyFileSync(join(import.meta.dir, "../resources/fixtures/sample.png"), join(app, "src/sample.png"));
 appendFileSync(join(app, "Cargo.toml"), "\n[profile.dev.package.hmac-sha256]\nopt-level = 3\n");
+run(app, "install");
+run(app, "check");

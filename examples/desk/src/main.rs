@@ -1,13 +1,128 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
-use std::io::{self, ErrorKind};
+use std::fs::{self, File, Metadata};
+use std::io::{self, ErrorKind, Read as _};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 include!("../.link/modules.rs");
 
 const SOURCE: &[u8] = include_bytes!("sample.png");
+const MAX_PNG: usize = 160 * 1024;
+const HISTORY_FILE: &str = "link-desk-v1.sqlite3";
 const SIZES: [(&str, u32, u32); 3] = [("Small", 16, 12), ("Medium", 96, 72), ("Large", 192, 144)];
+
+#[derive(Default)]
+struct Options {
+    png: Option<PathBuf>,
+    history: Option<PathBuf>,
+    smoke: bool,
+}
+
+impl Options {
+    fn parse() -> link::Result<Self> {
+        let usage = || input("usage: desk [--png FILE] [--history DIRECTORY] [--smoke]");
+        let mut args = std::env::args_os().skip(1);
+        let mut opts = Self::default();
+        while let Some(arg) = args.next() {
+            let destination = match arg.to_str() {
+                Some("--png") if opts.png.is_none() => &mut opts.png,
+                Some("--history") if opts.history.is_none() => &mut opts.history,
+                Some("--smoke") if !opts.smoke => {
+                    opts.smoke = true;
+                    continue;
+                }
+                _ => return Err(usage()),
+            };
+            let value = args
+                .next()
+                .filter(|value| !value.is_empty() && !value.to_string_lossy().starts_with("--"))
+                .ok_or_else(usage)?;
+            *destination = Some(PathBuf::from(value));
+        }
+        Ok(opts)
+    }
+}
+
+fn input(message: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, message)
+}
+
+fn is_link(info: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if info.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    info.file_type().is_symlink()
+}
+
+fn checked_metadata(path: &Path) -> link::Result<Metadata> {
+    let normalized: PathBuf = path.components().collect();
+    let info = fs::symlink_metadata(&normalized)?;
+    if is_link(&info) {
+        return Err(input("symlinks and reparse points are not supported"));
+    }
+    for part in normalized
+        .ancestors()
+        .skip(1)
+        .filter(|part| !part.as_os_str().is_empty())
+    {
+        if is_link(&fs::symlink_metadata(part)?) {
+            return Err(input("symlinks and reparse points are not supported"));
+        }
+    }
+    Ok(info)
+}
+
+fn read_png(path: &Path) -> link::Result<Vec<u8>> {
+    if !checked_metadata(path)?.is_file() {
+        return Err(input("expected a regular PNG file"));
+    }
+    let file = File::open(path)?;
+    let mut png = Vec::new();
+    file.take((MAX_PNG + 1) as u64).read_to_end(&mut png)?;
+    if png.len() > MAX_PNG {
+        return Err(input("PNG input exceeds 160 KiB"));
+    }
+    Ok(png)
+}
+
+fn database_path(history: Option<&Path>, png: Option<&Path>) -> link::Result<String> {
+    let Some(directory) = history else {
+        return Ok(":memory:".into());
+    };
+    if !checked_metadata(directory)?.is_dir() {
+        return Err(input("history must be an existing directory"));
+    }
+    let path = directory.canonicalize()?.join(HISTORY_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(info) if info.is_file() && !is_link(&info) => {
+            if let Some(png) = png {
+                let same_path = png.canonicalize()? == path.canonicalize()?;
+                #[cfg(unix)]
+                let same_path = {
+                    use std::os::unix::fs::MetadataExt;
+                    let source = fs::symlink_metadata(png)?;
+                    same_path || (source.dev(), source.ino()) == (info.dev(), info.ino())
+                };
+                if same_path {
+                    return Err(input("PNG and history database must be different files"));
+                }
+            }
+        }
+        Ok(_) => return Err(input("history database must be a regular file or absent")),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| input("history requires an absolute UTF-8 path"))
+}
 
 struct Preview {
     width: u32,
@@ -33,10 +148,10 @@ fn preview(png: &[u8], gzip: Option<usize>) -> link::Result<Preview> {
     })
 }
 
-fn resize(preset: usize, db: &sqlite::DatabaseId) -> link::Result<Preview> {
+fn resize(source: &[u8], preset: usize, db: &sqlite::DatabaseId) -> link::Result<Preview> {
     let (_, width, height) = SIZES[preset];
     let png = image::with(|api| {
-        let mut image = image::Image::load(api, SOURCE.to_vec().into())?;
+        let mut image = image::Image::load(api, source.to_vec().into())?;
         image.resize(width, height)?;
         let png = image.encode()?;
         image.close()?;
@@ -60,7 +175,7 @@ fn resize(preset: usize, db: &sqlite::DatabaseId) -> link::Result<Preview> {
     let count = sqlite::with(|api| {
         api.db_execute(
             db.clone(),
-            "INSERT INTO history(preset, width, height, png, gzip) VALUES (?, ?, ?, ?, ?)".into(),
+            "INSERT INTO link_desk_history_v1(preset, width, height, png, gzip) VALUES (?, ?, ?, ?, ?)".into(),
             [
                 preset as i64,
                 i64::from(width),
@@ -82,7 +197,7 @@ fn resize(preset: usize, db: &sqlite::DatabaseId) -> link::Result<Preview> {
 fn history(db: &sqlite::DatabaseId) -> link::Result<Vec<[i64; 6]>> {
     sqlite::with(|api| api.db_query(
         db.clone(),
-        "SELECT id, preset, width, height, png, gzip FROM history ORDER BY id DESC LIMIT ?".into(),
+        "SELECT id, preset, width, height, png, gzip FROM link_desk_history_v1 ORDER BY id DESC LIMIT ?".into(),
         vec![sqlite::Cell::Integer(6)],
         6,
     ))?.into_iter().map(|row| {
@@ -93,6 +208,7 @@ fn history(db: &sqlite::DatabaseId) -> link::Result<Vec<[i64; 6]>> {
 }
 
 fn page(
+    opts: &Options,
     original: &Preview,
     current: &Preview,
     history: &[[i64; 6]],
@@ -127,17 +243,27 @@ fn page(
     let status = if active.is_some() {
         "Round trips verified"
     } else {
-        "Original fixture"
+        "Original PNG"
+    };
+    let source_name = if opts.png.is_some() {
+        "Local PNG"
+    } else {
+        "sample.png"
+    };
+    let history_name = if opts.history.is_some() {
+        "Saved history"
+    } else {
+        "Session history"
     };
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link Desk</title><style>{STYLE}</style></head>
 <body data-smoke="{smoke}"><header><span>LINK DESK</span><span class="meta">CONTACT SHEET &nbsp;/&nbsp; 01</span></header>
 <main><p class="meta accent">FIELD NOTES / IMAGE TOOLS</p><h1>PNG Inspector<span>.</span></h1>
-<p class="intro">One fixture, three print sizes. Follow the proof from pixels to bytes.</p>
-<div class="layout"><section aria-label="Current image"><div class="frame"><div class="stage"><img src="data:image/png;base64,{pixels}" alt="Color swatch PNG under inspection, {w} by {h} pixels"></div><div class="caption"><strong>sample.png</strong><span class="meta">{w} × {h} PX</span></div></div>
+<p class="intro">One PNG, three print sizes. Follow the proof from pixels to bytes.</p>
+<div class="layout"><section aria-label="Current image"><div class="frame"><div class="stage"><img src="data:image/png;base64,{pixels}" alt="PNG under inspection, {w} by {h} pixels"></div><div class="caption"><strong>{source_name}</strong><span class="meta">{w} × {h} PX</span></div></div>
 <fieldset><legend class="meta">CHOOSE A PROOF SIZE</legend><div class="controls">{controls}</div></fieldset></section>
 <aside><section><p class="meta accent">01 / DETAILS</p><h2>Image record</h2><dl><dt>Original PNG</dt><dd>{source_w} × {source_h} · {source_bytes} B</dd><dt>Current PNG</dt><dd>{bytes} B</dd><dt>Gzip</dt><dd>{gzip}</dd></dl><p class="status" role="status">{status}</p></section>
-<section><p class="meta accent">02 / SQLITE</p><h2>Recent proofs</h2><table><thead><tr><th>Size</th><th>Pixels</th><th>PNG / gzip B</th></tr></thead><tbody>{rows}</tbody></table></section></aside></div>
+<section><p class="meta accent">02 / SQLITE</p><h2>{history_name}</h2><table><thead><tr><th>Size</th><th>Pixels</th><th>PNG / gzip B</th></tr></thead><tbody>{rows}</tbody></table></section></aside></div>
 <footer class="meta"><span>LOCAL SESSION &nbsp;·&nbsp; NO EXTERNAL REQUESTS</span><span id="connection">CONNECTING…</span></footer></main><script>{BRIDGE}</script></body></html>"#
     )
 }
@@ -167,8 +293,14 @@ window.linkConsole = { connected() {
 }};
 "#;
 
-fn inspect(db: &sqlite::DatabaseId, smoke: bool) -> link::Result<()> {
-    let original = preview(SOURCE, None)?;
+fn inspect(
+    db: &sqlite::DatabaseId,
+    opts: &Options,
+    source: &[u8],
+    original: &Preview,
+) -> link::Result<()> {
+    let initial_history = history(db)?;
+    let smoke = opts.smoke;
     let mut view = webview::connect()?;
     let id = view.open(webview::WindowOptions {
         title: "Link Desk — PNG Inspector".into(),
@@ -180,7 +312,7 @@ fn inspect(db: &sqlite::DatabaseId, smoke: bool) -> link::Result<()> {
         if view
             .render(
                 id.clone(),
-                page(&original, &original, &[], None, smoke),
+                page(opts, original, original, &initial_history, None, smoke),
                 revision,
             )?
             .revision
@@ -194,7 +326,7 @@ fn inspect(db: &sqlite::DatabaseId, smoke: bool) -> link::Result<()> {
                 return if smoke {
                     Err(io::Error::other("window closed before smoke completed"))
                 } else {
-                    Ok(false)
+                    Ok(None)
                 };
             }
             if smoke && Instant::now() >= deadline {
@@ -214,7 +346,7 @@ fn inspect(db: &sqlite::DatabaseId, smoke: bool) -> link::Result<()> {
                     (true, "resize", "2") => 2,
                     _ => continue,
                 };
-                let next = resize(preset, db)?;
+                let next = resize(source, preset, db)?;
                 let history = history(db)?;
                 revision = revision
                     .checked_add(1)
@@ -222,7 +354,7 @@ fn inspect(db: &sqlite::DatabaseId, smoke: bool) -> link::Result<()> {
                 if view
                     .render(
                         id.clone(),
-                        page(&original, &next, &history, Some(preset), false),
+                        page(opts, original, &next, &history, Some(preset), false),
                         revision,
                     )?
                     .revision
@@ -231,58 +363,69 @@ fn inspect(db: &sqlite::DatabaseId, smoke: bool) -> link::Result<()> {
                     return Err(io::Error::other("incorrect updated WebView revision"));
                 }
                 if smoke {
-                    if history
-                        != [[
-                            1,
-                            1,
-                            96,
-                            72,
-                            next.bytes as i64,
-                            next.gzip.unwrap_or_default() as i64,
-                        ]]
+                    let latest = history
+                        .first()
+                        .ok_or_else(|| io::Error::other("missing smoke history row"))?;
+                    if initial_history
+                        .first()
+                        .is_some_and(|old| latest[0] <= old[0])
+                        || latest[1..]
+                            != [
+                                1,
+                                96,
+                                72,
+                                next.bytes as i64,
+                                next.gzip.unwrap_or_default() as i64,
+                            ]
+                        || history.len() != (initial_history.len() + 1).min(6)
                         || (next.width, next.height) != (96, 72)
                     {
                         return Err(io::Error::other(
                             "smoke dimensions or SQLite history differ",
                         ));
                     }
-                    return Ok(true);
+                    return Ok(Some(history.len()));
                 }
             }
             std::thread::sleep(Duration::from_millis(25));
         }
     })();
-    if !matches!(result, Ok(false)) {
-        let closed = view.close(id);
-        result?;
-        closed?;
+    match result {
+        Ok(None) => Ok(()),
+        Ok(Some(count)) => {
+            view.close(id)?;
+            println!(
+                "Link Desk smoke passed: WebView resize, 96x72 PNG, gzip, loopback, SQLite history; history_before={} history_after={count}",
+                initial_history.len()
+            );
+            Ok(())
+        }
+        Err(error) => {
+            let _ = view.close(id);
+            Err(error)
+        }
     }
-    if smoke {
-        println!(
-            "Link Desk smoke passed: WebView resize, 96x72 PNG, gzip, loopback, SQLite history"
-        );
-    }
-    Ok(())
 }
 
 fn main() -> link::Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let smoke = match args.as_slice() {
-        [] => false,
-        [arg] if arg == "--smoke" => true,
-        _ => {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "usage: desk [--smoke]",
-            ))
-        }
-    };
-    let db = sqlite::with(|api| api.db_open(":memory:".into()))?;
+    let opts = Options::parse()?;
+    let local = opts.png.as_deref().map(read_png).transpose()?;
+    let source = local.as_deref().unwrap_or(SOURCE);
+    image::with(|api| {
+        image::Image::load(api, source.to_vec().into())
+            .map_err(|error| {
+                io::Error::new(ErrorKind::InvalidData, format!("invalid PNG: {error}"))
+            })?
+            .close()
+    })?;
+    let original = preview(source, None)?;
+    let path = database_path(opts.history.as_deref(), opts.png.as_deref())?;
+    let db = sqlite::with(|api| api.db_open(path))?;
     let result = (|| {
         sqlite::with(|api| {
-            api.db_execute(db.clone(), "CREATE TABLE history(id INTEGER PRIMARY KEY, preset INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])
+            api.db_execute(db.clone(), "CREATE TABLE IF NOT EXISTS link_desk_history_v1(id INTEGER PRIMARY KEY, preset INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])
         })?;
-        inspect(&db, smoke)
+        inspect(&db, &opts, source, &original)
     })();
     let closed = sqlite::with(|api| api.db_close(db));
     result.and(closed)

@@ -148,7 +148,15 @@ impl Fixture {
 
     fn add(&self, project: &Path) -> Command {
         let mut command = self.cli(project);
-        command.args(["add", "echo", "--cached", &self.contract_pin, &self.pin]);
+        command.args([
+            "add",
+            "echo",
+            "--cached",
+            &self.contract_pin,
+            &self.pin,
+            "--methods",
+            "echo",
+        ]);
         command
     }
 

@@ -21,12 +21,8 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
             }
             println!("{json}");
         }
-        (Some("generate"), [path]) => {
-            let source = artifact(path)?.generate()?;
-            io::stdout().lock().write_all(source.as_bytes())?;
-        }
-        (Some("generate"), [path, mode]) if mode == "--lite" => {
-            let source = artifact(path)?.generate_lite()?;
+        (Some("generate"), [path, options @ ..]) => {
+            let source = generate(artifact(path)?, options)?;
             io::stdout().lock().write_all(source.as_bytes())?;
         }
         (Some("diff"), [old, new]) => {
@@ -58,12 +54,12 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
             println!("pinned provider matches required wire signatures");
         }
         (Some("recipe"), [path, output @ ..]) => {
-            let output = match output {
-                [] => "contract",
-                [value] if value == "contract" || value == "client" || value == "provider" => {
-                    value.to_str().ok_or_else(usage)?
+            let (output, options) = match output {
+                [] => ("contract", &[][..]),
+                [value] if value == "contract" || value == "provider" => {
+                    (crate::cache::word(value)?, &[][..])
                 }
-                [value, mode] if value == "client" && mode == "--lite" => "lite",
+                [value, options @ ..] if value == "client" => ("client", options),
                 _ => return Err(usage()),
             };
             let input = read(path)?;
@@ -77,8 +73,7 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
                     "{}",
                     link::serde_json::to_string_pretty(&recipe.artifact)?
                 )?,
-                "client" => stdout.write_all(recipe.artifact.generate()?.as_bytes())?,
-                "lite" => stdout.write_all(recipe.artifact.generate_lite()?.as_bytes())?,
+                "client" => stdout.write_all(generate(recipe.artifact, options)?.as_bytes())?,
                 "provider" => {
                     stdout.write_all(recipe.artifact.generate()?.as_bytes())?;
                     stdout.write_all(recipe.provider.as_bytes())?;
@@ -89,6 +84,44 @@ pub(crate) fn run(cmd: &OsStr, args: &[OsString]) -> io::Result<()> {
         _ => return Err(usage()),
     }
     Ok(())
+}
+
+pub(crate) fn method_names(value: &OsStr) -> io::Result<Vec<&str>> {
+    let value = crate::cache::word(value)?;
+    if value.len() > MAX_INPUT {
+        return Err(invalid("method list exceeds size limit"));
+    }
+    let names: Vec<_> = value.split(',').collect();
+    if names.iter().any(|name| name.is_empty()) {
+        return Err(invalid("expected a comma-separated list of method names"));
+    }
+    Ok(names)
+}
+
+fn generate(mut artifact: Artifact, mut args: &[OsString]) -> io::Result<String> {
+    let mut lite = false;
+    let mut methods = None;
+    while !args.is_empty() {
+        match args {
+            [flag, rest @ ..] if flag == "--lite" && !lite => {
+                lite = true;
+                args = rest;
+            }
+            [flag, names, rest @ ..] if flag == "--methods" && methods.is_none() => {
+                methods = Some(method_names(names)?);
+                args = rest;
+            }
+            _ => return Err(usage()),
+        }
+    }
+    if let Some(methods) = methods {
+        artifact = artifact.select_methods(&methods)?;
+    }
+    if lite {
+        artifact.generate_lite()
+    } else {
+        artifact.generate()
+    }
 }
 
 fn artifact(path: &OsStr) -> io::Result<Artifact> {

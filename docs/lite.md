@@ -4,6 +4,8 @@
 providers. A separate, offline generation step emits final Rust structs,
 enums, codecs, clients and resource wrappers. The application compiles that
 source with no Link macros, Serde derives, code generator or provider engines.
+The Lite runtime writes the supported MessagePack shapes directly. It does
+not depend on `rmp` or `rmp-serde`; the latter is only a test reference.
 Use `link = { package = "link-lite", path = "path/to/crates/link-lite" }` so the
 generated `::link` references resolve.
 
@@ -44,6 +46,24 @@ To exercise the image pipeline with Lite, generate `LINK_LITE_STUDIO` with
 `cargo link recipe recipes/workbench.toml client --lite`, pass the pinned
 [composed provider](recipes.md#compose-a-media-or-workbench-provider) instead
 of the default Studio executable, and add `--features composed` to `cargo run`.
+
+## Generate only the methods you need
+
+```sh
+cargo link generate target/lite-math.json --lite --methods add,lookup > target/math-small.rs
+cargo link recipe recipes/workbench.toml client --lite --methods db_query,image_pipeline > target/workbench-small.rs
+```
+
+Selection removes unused methods and types from the generated client before
+compilation. It retains types needed indirectly (including named aliases and
+domain errors), and selects open and close alongside a resource operation.
+Selecting `image_pipeline` retains its typed builder. The result preserves
+declaration order regardless of the order on the command line. The method
+names must be unique and known; an empty list is rejected.
+
+These bindings resolve against the **same full provider and executable pin**.
+The command does not change the provider executable or the wire protocol.
+Omit `--lite` for standard Rust bindings with the same selection.
 
 ## Client API and limits
 

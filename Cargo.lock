@@ -391,7 +391,7 @@ dependencies = [
 name = "link-lite"
 version = "0.1.0"
 dependencies = [
- "rmp",
+ "rmp-serde",
  "serde",
  "serde_json 1.0.157",
  "sha2",

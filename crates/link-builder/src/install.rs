@@ -25,6 +25,7 @@ struct Provider {
     api: String,
     contract: Option<PathBuf>,
     contract_sha256: Option<String>,
+    methods: Option<Vec<String>>,
     targets: BTreeMap<String, Target>,
 }
 
@@ -192,7 +193,7 @@ fn configuration(
             .targets
             .get(host)
             .ok_or_else(|| invalid(format!("no target {host} for {name}")))?;
-        let (source, pin, named, cached) = match target {
+        let (source, pin, mut named, cached) = match target {
             Target::Local { path, sha256 } => {
                 let named = match (&provider.contract, provider.contract_sha256.as_deref()) {
                     (None, None) => None,
@@ -238,6 +239,13 @@ fn configuration(
                     "portable contract identity does not match metadata for {name}"
                 )));
             }
+        }
+        if let Some(methods) = &provider.methods {
+            let named = named
+                .as_mut()
+                .ok_or_else(|| invalid("method selection requires a named portable contract"))?;
+            let methods: Vec<_> = methods.iter().map(String::as_str).collect();
+            named.artifact = named.artifact.select_methods(&methods)?;
         }
         configured.push(Configured {
             name,

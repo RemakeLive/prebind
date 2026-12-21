@@ -51,6 +51,22 @@ running process. A previously compiled `users::installed` call rejects the
 new generation; remove the corresponding `import!` from the app before
 rebuilding.
 
+### Install only the methods an app uses
+
+Add `--methods lookup,product` to either the local-path or cached `add`
+command. It writes a package-wide `methods = ["lookup", "product"]` in
+`[package.metadata.link.users]` and validates the list against the named
+portable contract. The selector is optional; omit it to expose all methods.
+Legacy entries without a portable contract do not support selection.
+
+`install` keeps the full contract pin and provider pin, but writes the
+selected wire schema and generated source to the project’s lock generation.
+The full pinned provider may have additional methods. Resource operations
+keep their constructors and close methods. After editing a selection,
+rerun `install` and rebuild; `doctor` rejects an installed wire schema or
+generated source that differs from the current selection. To generate a
+subset without installing it, see [Lite and standard client generation](lite.md#generate-only-the-methods-you-need).
+
 ## Reuse a pinned provider offline
 
 Opt in to the per-user cache by putting an independently authorized provider

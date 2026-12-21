@@ -43,7 +43,7 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         let flag = flag.to_str().ok_or_else(usage)?;
         if !matches!(
             flag,
-            "--manifest-path" | "--contract" | "--provider" | "--sha256"
+            "--manifest-path" | "--contract" | "--provider" | "--sha256" | "--methods"
         ) || arg.is_empty()
             || options_map.insert(flag, arg).is_some()
         {
@@ -52,6 +52,10 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         options = remaining;
     }
     let host = install::current_host()?;
+    let mut methods = options_map
+        .remove("--methods")
+        .map(|value| crate::portable::method_names(value))
+        .transpose()?;
     let manifest = options_map
         .remove("--manifest-path")
         .map_or(Path::new("Cargo.toml"), Path::new);
@@ -89,6 +93,10 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
             "portable contract name does not match requested provider",
         ));
     }
+    if let Some(names) = &mut methods {
+        named.artifact.select_methods(names)?;
+        names.sort_unstable();
+    }
     let version = i64::from(named.artifact.version);
     let api = named.artifact.api.as_str();
     let link = link_item(&mut manifest.document, true)?
@@ -110,9 +118,25 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
                 }),
                 _ => false,
             };
+        let old_methods = entry.get("methods");
+        let same_methods = match (&methods, old_methods) {
+            (None, None) => true,
+            (Some(methods), Some(old)) => old.as_array().is_some_and(|old| {
+                let mut old = old
+                    .iter()
+                    .map(toml_edit::Value::as_str)
+                    .collect::<Option<Vec<_>>>();
+                old.as_mut().is_some_and(|old| {
+                    old.sort_unstable();
+                    old == methods
+                })
+            }),
+            _ => false,
+        };
         if entry.get("version").and_then(Item::as_integer) != Some(version)
             || entry.get("api").and_then(Item::as_str) != Some(api)
             || !same_contract
+            || !same_methods
         {
             return Err(invalid(
                 "existing provider metadata differs; remove it explicitly before replacing",
@@ -142,6 +166,12 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
             entry.insert("contract", value(path));
         }
         entry.insert("contract_sha256", value(named.sha256));
+        if let Some(methods) = methods {
+            entry.insert(
+                "methods",
+                value(methods.into_iter().collect::<toml_edit::Array>()),
+            );
+        }
         entry.insert("targets", Item::Table(targets));
         link.insert(name, Item::Table(entry));
     }

@@ -14,6 +14,33 @@ fn fixture() -> Artifact {
 }
 
 #[test]
+fn method_selection_preserves_declaration_order_and_transitive_types() {
+    let artifact = fixture();
+    let selected = artifact.select_methods(&["product", "lookup"]).unwrap();
+    assert_eq!(selected.docs, artifact.docs);
+    assert_eq!(selected.methods, artifact.methods[..2]);
+    assert_eq!(
+        selected.types,
+        artifact
+            .types
+            .iter()
+            .filter(|def| ["UserId", "User", "Product", "LookupError"].contains(&def.name.as_str()))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    let reordered = artifact.select_methods(&["lookup", "product"]).unwrap();
+    assert_eq!(selected, reordered);
+    assert_eq!(selected.generate().unwrap(), reordered.generate().unwrap());
+    assert_eq!(
+        selected.generate_lite().unwrap(),
+        reordered.generate_lite().unwrap()
+    );
+    for bad in [&[][..], &["lookup", "lookup"], &["no_such_method"]] {
+        assert!(artifact.select_methods(bad).is_err());
+    }
+}
+
+#[test]
 fn lite_generation_is_deterministic_and_rejects_helper_collisions() {
     let artifact = export(EXPORTS, "Math", "1.0.0").unwrap();
     let generated = artifact.generate_lite().unwrap();

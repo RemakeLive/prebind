@@ -35,24 +35,77 @@ fn length(len: usize) -> Result<u32> {
 }
 
 impl Writer<'_> {
+    fn byte(&mut self, byte: u8) -> Result<()> {
+        self.write_all(&[byte])
+    }
+
+    fn tagged<const N: usize>(&mut self, tag: u8, data: [u8; N]) -> Result<()> {
+        self.byte(tag)?;
+        self.write_all(&data)
+    }
+
+    fn sized(&mut self, len: usize, fixed: Option<(u32, u8)>, tags: [u8; 3]) -> Result<()> {
+        let len = length(len)?;
+        if let Some((limit, base)) = fixed {
+            if len < limit {
+                return self.byte(base | len as u8);
+            }
+        }
+        if tags[0] != 0 && len <= u8::MAX.into() {
+            self.tagged(tags[0], [len as u8])
+        } else if len <= u16::MAX.into() {
+            self.tagged(tags[1], (len as u16).to_be_bytes())
+        } else {
+            self.tagged(tags[2], len.to_be_bytes())
+        }
+    }
+
     pub fn array(&mut self, len: usize) -> Result<()> {
-        rmp::encode::write_array_len(self, length(len)?)?;
-        Ok(())
+        self.sized(len, Some((16, 0x90)), [0, 0xdc, 0xdd])
     }
 
     pub fn map(&mut self, len: usize) -> Result<()> {
-        rmp::encode::write_map_len(self, length(len)?)?;
-        Ok(())
+        self.sized(len, Some((16, 0x80)), [0, 0xde, 0xdf])
     }
 
     pub fn text(&mut self, value: &str) -> Result<()> {
-        length(value.len())?;
-        Ok(rmp::encode::write_str(self, value)?)
+        self.sized(value.len(), Some((32, 0xa0)), [0xd9, 0xda, 0xdb])?;
+        self.write_all(value.as_bytes())
     }
 
     pub fn bytes(&mut self, value: &[u8]) -> Result<()> {
-        length(value.len())?;
-        Ok(rmp::encode::write_bin(self, value)?)
+        self.sized(value.len(), None, [0xc4, 0xc5, 0xc6])?;
+        self.write_all(value)
+    }
+
+    fn uint(&mut self, value: u64) -> Result<()> {
+        if value <= 0x7f {
+            self.byte(value as u8)
+        } else if let Ok(n) = u8::try_from(value) {
+            self.tagged(0xcc, [n])
+        } else if let Ok(n) = u16::try_from(value) {
+            self.tagged(0xcd, n.to_be_bytes())
+        } else if let Ok(n) = u32::try_from(value) {
+            self.tagged(0xce, n.to_be_bytes())
+        } else {
+            self.tagged(0xcf, value.to_be_bytes())
+        }
+    }
+
+    fn sint(&mut self, value: i64) -> Result<()> {
+        if let Ok(n) = u64::try_from(value) {
+            self.uint(n)
+        } else if value >= -32 {
+            self.byte(value as u8)
+        } else if let Ok(n) = i8::try_from(value) {
+            self.tagged(0xd0, n.to_be_bytes())
+        } else if let Ok(n) = i16::try_from(value) {
+            self.tagged(0xd1, n.to_be_bytes())
+        } else if let Ok(n) = i32::try_from(value) {
+            self.tagged(0xd2, n.to_be_bytes())
+        } else {
+            self.tagged(0xd3, value.to_be_bytes())
+        }
     }
 
     pub fn batch(&mut self, count: usize) -> Result<()> {
@@ -215,8 +268,7 @@ macro_rules! ints {
     ($write:ident; $($name:ident),+) => {$(
         impl Wire for $name {
             fn encode(&self, writer: &mut Writer<'_>) -> Result<()> {
-                rmp::encode::$write(writer, (*self).into())?;
-                Ok(())
+                writer.$write((*self).into())
             }
             fn decode(reader: &mut Reader<'_>) -> Result<Self> {
                 Self::try_from(reader.integer()?).map_err(|_| bad())
@@ -225,15 +277,15 @@ macro_rules! ints {
     )+};
 }
 
-ints!(write_sint; i8, i16, i32, i64);
-ints!(write_uint; u8, u16, u32, u64);
+ints!(sint; i8, i16, i32, i64);
+ints!(uint; u8, u16, u32, u64);
 
 macro_rules! floats {
-    ($($name:ident : $write:ident : $tag:literal),+) => {$(
+    ($($name:ident : $tag:literal),+) => {$(
         impl Wire for $name {
             fn encode(&self, writer: &mut Writer<'_>) -> Result<()> {
                 if !self.is_finite() { return Err(input("wire floats must be finite")); }
-                Ok(rmp::encode::$write(writer, *self)?)
+                writer.tagged($tag, self.to_be_bytes())
             }
             fn decode(reader: &mut Reader<'_>) -> Result<Self> {
                 if reader.byte()? != $tag { return Err(bad()); }
@@ -244,11 +296,11 @@ macro_rules! floats {
     )+};
 }
 
-floats!(f32:write_f32:0xca, f64:write_f64:0xcb);
+floats!(f32:0xca, f64:0xcb);
 
 impl Wire for bool {
     fn encode(&self, writer: &mut Writer<'_>) -> Result<()> {
-        rmp::encode::write_bool(writer, *self)
+        writer.byte(if *self { 0xc3 } else { 0xc2 })
     }
     fn decode(reader: &mut Reader<'_>) -> Result<Self> {
         match reader.byte()? {
@@ -261,7 +313,7 @@ impl Wire for bool {
 
 impl Wire for () {
     fn encode(&self, writer: &mut Writer<'_>) -> Result<()> {
-        rmp::encode::write_nil(writer)
+        writer.byte(0xc0)
     }
     fn decode(reader: &mut Reader<'_>) -> Result<Self> {
         (reader.byte()? == 0xc0).then_some(()).ok_or_else(bad)
@@ -424,6 +476,99 @@ scalars!(Uuid, Date, Timestamp, Duration);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::{Serialize, Serializer};
+
+    fn conforms<T: Wire, S: Serialize + ?Sized>(value: T, reference: &S) {
+        let expected = rmp_serde::to_vec_named(reference).unwrap();
+        let mut actual = Vec::new();
+        value.encode(&mut Writer(&mut actual)).unwrap();
+        assert_eq!(actual, expected);
+        assert!(check::<T>(&actual).is_ok());
+    }
+
+    struct Blob<'a>(&'a [u8]);
+
+    impl Serialize for Blob<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(self.0)
+        }
+    }
+
+    #[test]
+    fn canonical_scalars_match_reference_at_integer_cutoffs() {
+        for value in [
+            0_u64,
+            127,
+            128,
+            255,
+            256,
+            65_535,
+            65_536,
+            u32::MAX.into(),
+            u64::from(u32::MAX) + 1,
+            u64::MAX,
+        ] {
+            conforms(value, &value);
+        }
+        for value in [
+            i64::MIN,
+            i64::from(i32::MIN) - 1,
+            i32::MIN.into(),
+            -32769,
+            -32768,
+            -129,
+            -128,
+            -33,
+            -32,
+            -1,
+            0,
+            127,
+            128,
+            255,
+            256,
+            65_535,
+            65_536,
+            u32::MAX.into(),
+            i64::from(u32::MAX) + 1,
+            i64::MAX,
+        ] {
+            conforms(value, &value);
+        }
+        for value in [f32::MIN, -0.0, 0.0, 0.125, f32::MAX] {
+            conforms(value, &value);
+        }
+        for value in [f64::MIN, -0.0, 0.0, 0.125, f64::MAX] {
+            conforms(value, &value);
+        }
+        conforms(false, &false);
+        conforms(true, &true);
+        conforms((), &());
+    }
+
+    #[test]
+    fn canonical_containers_match_reference_at_length_cutoffs() {
+        for len in [0, 15, 16, 31, 32, 255, 256, 65_535, 65_536] {
+            let value = "é".repeat(len / 2) + if len % 2 == 1 { "x" } else { "" };
+            conforms(value.clone(), &value);
+            let value = vec![0xff; len];
+            conforms(Bytes(value.clone()), &Blob(&value));
+        }
+        for len in [0, 15, 16, 65_535, 65_536] {
+            let list = vec![0_i8; len];
+            conforms(list.clone(), &list);
+            let map: BTreeMap<String, u8> = (0..len).map(|i| (i.to_string(), 255)).collect();
+            conforms(map.clone(), &map);
+        }
+        let mixed = (
+            [7_u8, 99],
+            Some(-33_i32),
+            None::<String>,
+            Ok::<_, String>(0.125_f64),
+        );
+        conforms(mixed.clone(), &mixed);
+        let domain = Err::<u8, _>("domain".to_owned());
+        conforms(domain.clone(), &domain);
+    }
 
     fn check<T: Wire>(body: &[u8]) -> Result<T> {
         let mut r = Reader::new(body);

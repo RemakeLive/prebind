@@ -7,6 +7,42 @@ const MEDIA: &str = include_str!("../../../recipes/media.toml");
 const WORKBENCH: &str = include_str!("../../../recipes/workbench.toml");
 
 #[test]
+fn selected_resources_keep_only_used_operations_and_lifecycle() {
+    let full = recipe(WORKBENCH).unwrap().artifact;
+    let picked = full
+        .select_methods(&["db_query", "image_pipeline"])
+        .unwrap();
+    let order = picked
+        .methods
+        .iter()
+        .map(|method| method.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(order, ["db_open", "db_query", "db_close", "image_pipeline"]);
+    assert_eq!(picked.resources.len(), 1);
+    assert_eq!(picked.resources[0].name, "Database");
+    assert_eq!(picked.resources[0].methods[0].method, "db_query");
+    assert_eq!(picked.resources[0].methods.len(), 1);
+    assert!(picked.image_pipeline);
+    assert_eq!(
+        picked,
+        full.select_methods(&["image_pipeline", "db_query"])
+            .unwrap()
+    );
+    for text in [picked.generate().unwrap(), picked.generate_lite().unwrap()] {
+        assert!(text.contains("pub struct Database"));
+        assert!(text.contains("pub struct ImagePipeline"));
+        assert!(text.contains("pub enum Cell"));
+        assert!(!text.contains("pub struct ImageId"));
+        assert!(!text.contains("fn db_execute("));
+    }
+    let close = full.select_methods(&["db_close"]).unwrap();
+    assert!(!close.image_pipeline);
+    assert!(close.resources[0].methods.is_empty());
+    assert_eq!(close.methods.len(), 2);
+    assert!(!close.generate_lite().unwrap().contains("ImagePipeline"));
+}
+
+#[test]
 fn recipes_are_deterministic_and_only_allow_fixed_catalog_ids() {
     let all = recipe(STUDIO).unwrap();
     let reversed = recipe(

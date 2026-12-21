@@ -371,9 +371,9 @@ fn install_round_trip(
         + "\n# The build script only needs the SDK's distribution reader.\n[build-dependencies]\nlink = { path = \"../../crates/link\", default-features = false, features = [\"distribution\"] }\n\n[package.metadata.other] # keep this comment\nvalue = 42 # keep this value\n";
     let manifest = project.join("Cargo.toml");
     fs::write(&manifest, &original)?;
-    let add = |path: &Path, pin: &str| {
-        command("add")
-            .arg("users")
+    let add = |path: &Path, pin: &str, names: Option<&str>| {
+        let mut cli = command("add");
+        cli.arg("users")
             .arg("--manifest-path")
             .arg(&manifest)
             .arg("--contract")
@@ -381,8 +381,11 @@ fn install_round_trip(
             .arg("--provider")
             .arg(path)
             .arg("--sha256")
-            .arg(pin)
-            .output()
+            .arg(pin);
+        if let Some(names) = names {
+            cli.args(["--methods", names]);
+        }
+        cli.output()
     };
     let cli = |action: &str| {
         command(action)
@@ -402,22 +405,27 @@ fn install_round_trip(
         &fake,
         b"local file for verifying that add does not execute the provider",
     )?;
-    success(add(&fake, &link::digest(&fake)?)?);
+    success(add(&fake, &link::digest(&fake)?, None)?);
     assert!(!project.join(".link").exists());
     success(remove()?);
     let empty_manifest = fs::read(&manifest)?;
-    failure(add(provider, &"0".repeat(64))?, "configured pin mismatch");
+    failure(
+        add(provider, &"0".repeat(64), None)?,
+        "configured pin mismatch",
+    );
     assert_eq!(fs::read(&manifest)?, empty_manifest);
 
-    // The named artifact only requires a subset of the actual provider methods.
-    let mut subset: link::Value = link::serde_json::from_slice(&fs::read(artifact)?)?;
-    subset["methods"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|method| method["name"] != "selection");
-    let artifact_bytes = link::serde_json::to_vec_pretty(&subset)?;
-    fs::write(artifact, &artifact_bytes)?;
-    success(add(provider, pin)?);
+    let artifact_bytes = fs::read(artifact)?;
+    failure(
+        add(provider, pin, Some("lookup,lookup"))?,
+        "duplicate selected method",
+    );
+    failure(
+        add(provider, pin, Some("unknown"))?,
+        "unknown selected method",
+    );
+    assert_eq!(fs::read(&manifest)?, empty_manifest);
+    success(add(provider, pin, Some("product,lookup"))?);
     let manifest_text = fs::read_to_string(&manifest)?;
     assert!(manifest_text
         .contains("[package.metadata.other] # keep this comment\nvalue = 42 # keep this value"));
@@ -425,7 +433,10 @@ fn install_round_trip(
         manifest_text.starts_with(&original[..original.find("[package.metadata.other]").unwrap()])
     );
     let first = fs::read(&manifest)?;
-    failure(add(provider, pin)?, "already configured");
+    failure(
+        add(provider, pin, Some("lookup,product"))?,
+        "already configured",
+    );
     assert_eq!(fs::read(&manifest)?, first);
     success(cli("install")?);
     success(cli("doctor")?);
@@ -440,10 +451,31 @@ fn install_round_trip(
         .join(".link")
         .join(lock["index"]["entries"][0]["path"].as_str().unwrap());
     assert_eq!(fs::read(&installed_contract)?, artifact_bytes);
+    assert_eq!(
+        lock["index"]["entries"][0]["contract_sha256"],
+        link::distribution::hash(&artifact_bytes),
+    );
     let generated = fs::read_to_string(&source)?;
     assert!(generated.contains("pub type UserId") && generated.contains("pub struct Product"));
     assert!(generated.contains("requested: UserId, fallback: UserId"));
     assert!(!generated.contains("fn selection"));
+    assert!(!generated.contains("pub struct Appointment"));
+    let cli_generated = success(
+        command("generate")
+            .arg(artifact)
+            .args(["--methods", "product,lookup"])
+            .output()?,
+    );
+    assert_eq!(generated.as_bytes(), cli_generated);
+    let reduced = success(
+        command("generate")
+            .arg(artifact)
+            .args(["--methods", "lookup,product", "--lite"])
+            .output()?,
+    );
+    let reduced = String::from_utf8(reduced).unwrap();
+    assert!(reduced.contains("pub fn lookup("));
+    assert!(!reduced.contains("fn appointment"));
 
     fs::write(
         project.join("build.rs"),
@@ -502,6 +534,12 @@ fn main() -> link::Result<()> {
     failure(cli("doctor")?, "configured pin mismatch");
     fs::write(&manifest, &manifest_text)?;
     success(cli("doctor")?);
+    fs::write(
+        &manifest,
+        manifest_text.replace(r#"["lookup", "product"]"#, r#"["lookup"]"#),
+    )?;
+    failure(cli("doctor")?, "installed wire schema differs");
+    fs::write(&manifest, &manifest_text)?;
 
     success(remove()?);
     assert!(fs::read_to_string(&manifest)?.contains("[package.metadata.link]"));

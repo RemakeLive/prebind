@@ -6,6 +6,7 @@ mod pipeline;
 mod recipe;
 mod resource;
 mod rust;
+mod select;
 mod source;
 
 use std::collections::{BTreeMap, BTreeSet};

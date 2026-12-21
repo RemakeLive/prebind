@@ -51,6 +51,47 @@ implicit concurrency, and a client deadline may expire independently.
 Unselected async functions are skipped; a bad explicit selection fails
 generation rather than silently dropping a requested call.
 
+For an explicit local manifest, repeat `--stream PATH` or `--events PATH`
+to select up to 64 functions of each kind:
+
+```sh
+cargo link wrap /absolute/path/source/Cargo.toml \
+  --stream math::sequence --events progress::report
+```
+
+`--stream` accepts a safe synchronous public free function with supported
+owned parameters returning `impl Iterator<Item = u32>` (or the
+`std::iter::Iterator` spelling). `name_open` creates a session-scoped ID
+without pulling an item, `name_next` advances once and returns `None` at
+EOF, and `name_close` releases the resource. Use explicit close; stale IDs
+are call errors. The pool bounds the number of open streams, not the
+iterator's own memory or execution time.
+
+`--events` accepts a unit-returning function with supported owned
+parameters followed by `callback: impl FnMut(u32)`. `name_events` collects
+values in callback order and returns one `Vec<u32>`. More than 1,024 events
+returns a call error, not a partial list. This synchronous adapter cannot
+preempt a producer or roll back its effects. Neither option accepts
+conditional declarations, shadowed traits, borrowed inputs, extra bounds,
+generic functions, or conflicts with another adapter for the same path.
+
+## Analyze without generating files
+
+```sh
+cargo link wrap analyze /absolute/path/source/Cargo.toml \
+  --rustdoc-json /absolute/path/prebuilt.json --stream math::sequence
+```
+
+`analyze` accepts the same selection flags, but not `--out`. It writes a
+deterministic JSON report to stdout with resolved features, method,
+resource and type names, and the source compatibility report. Optional
+pre-generated Rustdoc JSON (up to 16 MiB) adds a sorted inventory of
+reachable public local modules, functions, structs, enums and traits,
+plus the overlap and differences between its free functions and the
+wrapper's. Link checks the library name and does not follow re-exports,
+invoke Rustdoc, or use the JSON to generate adapters. The inventory is
+diagnostic, not proof that the document matches the current source.
+
 Public nongeneric aliases over supported owned types retain their names in
 generated bindings. An explicit rename such as
 `pub use crate::model::Record as Entry;` is supported when the target is a
@@ -105,7 +146,7 @@ The generic analyzer follows only explicitly declared `pub mod` files
 within the package, not arbitrary files or symlinks. Conditional items,
 other reexports, unresolved imports, custom attributes, unknown macros,
 private fields, recursive DTOs, unsafe functions, unselected async functions,
-opaque iterators, unsupported borrows and unspecialized generics need manual
+unselected opaque iterators, unsupported borrows and unspecialized generics need manual
 adapters. Its compatibility report describes what was skipped or could
 not be lowered. Known Regex projections are versioned exceptions, not a
 general reexport or lifetime resolver. Name collisions fail the command

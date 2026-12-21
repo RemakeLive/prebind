@@ -24,7 +24,8 @@ pub use recipe::{named_recipe, recipe, Recipe};
 pub use resource::{Resource, ResourceMethod};
 pub use source::export;
 pub use wrap::{
-    wrap_regex, wrap_rust, wrap_rust_with_async, wrap_rust_with_features, Compatibility, Wrapped,
+    wrap_regex, wrap_rust, wrap_rust_with_async, wrap_rust_with_features, wrap_rust_with_options,
+    Compatibility, WrapOptions, Wrapped,
 };
 
 pub const FORMAT: u32 = 1;

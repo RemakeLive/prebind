@@ -260,6 +260,250 @@ pub mod ops {
 }
 
 #[test]
+fn selected_lazy_streams_and_callback_events_work_with_both_pinned_clients() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let source = root.join("stream-source");
+    fs::create_dir_all(source.join("src"))?;
+    let manifest = source.join("Cargo.toml");
+    fs::write(&manifest, "[package]\nname = \"stream-source\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[workspace]\n[features]\nselected = []\n")?;
+    fs::write(
+        source.join("src/lib.rs"),
+        r#"
+static PULLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static OPENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn pulls() -> u32 { PULLS.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn opens() -> u32 { OPENS.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn sequence(start: u32) -> impl Iterator<Item = u32> {
+    OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    (start..start+3).inspect(|_| { PULLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); })
+}
+pub mod callbacks {
+    pub fn emit(count: u32, mut callback: impl FnMut(u32)) {
+        for value in (0..count).rev() { callback(value); }
+    }
+}
+pub fn borrowed(value: &str) -> impl Iterator<Item = u32> { 0..value.len() as u32 }
+pub unsafe fn unsafe_stream() -> impl Iterator<Item = u32> { 0..3 }
+pub fn generic<T>(_: T) -> impl Iterator<Item = u32> { 0..3 }
+#[cfg(feature = "selected")]
+pub fn conditional() -> impl Iterator<Item = u32> { 0..3 }
+pub fn wrong_item() -> impl Iterator<Item = u64> { 0..3 }
+pub fn nested(mut cb: impl FnMut((u32,))) { cb((1,)); }
+pub fn pointer(cb: fn(u32)) { cb(1); }
+pub fn wrong_result(mut cb: impl FnMut(u32)) -> u32 { cb(1); 0 }
+pub mod shadow {
+    pub trait Iterator { type Item; }
+    use std::ops::Fn as FnMut;
+    pub fn fake() -> impl Iterator<Item = u32> { struct X; impl Iterator for X { type Item = u32; } X }
+    pub fn fake_callback(cb: impl FnMut(u32)) { cb(1); }
+}
+pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
+"#,
+    )?;
+    generate(&source)?;
+    let wrap = |out: &Path, flags: &[&str]| {
+        command(
+            Command::new(CLI)
+                .arg("wrap")
+                .arg(&manifest)
+                .arg("--out")
+                .arg(out)
+                .args(flags),
+        )
+    };
+    let default = root.join("default");
+    ok(wrap(&default, &[])?);
+    let contract = fs::read_to_string(default.join("contract.json"))?;
+    assert!(!contract.contains("sequence_open"));
+    assert!(!contract.contains("callbacks_emit_events"));
+    for flags in [
+        &["--stream", "borrowed"][..],
+        &["--stream", "unsafe_stream"],
+        &["--stream", "generic"],
+        &["--stream", "conditional", "--features", "selected"],
+        &["--stream", "wrong_item"],
+        &["--stream", "shadow::fake"],
+        &["--stream", "missing"],
+        &["--events", "missing"],
+        &["--events", "nested"],
+        &["--events", "pointer"],
+        &["--events", "wrong_result"],
+        &["--events", "shadow::fake_callback"],
+        &["--stream", "sequence", "--events", "sequence"],
+        &["--stream", "sequence", "--async", "sequence"],
+        &["--stream", "sequence", "--stream", "sequence"],
+        &["--events", "callbacks::emit", "--events", "callbacks::emit"],
+    ] {
+        let out = root.join("invalid");
+        let result = wrap(&out, flags)?;
+        assert!(!result.status.success(), "{flags:?}");
+        assert!(!out.exists(), "{flags:?}");
+    }
+    let wrapper = root.join("selected");
+    ok(wrap(
+        &wrapper,
+        &[
+            "--stream",
+            "sequence",
+            "--events",
+            "callbacks::emit",
+            "--stream",
+            "explicit",
+        ],
+    )?);
+    let provenance = fs::read_to_string(wrapper.join("Link.toml"))?;
+    assert!(provenance.contains(r#"streams = ["explicit", "sequence"]"#));
+    assert!(provenance.contains(r#"events = ["callbacks::emit"]"#));
+    let target = root.join("build");
+    let provider = build(&wrapper, &target, "stream-source-link")?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    for (name, lite) in [("standard", false), ("lite", true)] {
+        consumer(
+            checkout,
+            &root.join(name),
+            &target,
+            &wrapper,
+            &provider,
+            lite,
+            r#"
+            let id = api.sequence_open(42)?;
+            assert_eq!(api.pulls()?, 0);
+            assert_eq!(api.sequence_next(id.clone())?, Some(42));
+            assert_eq!(api.pulls()?, 1);
+            assert_eq!(api.sequence_next(id.clone())?, Some(43));
+            assert_eq!(api.sequence_next(id.clone())?, Some(44));
+            assert_eq!(api.sequence_next(id.clone())?, None);
+            assert_eq!(api.sequence_next(id.clone())?, None);
+            api.sequence_close(id.clone())?;
+            let other = api.sequence_open(0)?;
+            assert!(api.sequence_next(id).is_err());
+            api.sequence_close(other)?;
+            let open: Vec<_> = (0..32).map(|_| api.sequence_open(0)).collect::<std::io::Result<_>>()?;
+            assert_eq!(api.opens()?, 34);
+            assert!(api.sequence_open(0).is_err());
+            assert_eq!(api.opens()?, 34);
+            for id in open { api.sequence_close(id)?; }
+            assert_eq!(api.callbacks_emit_events(3)?, [2, 1, 0]);
+            assert!(api.callbacks_emit_events(0)?.is_empty());
+            assert_eq!(api.callbacks_emit_events(1024)?.len(), 1024);
+            assert_eq!(api.callbacks_emit_events(1025).unwrap_err().to_string(), "event adapter exceeded 1024 values");
+            assert_eq!(api.callbacks_emit_events(1)?, [0]);
+        "#,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn wrap_analyze_is_deterministic_and_bounds_rustdoc_input() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("src"))?;
+    let manifest = root.join("Cargo.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"doc-fixture\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[workspace]\n",
+    )?;
+    fs::write(root.join("src/lib.rs"), "pub fn increment(n: u32) -> u32 { n + 1 }\npub fn only_source() -> u32 { 3 }\npub mod nested { pub struct Record; }")?;
+    fs::write(
+        root.join("build.rs"),
+        "compile_error!(\"analysis must not compile\");",
+    )?;
+    generate(&root)?;
+    let doc = root.join("rustdoc.json");
+    let run = |args: &[&str]| {
+        command(
+            Command::new(CLI)
+                .current_dir(&root)
+                .args(["wrap", "analyze"])
+                .arg(&manifest)
+                .args(args),
+        )
+    };
+    let fixture = link::json!({"format_version": 61, "root": 0, "crate_version": "1.0.0", "index": {
+        "0": {"id": 0, "name": "doc_fixture", "crate_id": 0, "visibility": "public", "inner": {"module": {"is_crate": true, "is_stripped": false, "items": [1, 2, 3, 4, 7]}}},
+        "1": {"id": 1, "name": "nested", "crate_id": 0, "visibility": "public", "inner": {"module": {"is_crate": false, "is_stripped": false, "items": [5, 6]}}},
+        "2": {"id": 2, "name": "increment", "crate_id": 0, "visibility": "public", "inner": {"function": {"sig": {}, "generics": {}, "header": {}, "has_body": true}}},
+        "3": {"id": 3, "name": "foreign", "crate_id": 1, "visibility": "public", "inner": {"function": {}}},
+        "4": {"id": 4, "name": "only_doc", "crate_id": 0, "visibility": "public", "inner": {"function": {"sig": {}, "generics": {}, "header": {}, "has_body": true}}},
+        "5": {"id": 5, "name": "Record", "crate_id": 0, "visibility": "public", "inner": {"struct": {"kind": "unit", "generics": {}, "impls": []}}},
+        "6": {"id": 6, "name": "private", "crate_id": 0, "visibility": "crate", "inner": {"function": {}}},
+        "7": {"id": 7, "name": null, "crate_id": 0, "visibility": "public", "inner": {"use": {"id": 999}}}
+    }});
+    let args = ["--rustdoc-json", "rustdoc.json"];
+    fs::write(&doc, link::serde_json::to_vec(&fixture)?)?;
+    let first = ok(run(&args)?);
+    assert_eq!(first, ok(run(&args)?));
+    let data: link::Value = link::serde_json::from_str(&first)?;
+    assert_eq!(data["format"], 1);
+    assert_eq!(data["methods"], link::json!(["increment", "only_source"]));
+    assert_eq!(data["resources"], link::json!([]));
+    assert_eq!(data["types"], link::json!([]));
+    assert!(data["items"].is_array());
+    assert_eq!(
+        data["rustdoc"]["wrapped_functions"],
+        link::json!(["doc_fixture::increment"])
+    );
+    assert_eq!(
+        data["rustdoc"]["not_in_rustdoc"],
+        link::json!(["doc_fixture::only_source"])
+    );
+    assert_eq!(
+        data["rustdoc"]["not_wrapped"],
+        link::json!(["doc_fixture::only_doc"])
+    );
+    assert_eq!(data["rustdoc"]["items"].as_array().unwrap().len(), 5);
+    let no_docs: link::Value = link::serde_json::from_str(&ok(run(&[])?))?;
+    assert!(no_docs["rustdoc"].is_null());
+    assert!(!run(&["--out", "forbidden"])?.status.success());
+    assert!(!root.join("forbidden").exists());
+    assert!(!root.join("doc-fixture-link").exists());
+    for (pointer, value) in [
+        ("/root", link::json!(99)),
+        ("/index/0/name", link::json!("wrong_root")),
+        ("/index/1/inner/module/items", link::json!([0])),
+        ("/index/1/inner/module/items", link::json!([99])),
+        ("/index/1/visibility", link::json!("invented")),
+        ("/index/2/inner", link::json!({"invented": {}})),
+        ("/index/2/inner/function/sig", link::json!([])),
+    ] {
+        let mut bad = fixture.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        fs::write(&doc, link::serde_json::to_vec(&bad)?)?;
+        let result = run(&args)?;
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{pointer}"
+        );
+    }
+    let mut deep = fixture;
+    deep["index"]["0"]["inner"]["module"]["items"] = link::json!([100]);
+    for id in 100..134 {
+        deep["index"][id.to_string()] = link::json!({"id": id, "name": "module", "crate_id": 0, "visibility": "public",
+            "inner": {"module": {"is_crate": false, "is_stripped": false, "items": if id == 133 { Vec::new() } else { vec![id + 1] }}}});
+    }
+    fs::write(&doc, link::serde_json::to_vec(&deep)?)?;
+    assert!(!run(&args)?.status.success());
+    fs::write(
+        &doc,
+        br#"{"format_version":61,"root":0,"index":{"0":{},"0":{}}}"#,
+    )?;
+    assert!(!run(&args)?.status.success());
+    fs::File::create(&doc)?.set_len(16 * 1024 * 1024 + 1)?;
+    assert!(!run(&args)?.status.success());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&doc, root.join("link.json"))?;
+        assert!(!run(&["--rustdoc-json", "link.json"])?.status.success());
+    }
+    Ok(())
+}
+
+#[test]
 fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let temp = temp.path().canonicalize()?;

@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 
 use link::serde::Serialize;
-use syn::{FnArg, GenericParam, Pat, Signature, Type};
+use syn::{FnArg, GenericArgument, GenericParam, Pat, PathArguments, ReturnType, Signature, Type};
 
 use crate::{
     invalid, Artifact, Definition, DefinitionKind, Function, Member, Primitive, Resource,
@@ -31,6 +31,14 @@ pub struct Wrapped {
     pub artifact: Artifact,
     pub provider: String,
     pub compatibility: Vec<Compatibility>,
+    pub free_functions: BTreeSet<String>,
+}
+
+#[derive(Default)]
+pub struct WrapOptions {
+    pub async_functions: BTreeSet<String>,
+    pub streams: BTreeSet<String>,
+    pub events: BTreeSet<String>,
 }
 
 /// Inspect a library root within its package without invoking the compiler or Cargo.
@@ -48,7 +56,7 @@ pub fn wrap_rust(
         version,
         specializations,
         None,
-        &BTreeSet::new(),
+        &WrapOptions::default(),
     )
 }
 
@@ -82,14 +90,51 @@ pub fn wrap_rust_with_async(
     features: &[&str],
     async_functions: &BTreeSet<String>,
 ) -> io::Result<Wrapped> {
-    if async_functions.len() > 64
-        || async_functions
-            .iter()
-            .any(|path| path.is_empty() || path.len() > 256)
-    {
-        return Err(invalid(
-            "expected at most 64 named async functions (up to 256 bytes each)",
-        ));
+    wrap_rust_with_options(
+        package,
+        root,
+        name,
+        version,
+        specializations,
+        features,
+        &WrapOptions {
+            async_functions: async_functions.clone(),
+            ..WrapOptions::default()
+        },
+    )
+}
+
+/// Inspect a local library with explicitly selected async, iterator and callback adapters.
+pub fn wrap_rust_with_options(
+    package: &Path,
+    root: &Path,
+    name: &str,
+    version: &str,
+    specializations: &BTreeMap<String, String>,
+    features: &[&str],
+    options: &WrapOptions,
+) -> io::Result<Wrapped> {
+    for (kind, paths) in [
+        ("async", &options.async_functions),
+        ("stream", &options.streams),
+        ("events", &options.events),
+    ] {
+        if paths.len() > 64
+            || paths
+                .iter()
+                .any(|path| path.trim().is_empty() || path.len() > 256)
+        {
+            return Err(invalid(format!(
+                "expected at most 64 named {kind} functions (up to 256 bytes each)"
+            )));
+        }
+    }
+    if let Some(path) = options.streams.union(&options.events).find(|path| {
+        options.streams.contains(*path) && options.events.contains(*path)
+            || options.async_functions.contains(*path)
+            || specializations.contains_key(*path)
+    }) {
+        return Err(invalid(format!("conflicting adapter selections: {path}")));
     }
     wrap(
         package,
@@ -98,7 +143,7 @@ pub fn wrap_rust_with_async(
         version,
         specializations,
         Some(features),
-        async_functions,
+        options,
     )
 }
 
@@ -109,14 +154,16 @@ fn wrap(
     version: &str,
     specializations: &BTreeMap<String, String>,
     features: Option<&[&str]>,
-    async_functions: &BTreeSet<String>,
+    options: &WrapOptions,
 ) -> io::Result<Wrapped> {
     let scan = Scan::read(package, root, features)?;
     let mut model = Model::new(name, version);
     model.report = scan.reports;
     let mut context = Context::new(name, &scan.modules);
+    let root = &scan.modules[""];
+    let std_may_be_shadowed = root.bindings.contains("std") || root.glob;
     let mut used = BTreeSet::new();
-    let mut matched_async = BTreeSet::new();
+    let mut matched = BTreeSet::new();
     let mut resources = BTreeMap::<String, Vec<(&Module, &syn::ImplItemFn)>>::new();
     for module in scan.modules.values() {
         for item in &module.items {
@@ -125,19 +172,27 @@ fn wrap(
                     let name = function.sig.ident.to_string();
                     let path = module.qualified(&name);
                     let specialize = specializations.get(&path).map(String::as_str);
-                    let adapt_async = async_functions.contains(&path);
+                    let adapt_async = options.async_functions.contains(&path);
+                    let stream = options.streams.contains(&path);
+                    let events = options.events.contains(&path);
                     if specialize.is_some() {
                         used.insert(path.clone());
                     }
-                    if adapt_async {
-                        matched_async.insert(path.clone());
+                    if adapt_async || stream || events {
+                        matched.insert(path.clone());
                     }
-                    let result =
-                        model.function(&mut context, module, function, specialize, adapt_async);
-                    if specialize.is_some() || adapt_async {
+                    let result = if stream || events {
+                        model.adapter(&mut context, module, function, stream, std_may_be_shadowed)
+                    } else {
+                        model.function(&mut context, module, function, specialize, adapt_async)
+                    };
+                    if specialize.is_some() || adapt_async || stream || events {
                         if let Err(error) = &result {
                             return Err(invalid(format!("{path}: {error}")));
                         }
+                    }
+                    if result.is_ok() {
+                        model.free_functions.insert(path.clone());
                     }
                     model.record(path, result)?;
                 }
@@ -229,10 +284,16 @@ fn wrap(
             "specialization did not match a public function: {unused}"
         )));
     }
-    if let Some(unmatched) = async_functions.difference(&matched_async).next() {
-        return Err(invalid(format!(
-            "async selection did not match a supported public free function: {unmatched}"
-        )));
+    for (kind, paths) in [
+        ("async", &options.async_functions),
+        ("stream", &options.streams),
+        ("events", &options.events),
+    ] {
+        if let Some(unmatched) = paths.difference(&matched).next() {
+            return Err(invalid(format!(
+                "{kind} selection did not match a supported public free function: {unmatched}"
+            )));
+        }
     }
     context.finish(&mut model);
     model.finish()
@@ -243,6 +304,8 @@ struct Model {
     names: BTreeSet<String>,
     bodies: Vec<String>,
     resources: Vec<(Resource, String)>,
+    streams: BTreeSet<String>,
+    free_functions: BTreeSet<String>,
     conversion: String,
     report: Vec<Compatibility>,
 }
@@ -266,6 +329,8 @@ impl Model {
             names: BTreeSet::new(),
             bodies: Vec::new(),
             resources: Vec::new(),
+            streams: BTreeSet::new(),
+            free_functions: BTreeSet::new(),
             conversion: String::new(),
             report: Vec::new(),
         }
@@ -459,6 +524,121 @@ impl Model {
         ))
     }
 
+    fn adapter(
+        &mut self,
+        context: &mut Context<'_>,
+        module: &Module,
+        function: &syn::ItemFn,
+        stream: bool,
+        std_may_be_shadowed: bool,
+    ) -> io::Result<()> {
+        let sig = &function.sig;
+        let path = module.qualified(&sig.ident.to_string());
+        if sig.constness.is_some() || path.split("::").any(|part| part.starts_with("__wrap_")) {
+            return Err(invalid(
+                "unsupported const function or reserved adapter prefix",
+            ));
+        }
+        scan::attributes(&function.attrs)?;
+        nongeneric(sig)?;
+        let method = path.replace("::", "_");
+        let docs = scan::docs(&function.attrs);
+        if stream {
+            let ReturnType::Type(_, result) = &sig.output else {
+                return Err(invalid("expected impl Iterator<Item = u32>"));
+            };
+            iterator_bound(module, result, std_may_be_shadowed)?;
+            owned_arguments(sig)?;
+            let (params, args, _) = arguments(context, module, sig, None, false)?;
+            let name: String = method
+                .split('_')
+                .filter(|part| !part.is_empty())
+                .map(|part| {
+                    let mut parts = part.chars();
+                    parts.next().unwrap().to_ascii_uppercase().to_string() + parts.as_str()
+                })
+                .collect();
+            let id_name = format!("{name}StreamId");
+            let id = format!("{}::{id_name}", self.artifact.name);
+            let field = field(&path);
+            let opened = format!("{method}_open");
+            let next = format!("{method}_next");
+            let closed = format!("{method}_close");
+            self.add(
+                &opened,
+                params,
+                Shape::Ref(id.clone()),
+                format!(
+                    "self.{field}.check_insert(0)?;
+                 let __wrap_iter = ::std::iter::Iterator::fuse(::link_wrap_source::{path}({args}));
+                 Ok(self.{field}.insert(::std::boxed::Box::new(__wrap_iter), 0)?.into())"
+                ),
+                docs,
+            )?;
+            self.add(
+                &next,
+                vec![member("__wrap_id", Shape::Ref(id.clone()))],
+                Shape::Optional(Box::new(primitive(Primitive::U32))),
+                format!("Ok(::std::iter::Iterator::next(self.{field}.get_mut(__wrap_id.into())?))"),
+                Vec::new(),
+            )?;
+            self.add(
+                &closed,
+                vec![member("__wrap_id", Shape::Ref(id.clone()))],
+                unit(),
+                format!("self.{field}.remove(__wrap_id.into())?; Ok(())"),
+                Vec::new(),
+            )?;
+            self.add_handle(&id_name, &id);
+            self.streams.insert(path.clone());
+            self.resources.push((
+                Resource {
+                    name: format!("{name}Stream"),
+                    id,
+                    constructor: resource_method("open", &opened),
+                    methods: vec![resource_method("next", &next)],
+                    close: closed,
+                },
+                path,
+            ));
+        } else {
+            if !matches!(&sig.output, ReturnType::Default)
+                && !matches!(&sig.output, ReturnType::Type(_, ty) if matches!(ty.as_ref(), Type::Tuple(tuple) if tuple.elems.is_empty()))
+            {
+                return Err(invalid("an events producer must return unit"));
+            }
+            let mut owned = sig.clone();
+            let Some(FnArg::Typed(callback)) =
+                owned.inputs.pop().map(syn::punctuated::Pair::into_value)
+            else {
+                return Err(invalid("expected a final impl FnMut(u32) parameter"));
+            };
+            parameter(&callback)?;
+            callback_bound(module, &callback.ty, std_may_be_shadowed)?;
+            owned_arguments(&owned)?;
+            let (params, args, _) = arguments(context, module, &owned, None, false)?;
+            let separation = if args.is_empty() { "" } else { ", " };
+            self.add(
+                &format!("{method}_events"),
+                params,
+                Shape::List(Box::new(primitive(Primitive::U32))),
+                format!(
+                    "let mut __wrap_values = ::std::vec::Vec::new();
+                 let mut __wrap_overflow = false;
+                 ::link_wrap_source::{path}({args}{separation}|__wrap_value| {{
+                     if __wrap_values.len() == 1024 {{ __wrap_overflow = true; }}
+                     else {{ __wrap_values.push(__wrap_value); }}
+                 }});
+                 if __wrap_overflow {{
+                     Err(::std::io::Error::other(\"event adapter exceeded 1024 values\"))
+                 }} else {{ Ok(__wrap_values) }}"
+                ),
+                docs,
+            )?;
+        }
+        Ok(())
+    }
+
     fn operation(
         &mut self,
         context: &mut Context<'_>,
@@ -550,13 +730,20 @@ impl From<{name}> for ::link_resources::PoolKey {{
             self.conversion
         );
         source.push_str("#[derive(Default)]\nstruct Adapter {\n");
+        let mut fields = BTreeSet::new();
         for (_, path) in &self.resources {
             let field = field(path);
-            writeln!(
-                source,
-                "{field}: ::link_resources::Pool<::link_wrap_source::{path}>,"
-            )
-            .unwrap();
+            if !fields.insert(field.clone()) {
+                return Err(invalid(format!(
+                    "generated resource field collision: {path}"
+                )));
+            }
+            let ty = if self.streams.contains(path) {
+                "::std::boxed::Box<dyn ::std::iter::Iterator<Item = u32>>".into()
+            } else {
+                format!("::link_wrap_source::{path}")
+            };
+            writeln!(source, "{field}: ::link_resources::Pool<{ty}>,").unwrap();
         }
         source.push_str("}\nimpl WrappedApi for Adapter {\n");
         for body in &self.bodies {
@@ -572,6 +759,7 @@ impl From<{name}> for ::link_resources::PoolKey {{
             artifact: self.artifact,
             provider: crate::rust::checked_source(source)?,
             compatibility: self.report,
+            free_functions: self.free_functions,
         })
     }
 }
@@ -629,6 +817,105 @@ fn nongeneric(sig: &Signature) -> io::Result<()> {
     Ok(())
 }
 
+fn exact_bound<'a>(
+    module: &Module,
+    ty: &'a Type,
+    bare: &str,
+    qualified: &[&str],
+    std_may_be_shadowed: bool,
+) -> Option<&'a PathArguments> {
+    let Type::ImplTrait(item) = ty else {
+        return None;
+    };
+    let mut bounds = item.bounds.iter();
+    let Some(syn::TypeParamBound::Trait(bound)) = bounds.next() else {
+        return None;
+    };
+    if bounds.next().is_some()
+        || bound.paren_token.is_some()
+        || bound.lifetimes.is_some()
+        || !matches!(bound.modifier, syn::TraitBoundModifier::None)
+        || module.glob
+        || module.bindings.contains("u32")
+    {
+        return None;
+    }
+    let path = &bound.path;
+    let names = path
+        .segments
+        .iter()
+        .map(|part| part.ident.to_string())
+        .collect::<Vec<_>>();
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+    if !(names == [bare] && path.leading_colon.is_none()
+        || names == qualified && !std_may_be_shadowed && !module.bindings.contains("std"))
+        || path.leading_colon.is_none() && module.bindings.contains(names[0])
+        || path
+            .segments
+            .iter()
+            .take(names.len() - 1)
+            .any(|part| !part.arguments.is_empty())
+    {
+        return None;
+    }
+    path.segments.last().map(|part| &part.arguments)
+}
+
+fn is_u32(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path) if path.qself.is_none() && path.path.is_ident("u32"))
+}
+
+fn iterator_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<()> {
+    if matches!(exact_bound(module, ty, "Iterator", &["std", "iter", "Iterator"], std_may_be_shadowed),
+        Some(PathArguments::AngleBracketed(args)) if args.colon2_token.is_none() && args.args.len() == 1
+            && matches!(args.args.first(), Some(GenericArgument::AssocType(assoc))
+                if assoc.ident == "Item" && assoc.generics.is_none() && is_u32(&assoc.ty)))
+    {
+        Ok(())
+    } else {
+        Err(invalid("expected unshadowed impl Iterator<Item = u32>"))
+    }
+}
+
+fn callback_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<()> {
+    if matches!(exact_bound(module, ty, "FnMut", &["std", "ops", "FnMut"], std_may_be_shadowed),
+        Some(PathArguments::Parenthesized(args)) if args.inputs.len() == 1
+            && args.inputs.first().is_some_and(is_u32) && matches!(args.output, ReturnType::Default))
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            "expected a final unshadowed impl FnMut(u32) parameter",
+        ))
+    }
+}
+
+fn parameter(argument: &syn::PatType) -> io::Result<String> {
+    let Pat::Ident(pattern) = argument.pat.as_ref() else {
+        return Err(invalid("destructuring parameters need a manual adapter"));
+    };
+    if pattern.by_ref.is_some() || pattern.subpat.is_some() || !argument.attrs.is_empty() {
+        return Err(invalid("unsupported parameter pattern or attributes"));
+    }
+    let name = pattern.ident.to_string();
+    crate::identifier(&name)?;
+    if name.starts_with("__wrap_") {
+        return Err(invalid("parameter uses a reserved adapter prefix"));
+    }
+    Ok(name)
+}
+
+fn owned_arguments(sig: &Signature) -> io::Result<()> {
+    if sig.inputs.iter().any(
+        |arg| matches!(arg, FnArg::Typed(arg) if matches!(arg.ty.as_ref(), Type::Reference(_))),
+    ) {
+        return Err(invalid(
+            "stream and events adapters require owned parameters",
+        ));
+    }
+    Ok(())
+}
+
 fn arguments(
     context: &mut Context<'_>,
     module: &Module,
@@ -658,17 +945,7 @@ fn arguments(
         let FnArg::Typed(argument) = argument else {
             return Err(invalid("unexpected receiver"));
         };
-        let Pat::Ident(pattern) = argument.pat.as_ref() else {
-            return Err(invalid("destructuring parameters need a manual adapter"));
-        };
-        if pattern.by_ref.is_some() || pattern.subpat.is_some() || !argument.attrs.is_empty() {
-            return Err(invalid("unsupported parameter pattern or attributes"));
-        }
-        let name = pattern.ident.to_string();
-        crate::identifier(&name)?;
-        if name.starts_with("__wrap_") {
-            return Err(invalid("parameter uses a reserved adapter prefix"));
-        }
+        let name = parameter(argument)?;
         let plan = context.plan(module, &argument.ty, specialization, true, 0)?;
         args.push(plan.convert(&name, true));
         params.push(member(&name, plan.shape));

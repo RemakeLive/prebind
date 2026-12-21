@@ -1,3 +1,5 @@
+mod rustdoc;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -6,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
 use link::serde_json::{self, Value};
-use link_codegen::Wrapped;
+use link_codegen::{WrapOptions, Wrapped};
 use toml_edit::{value, Array, DocumentMut, InlineTable, Item, Table};
 
 use crate::{build, cache, invalid};
@@ -20,11 +22,15 @@ struct Options<'a> {
     out: Option<&'a Path>,
     features: Option<&'a str>,
     specialize: BTreeMap<String, String>,
-    async_functions: BTreeSet<String>,
+    adapters: WrapOptions,
+    analyze: bool,
+    rustdoc: Option<&'a Path>,
 }
 
 impl<'a> Options<'a> {
     fn parse(args: &'a [OsString]) -> io::Result<Self> {
+        let analyze = args.first().is_some_and(|arg| arg == "analyze");
+        let args = if analyze { &args[1..] } else { args };
         let [requested, rest @ ..] = args else {
             return Err(options_error());
         };
@@ -35,14 +41,21 @@ impl<'a> Options<'a> {
             out: None,
             features: None,
             specialize: BTreeMap::new(),
-            async_functions: BTreeSet::new(),
+            adapters: WrapOptions::default(),
+            analyze,
+            rustdoc: None,
         };
         while let [flag, arg, remainder @ ..] = rest {
             if arg.is_empty() {
                 return Err(options_error());
             }
             match flag.to_str() {
-                Some("--out") if values.out.is_none() => values.out = Some(Path::new(arg)),
+                Some("--out") if !analyze && values.out.is_none() => {
+                    values.out = Some(Path::new(arg))
+                }
+                Some("--rustdoc-json") if analyze && values.rustdoc.is_none() => {
+                    values.rustdoc = Some(Path::new(arg))
+                }
                 Some("--manifest-path") if values.manifest.is_none() => {
                     values.manifest = Some(Path::new(arg))
                 }
@@ -67,11 +80,17 @@ impl<'a> Options<'a> {
                         return Err(options_error());
                     }
                 }
-                Some("--async") if values.async_functions.len() < 64 => {
+                Some(flag @ ("--async" | "--stream" | "--events")) => {
+                    let selected = match flag {
+                        "--async" => &mut values.adapters.async_functions,
+                        "--stream" => &mut values.adapters.streams,
+                        _ => &mut values.adapters.events,
+                    };
                     let path = cache::word(arg)?;
-                    if path.trim().is_empty()
+                    if selected.len() >= 64
+                        || path.trim().is_empty()
                         || path.len() > 256
-                        || !values.async_functions.insert(path.to_owned())
+                        || !selected.insert(path.to_owned())
                     {
                         return Err(options_error());
                     }
@@ -88,7 +107,7 @@ impl<'a> Options<'a> {
 }
 
 fn options_error() -> io::Error {
-    invalid("expected wrap CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--out NEW_DIR] [--features a,b] [--async module::function (explicit local manifests only)] [--specialize function=TYPE]")
+    invalid("expected wrap [analyze] CRATE_OR_MANIFEST [--manifest-path Cargo.toml] [--features a,b] [--async PATH] [--stream PATH] [--events PATH] [--specialize function=TYPE]; --out only for wrap, --rustdoc-json only for analyze; adapters require an explicit local manifest")
 }
 
 fn feature_names(features: &str) -> io::Result<BTreeSet<&str>> {
@@ -119,7 +138,9 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     if (!local
         && (!build::label(args.requested)
             || args.features.is_some()
-            || !args.async_functions.is_empty()))
+            || !args.adapters.async_functions.is_empty()
+            || !args.adapters.streams.is_empty()
+            || !args.adapters.events.is_empty()))
         || (local && args.manifest.is_some())
     {
         return Err(options_error());
@@ -155,14 +176,14 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         }
         link_codegen::wrap_regex(&package.root, &package.library, package.version)?
     } else if local {
-        link_codegen::wrap_rust_with_async(
+        link_codegen::wrap_rust_with_options(
             &package.root,
             &package.library,
             package.name,
             package.version,
             &args.specialize,
             &package.features,
-            &args.async_functions,
+            &args.adapters,
         )?
     } else {
         link_codegen::wrap_rust(
@@ -173,11 +194,41 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
             &args.specialize,
         )?
     };
+    if args.analyze {
+        let rustdoc = args
+            .rustdoc
+            .map(|path| {
+                rustdoc::analyze(
+                    &cwd.join(path),
+                    package.library_name,
+                    package.version,
+                    &wrapped.free_functions,
+                )
+            })
+            .transpose()?;
+        let mut features = package.features.clone();
+        features.sort_unstable();
+        features.dedup();
+        let report = link::json!({
+            "format": 1,
+            "package": package.name,
+            "version": package.version,
+            "features": features,
+            "methods": wrapped.artifact.methods.iter().map(|item| &item.name).collect::<Vec<_>>(),
+            "resources": wrapped.artifact.resources.iter().map(|item| &item.name).collect::<Vec<_>>(),
+            "types": wrapped.artifact.types.iter().map(|item| &item.name).collect::<Vec<_>>(),
+            "items": wrapped.compatibility,
+            "rustdoc": rustdoc,
+        });
+        let mut out = io::stdout().lock();
+        serde_json::to_writer_pretty(&mut out, &report)?;
+        return writeln!(out);
+    }
     let default = PathBuf::from(format!("{}-link", package.name));
     let out = cwd.join(args.out.unwrap_or(&default));
     let parent = cache::absolute_tree(out.parent().ok_or_else(options_error)?, false)?;
     let out = parent.join(out.file_name().ok_or_else(options_error)?);
-    let files = files(&checkout, &package, wrapped, &args.async_functions)?;
+    let files = files(&checkout, &package, wrapped, &args.adapters)?;
     let directory = fs::DirBuilder::new();
     #[cfg(unix)]
     let directory = {
@@ -266,6 +317,7 @@ struct Package<'a> {
     registry: Option<&'a str>,
     root: PathBuf,
     library: PathBuf,
+    library_name: &'a str,
     features: Vec<&'a str>,
 }
 
@@ -357,6 +409,7 @@ fn source<'a>(meta: &'a Value, manifest: &Path, name: Option<&str>) -> io::Resul
         .next()
         .filter(|_| libraries.next().is_none())
         .ok_or_else(|| invalid("expected one ordinary Rust library target"))?;
+    let library_name = string(&library["name"])?;
     let library = Path::new(string(&library["src_path"])?);
     if !library.is_absolute()
         || library
@@ -381,6 +434,7 @@ fn source<'a>(meta: &'a Value, manifest: &Path, name: Option<&str>) -> io::Resul
             .expect("manifest parent")
             .to_owned(),
         library,
+        library_name,
         features,
     })
 }
@@ -389,7 +443,7 @@ fn files(
     checkout: &Path,
     package: &Package<'_>,
     mut wrapped: Wrapped,
-    async_functions: &BTreeSet<String>,
+    adapters: &WrapOptions,
 ) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
     let name = format!("{}-link", package.name);
     let path = |path: &Path| {
@@ -437,7 +491,7 @@ fn files(
     catalog["source"]["name"] = value(package.name);
     catalog["source"]["version"] = value(package.version);
     catalog["source"]["features"] = value(features.into_iter().collect::<Array>());
-    if !async_functions.is_empty() {
+    if !adapters.async_functions.is_empty() {
         let mut tokio = InlineTable::new();
         tokio.insert("package", "tokio".into());
         tokio.insert("version", "=1.54.2".into());
@@ -447,12 +501,15 @@ fn files(
             ["rt", "time", "net"].into_iter().collect::<Array>().into(),
         );
         cargo["dependencies"]["link_wrap_tokio"] = value(tokio);
-        catalog["source"]["async"] = value(
-            async_functions
-                .iter()
-                .map(String::as_str)
-                .collect::<Array>(),
-        );
+    }
+    for (kind, paths) in [
+        ("async", &adapters.async_functions),
+        ("streams", &adapters.streams),
+        ("events", &adapters.events),
+    ] {
+        if !paths.is_empty() {
+            catalog["source"][kind] = value(paths.iter().map(String::as_str).collect::<Array>());
+        }
     }
     catalog["source"]["identity"] = value(
         package

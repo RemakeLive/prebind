@@ -3,7 +3,9 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use syn::{Attribute, Item as Syntax, Lit, Meta, Visibility};
+use syn::{
+    punctuated::Punctuated, Attribute, Item as Syntax, Lit, MacroDelimiter, Meta, Token, Visibility,
+};
 
 use crate::{invalid, MAX_INPUT};
 
@@ -11,6 +13,8 @@ use super::Compatibility;
 
 const MAX_MODULES: usize = 64;
 const MAX_ITEMS: usize = 1024;
+const MAX_FEATURE_DEPTH: usize = 16;
+const MAX_FEATURE_PREDICATES: usize = 128;
 
 #[derive(Default)]
 pub(super) struct Module {
@@ -358,32 +362,88 @@ pub(super) fn public(visibility: &Visibility) -> bool {
 
 fn feature_gates(attrs: &[Attribute], features: &[&str]) -> io::Result<bool> {
     let mut enabled = true;
+    let mut remaining = MAX_FEATURE_PREDICATES;
     for attr in attrs {
         if !attr.path().is_ident("cfg") {
             attributes(std::slice::from_ref(attr))?;
             continue;
         }
-        let unsupported = || {
-            invalid("conditional declarations are not resolved except positive Cargo feature gates on free functions")
-        };
         let Meta::List(list) = &attr.meta else {
-            return Err(unsupported());
+            return Err(unsupported_predicate());
         };
-        let Meta::NameValue(value) = list.parse_args::<Meta>().map_err(|_| unsupported())? else {
-            return Err(unsupported());
-        };
-        let syn::Expr::Lit(expr) = &value.value else {
-            return Err(unsupported());
-        };
-        let Lit::Str(feature) = &expr.lit else {
-            return Err(unsupported());
-        };
-        if !value.path.is_ident("feature") || !expr.attrs.is_empty() {
-            return Err(unsupported());
+        let predicates = feature_children(list)?;
+        if predicates.len() != 1 {
+            return Err(unsupported_predicate());
         }
-        enabled &= features.contains(&feature.value().as_str());
+        enabled &= feature_predicate(&predicates[0], features, 0, &mut remaining)?;
     }
     Ok(enabled)
+}
+
+fn feature_predicate(
+    meta: &Meta,
+    features: &[&str],
+    depth: usize,
+    remaining: &mut usize,
+) -> io::Result<bool> {
+    if depth > MAX_FEATURE_DEPTH {
+        return Err(invalid("Cargo feature predicate nesting limit exceeded"));
+    }
+    *remaining = remaining
+        .checked_sub(1)
+        .ok_or_else(|| invalid("Cargo feature predicate budget exceeded"))?;
+    match meta {
+        Meta::NameValue(value) if value.path.is_ident("feature") => {
+            let syn::Expr::Lit(expr) = &value.value else {
+                return Err(unsupported_predicate());
+            };
+            let Lit::Str(feature) = &expr.lit else {
+                return Err(unsupported_predicate());
+            };
+            if !expr.attrs.is_empty() || !feature.suffix().is_empty() {
+                return Err(unsupported_predicate());
+            }
+            Ok(features.contains(&feature.value().as_str()))
+        }
+        Meta::List(list) if list.path.is_ident("not") => {
+            let children = feature_children(list)?;
+            if children.len() != 1 {
+                return Err(invalid("Cargo feature not(...) requires one predicate"));
+            }
+            Ok(!feature_predicate(
+                &children[0],
+                features,
+                depth + 1,
+                remaining,
+            )?)
+        }
+        Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
+            let all = list.path.is_ident("all");
+            let mut enabled = all;
+            for child in feature_children(list)? {
+                let matched = feature_predicate(&child, features, depth + 1, remaining)?;
+                if all {
+                    enabled &= matched;
+                } else {
+                    enabled |= matched;
+                }
+            }
+            Ok(enabled)
+        }
+        _ => Err(unsupported_predicate()),
+    }
+}
+
+fn feature_children(list: &syn::MetaList) -> io::Result<Punctuated<Meta, Token![,]>> {
+    if !matches!(list.delimiter, MacroDelimiter::Paren(_)) {
+        return Err(unsupported_predicate());
+    }
+    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .map_err(|_| unsupported_predicate())
+}
+
+fn unsupported_predicate() -> io::Error {
+    invalid("conditional declarations on free functions only support Cargo feature predicates and all/any/not")
 }
 
 pub(super) fn attributes(attrs: &[Attribute]) -> io::Result<()> {
@@ -475,4 +535,83 @@ pub(super) fn syntax(text: &str) -> io::Result<syn::File> {
         .map_err(|error| invalid(error.to_string()))?;
     crate::source::check_nesting(tokens, 0)?;
     syn::parse_file(text).map_err(|error| invalid(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::parse_quote;
+
+    use super::*;
+
+    #[test]
+    fn feature_gates_evaluate_empty_nested_and_stacked_predicates() -> io::Result<()> {
+        let features = &["extra", "with-mode"];
+        assert!(feature_gates(&[parse_quote!(#[cfg(all())])], features)?);
+        assert!(!feature_gates(&[parse_quote!(#[cfg(any())])], features)?);
+        let nested: Attribute = parse_quote!(#[cfg(all(
+            any(feature = "extra", feature = "other",),
+            not(any(feature = "inactive"),),
+            all(),
+        ),)]);
+        let required: Attribute = parse_quote!(#[cfg(feature = "with-mode")]);
+        assert!(feature_gates(
+            &[nested.clone(), required.clone()],
+            features
+        )?);
+        assert!(!feature_gates(&[nested, required], &["extra"])?);
+        Ok(())
+    }
+
+    #[test]
+    fn feature_gates_reject_malformed_and_unhandled_predicates_in_all_branches() {
+        for attr in [
+            parse_quote!(#[cfg()]),
+            parse_quote!(#[cfg(feature = "extra", feature = "inactive")]),
+            parse_quote!(#[cfg[feature = "extra"]]),
+            parse_quote!(#[cfg(all[feature = "extra"])]),
+            parse_quote!(#[cfg(not())]),
+            parse_quote!(#[cfg(not(feature = "extra", feature = "inactive"))]),
+            parse_quote!(#[cfg(feature = true)]),
+            parse_quote!(#[cfg(feature = "extra"suffix)]),
+            parse_quote!(#[cfg(feature = NAME)]),
+            parse_quote!(#[cfg(feature = concat!("extra"))]),
+            parse_quote!(#[cfg(feature = #[test] "extra")]),
+            parse_quote!(#[cfg(any(all(), target_os = "linux"))]),
+            parse_quote!(#[cfg(all(any(), unix))]),
+            parse_quote!(#[cfg(any(all(), cfg::all()))]),
+            parse_quote!(#[cfg(::feature = "extra")]),
+            parse_quote!(#[cfg_attr(feature = "extra", inline)]),
+        ] {
+            assert!(feature_gates(&[attr], &["extra"]).is_err());
+        }
+        let disabled = parse_quote!(#[cfg(feature = "inactive")]);
+        let unknown = parse_quote!(#[cfg(not(unix))]);
+        assert!(feature_gates(&[disabled, unknown], &["extra"]).is_err());
+    }
+
+    #[test]
+    fn feature_gates_enforce_nesting_and_cumulative_predicate_limits() -> io::Result<()> {
+        let mut meta: Meta = parse_quote!(feature = "extra");
+        for _ in 0..MAX_FEATURE_DEPTH {
+            meta = parse_quote!(all(#meta));
+        }
+        assert!(feature_gates(&[parse_quote!(#[cfg(#meta)])], &["extra"])?);
+        let deep = parse_quote!(#[cfg(any(all(), all(#meta)))]);
+        assert!(feature_gates(&[deep], &["extra"])
+            .unwrap_err()
+            .to_string()
+            .contains("nesting limit"));
+
+        let node: Meta = parse_quote!(all());
+        let wide = vec![node; MAX_FEATURE_PREDICATES - 2];
+        let many = parse_quote!(#[cfg(all(#(#wide),*))]);
+        let mut attrs = vec![parse_quote!(#[cfg(any())]), many];
+        assert!(!feature_gates(&attrs, &[])?);
+        attrs.push(parse_quote!(#[cfg(all())]));
+        assert!(feature_gates(&attrs, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("predicate budget"));
+        Ok(())
+    }
 }

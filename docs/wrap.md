@@ -28,12 +28,15 @@ manifest's direct, normal dependencies; the special `regex` command uses
 the checkout's locked resources example when no manifest is specified.
 Registry dependencies are restricted to crates.io.
 `--features` accepts up to sixteen unique simple Cargo feature names and only
-works with an explicit local package manifest. Link records the resolved
-features. With an explicit local manifest, the scanner includes public free
-functions whose `#[cfg(feature = "name")]` gates are all enabled in that
-resolved feature set. Disabled functions are skipped; mixed predicates,
-`cfg_attr`, and conditional modules, types, and methods remain unsupported.
-It does not expand macros or evaluate any other conditional attributes.
+works with an explicit local package manifest. Only in that mode, the
+scanner evaluates public free functions' `cfg` gates against the feature
+set resolved by locked Cargo metadata. It supports `feature = "name"`,
+`all(...)`, `any(...)`, and `not(...)`, with up to 16 levels of nesting and
+128 predicates total per function. All stacked gates must be true, and
+every predicate must be supported even in a branch that cannot affect the
+result. Target predicates, `cfg_attr`, and conditional modules, types, and
+methods remain unsupported. Link does not expand macros or evaluate code.
+Rerun wrapping if the resolved feature set changes.
 
 For an explicit local manifest, opt into public async free functions by
 name (repeat `--async` for each, up to 64):
@@ -143,7 +146,7 @@ exporting Rust's borrowed match type.
   original implementation.
 
 The generic analyzer follows only explicitly declared `pub mod` files
-within the package, not arbitrary files or symlinks. Conditional items,
+within the package, not arbitrary files or symlinks. Unsupported conditional items,
 other reexports, unresolved imports, custom attributes, unknown macros,
 private fields, recursive DTOs, unsafe functions, unselected async functions,
 unselected opaque iterators, unsupported borrows and unspecialized generics need manual

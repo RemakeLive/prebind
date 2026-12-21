@@ -20,8 +20,12 @@ pub fn gated_plus_two(value: u64) -> u64 { value + 2 }
 pub fn gated_disabled(value: u64) -> u64 { value }
 #[cfg(feature = "extra")]
 #[cfg(not(feature = "inactive"))]
-pub fn gated_mixed(value: u64) -> u64 { value }
-#[cfg(all(feature = "extra", target_os = "linux"))]
+pub fn gated_mixed(value: u64) -> u64 { value + 3 }
+#[cfg(all(any(feature = "extra", feature = "inactive",), not(any(feature = "inactive")), feature = "with-mode",))]
+pub fn gated_nested_enabled(value: u64) -> u64 { value + 4 }
+#[cfg(any(all(feature = "extra", feature = "inactive"), not(any(feature = "extra", feature = "with-mode"))))]
+pub fn gated_nested_disabled(value: u64) -> u64 { value }
+#[cfg(any(feature = "extra", target_os = "linux"))]
 pub fn gated_target(value: u64) -> u64 { value }
 pub async fn async_function() -> u64 { 1 }
 pub unsafe fn pointer(value: *const u8) -> *const u8 { value }
@@ -288,6 +292,8 @@ pub unsafe fn unsafe_stream() -> impl Iterator<Item = u32> { 0..3 }
 pub fn generic<T>(_: T) -> impl Iterator<Item = u32> { 0..3 }
 #[cfg(feature = "selected")]
 pub fn conditional() -> impl Iterator<Item = u32> { 0..3 }
+#[cfg(all(feature = "selected", not(any())))]
+pub fn conditional_events(mut cb: impl FnMut(u32)) { cb(1); }
 pub fn wrong_item() -> impl Iterator<Item = u64> { 0..3 }
 pub fn nested(mut cb: impl FnMut((u32,))) { cb((1,)); }
 pub fn pointer(cb: fn(u32)) { cb(1); }
@@ -326,6 +332,7 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--stream", "shadow::fake"],
         &["--stream", "missing"],
         &["--events", "missing"],
+        &["--events", "conditional_events", "--features", "selected"],
         &["--events", "nested"],
         &["--events", "pointer"],
         &["--events", "wrong_result"],
@@ -339,6 +346,13 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         let result = wrap(&out, flags)?;
         assert!(!result.status.success(), "{flags:?}");
         assert!(!out.exists(), "{flags:?}");
+        if matches!(flags[1], "conditional" | "conditional_events") {
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                stderr.contains("conditional declarations are not resolved"),
+                "{stderr}"
+            );
+        }
     }
     let wrapper = root.join("selected");
     ok(wrap(
@@ -561,6 +575,8 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
     assert!(contract.contains("Public DTO renamed"));
     assert!(contract.contains("Preserve operation documentation"));
     assert!(contract.contains("gated_plus_two"));
+    assert!(contract.contains("gated_mixed"));
+    assert!(contract.contains("gated_nested_enabled"));
     assert!(contract.contains("Available only with both positive features."));
     assert!(report.contains("required Cargo feature is disabled"));
     assert!(
@@ -574,11 +590,40 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         "reexport",
         "evaluated",
         "gated_disabled",
-        "gated_mixed",
+        "gated_nested_disabled",
         "gated_target",
     ] {
         assert!(!contract.contains(label), "{label}: {contract}");
     }
+    let analyzed = ok(command(
+        Command::new(CLI)
+            .current_dir(&temp)
+            .args(["wrap", "analyze"])
+            .arg(source.join("Cargo.toml"))
+            .args(["--features", "extra,with-mode", "--specialize", "echo=u64"]),
+    )?);
+    let analyzed: link::Value = link::serde_json::from_str(&analyzed)?;
+    let contract: link::Value = link::serde_json::from_str(&contract)?;
+    let methods: Vec<_> = contract["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|method| method["name"].clone())
+        .collect();
+    assert_eq!(analyzed["methods"], link::json!(methods));
+    assert_eq!(analyzed["features"], link::json!(["extra", "with-mode"]));
+    let items: link::Value = link::serde_json::from_str(&report)?;
+    assert_eq!(analyzed["items"], items);
+    let item = |name: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["item"] == name)
+            .unwrap()
+    };
+    assert_eq!(item("gated_nested_disabled")["classification"], "skipped");
+    assert_eq!(item("gated_target")["classification"], "unsupported");
     let failure = wrap(&a)?;
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("LINK-E108"));
@@ -627,13 +672,14 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
             .args(["wrap", "source-alias", "--specialize", "echo=u64", "--out"])
             .arg(&dep),
     )?);
-    let enabled: link::Value = link::serde_json::from_slice(&fs::read(a.join("contract.json"))?)?;
     let by_name: link::Value = link::serde_json::from_slice(&fs::read(dep.join("contract.json"))?)?;
-    let mut enabled = enabled;
-    enabled["methods"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|method| method["name"] != "gated_plus_two");
+    let mut enabled = contract;
+    enabled["methods"].as_array_mut().unwrap().retain(|method| {
+        !matches!(
+            method["name"].as_str(),
+            Some("gated_plus_two" | "gated_mixed" | "gated_nested_enabled")
+        )
+    });
     assert_eq!(enabled, by_name);
     fs::write(source.join("build.rs"), "fn main() {}")?;
     let target = temp.join("build");
@@ -653,6 +699,8 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         assert_eq!(api.echo(41)?, 41);
         assert_eq!(api.detail_leaf(20)?, 21);
         assert_eq!(api.gated_plus_two(40)?, 42);
+        assert_eq!(api.gated_mixed(39)?, 42);
+        assert_eq!(api.gated_nested_enabled(38)?, 42);
         assert_eq!(api.trim_ref("  trimmed ")?, "trimmed");
         assert_eq!(api.slice_len_ref(&[1, 2, 3])?, 3);
         assert_eq!(api.bytes_ref(&[4, 5])?.as_ref(), &[4, 5]);
@@ -681,6 +729,8 @@ fn local_static_wrap_is_deterministic_and_runs_only_after_explicit_build() -> io
         &provider,
         true,
         r#"
+        assert_eq!(api.gated_mixed(39)?, 42);
+        assert_eq!(api.gated_nested_enabled(38)?, 42);
         let value = api.lookup(41)?.unwrap();
         assert_eq!(api.alias_roundtrip(value.clone())?.unwrap(), value);
         assert_eq!(api.alias_blob(link::Bytes(vec![1, 2]))?.as_ref(), &[1, 2]);

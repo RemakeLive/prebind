@@ -64,6 +64,30 @@ mutually exclusive. No remote alias, URL, or pixels are stored in history,
 and the WebView still loads no external URLs. Without `--remote-png`, Desk
 makes no Gateway request, even when a policy is set.
 
+## Optional GPU effects
+
+Create Desk with `--effects` (independently of `--gateway`) to add the
+Grayscale and Invert proof modes. The catalog must include Services 1.1 or
+newer, Compute, and Media. Original remains the default and does not
+access the GPU or FFmpeg. Selecting an effect applies it to the chosen
+size (Medium until you choose another). Desk resizes through Studio,
+decodes through Services, transforms packed RGBA8 through Compute, and
+encodes through Media. It checks the resulting PNG against the exact
+transformed RGBA8 before continuing to gzip, echo, and history.
+
+Set `LINK_COMPUTE_GPU=1` and the operator's `LINK_MEDIA_FFMPEG` absolute
+executable path and `LINK_MEDIA_FFMPEG_SHA256` pin to authorize the
+engines. FFmpeg is not bundled. Desk has no CPU fallback; if an effect
+fails, Desk keeps the previous proof and history, displays a fixed error,
+and lets you choose Original. History still records only resize presets,
+dimensions, and byte counts; it does not distinguish effects.
+
+```sh
+bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk --effects --gateway
+```
+
+## Smoke tests
+
 For a bounded native smoke, including a real button event and checks of the
 resulting PNG dimensions, gzip, echo, and SQL row:
 
@@ -75,7 +99,17 @@ cargo link package --release
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/smoke.ts /path/to/packaged/desk
 # For the Gateway build, exercise the single fetch and rejection cases on loopback:
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/gateway-smoke.ts /path/to/packaged/desk
+# For an effects build on Linux with a Vulkan adapter and a trusted local FFmpeg:
+xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+  LINK_COMPUTE_GPU=1 LINK_MEDIA_FFMPEG=/usr/bin/ffmpeg \
+  LINK_MEDIA_FFMPEG_SHA256="$(sha256sum /usr/bin/ffmpeg | cut -d' ' -f1)" \
+  bun examples/desk/effects-smoke.ts /path/to/packaged/desk
 ```
+
+The effects smoke clicks the DOM controls and uses `--smoke-effect gray`
+and `--smoke-effect invert` with `--smoke` to compare every RGB and alpha
+byte against a CPU reference. It also checks denial without GPU permission
+and with an incorrect FFmpeg pin, with no history changes.
 
 Xvfb is for headless Linux; a normal desktop does not need it. On Linux the
 pinned WebView requires GTK/WebKitGTK at runtime. See the

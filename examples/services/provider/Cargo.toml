@@ -1,6 +1,6 @@
 [package]
 name = "link-services-provider"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 publish = false
 
@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+crc32fast = "=1.5.6"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 link = { path = "../../../crates/link" }
 notify = { version = "=8.2.2", default-features = false }

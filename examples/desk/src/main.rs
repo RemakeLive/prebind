@@ -12,6 +12,40 @@ const SOURCE: &[u8] = include_bytes!("sample.png");
 const MAX_PNG: usize = 160 * 1024;
 const HISTORY_FILE: &str = "link-desk-v1.sqlite3";
 const SIZES: [(&str, u32, u32); 3] = [("Small", 16, 12), ("Medium", 96, 72), ("Large", 192, 144)];
+#[allow(unexpected_cfgs)]
+const EFFECTS: bool = cfg!(feature = "effects");
+const EFFECT_ERROR: &str = "Effect unavailable. Select Original to continue.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Original,
+    Gray,
+    Invert,
+}
+
+impl Effect {
+    const ALL: [Self; 3] = [Self::Original, Self::Gray, Self::Invert];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Gray => "gray",
+            Self::Invert => "invert",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Gray => "Grayscale",
+            Self::Invert => "Invert",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|effect| effect.key() == value)
+    }
+}
 
 #[derive(Default)]
 struct Options {
@@ -19,12 +53,13 @@ struct Options {
     remote_png: Option<String>,
     history: Option<PathBuf>,
     smoke: bool,
+    smoke_effect: Option<Effect>,
 }
 
 impl Options {
     fn parse() -> link::Result<Self> {
         let usage = || {
-            input("usage: desk [--png FILE | --remote-png ALIAS] [--history DIRECTORY] [--smoke]")
+            input("usage: desk [--png FILE | --remote-png ALIAS] [--history DIRECTORY] [--smoke [--smoke-effect gray|invert]]")
         };
         let mut args = std::env::args_os().skip(1);
         let mut opts = Self::default();
@@ -44,6 +79,13 @@ impl Options {
                 Some("--history") if opts.history.is_none() => {
                     opts.history = Some(PathBuf::from(value))
                 }
+                Some("--smoke-effect") if opts.smoke_effect.is_none() => {
+                    opts.smoke_effect = Some(match value.to_str() {
+                        Some("gray") => Effect::Gray,
+                        Some("invert") => Effect::Invert,
+                        _ => return Err(usage()),
+                    });
+                }
                 Some("--remote-png") if opts.remote_png.is_none() && opts.png.is_none() => {
                     let alias = value.into_string().map_err(|_| usage())?;
                     if alias.len() > 64
@@ -58,6 +100,11 @@ impl Options {
                 }
                 _ => return Err(usage()),
             }
+        }
+        if opts.smoke_effect.is_some() && !(opts.smoke && EFFECTS) {
+            return Err(input(
+                "--smoke-effect requires --smoke and an effects-enabled Desk build",
+            ));
         }
         Ok(opts)
     }
@@ -211,15 +258,74 @@ fn preview(png: &[u8], gzip: Option<usize>) -> link::Result<Preview> {
     })
 }
 
-fn resize(source: &[u8], preset: usize, db: &sqlite::DatabaseId) -> link::Result<Preview> {
+fn resize(source: &[u8], preset: usize) -> link::Result<link::Bytes> {
     let (_, width, height) = SIZES[preset];
-    let png = image::with(|api| {
+    image::with(|api| {
         let mut image = image::Image::load(api, source.to_vec().into())?;
         image.resize(width, height)?;
         let png = image.encode()?;
         image.close()?;
         Ok(png)
-    })?;
+    })
+}
+
+#[allow(unexpected_cfgs)]
+fn apply_effect(
+    png: &[u8],
+    preset: usize,
+    effect: Effect,
+    check_reference: bool,
+) -> link::Result<link::Bytes> {
+    #[cfg(feature = "effects")]
+    {
+        let (_, width, height) = SIZES[preset];
+        let source = photo::with(|api| api.photo_png_rgba_ref(png))?;
+        if source.len() != (width * height * 4) as usize {
+            return Err(io::Error::other("unexpected resized RGBA length"));
+        }
+        let transformed = compute::with(|api| match effect {
+            Effect::Gray => api.gpu_grayscale_ref(&source),
+            Effect::Invert => api.gpu_invert_ref(&source),
+            Effect::Original => Err(input("expected a GPU effect")),
+        })?;
+        let encoded = media::with(|api| api.media_rgba_to_png_ref(&transformed, width, height))?;
+        let decoded = photo::with(|api| api.photo_png_rgba_ref(&encoded))?;
+        if decoded != transformed {
+            return Err(io::Error::other("transformed PNG pixel round trip differs"));
+        }
+        if check_reference {
+            let mut expected = source;
+            for pixel in expected.0.chunks_exact_mut(4) {
+                match effect {
+                    Effect::Gray => {
+                        let gray = (77 * u32::from(pixel[0])
+                            + 150 * u32::from(pixel[1])
+                            + 29 * u32::from(pixel[2])
+                            + 128)
+                            >> 8;
+                        pixel[..3].fill(gray as u8);
+                    }
+                    Effect::Invert => pixel[..3].iter_mut().for_each(|value| *value ^= 0xff),
+                    Effect::Original => return Err(input("expected a GPU effect")),
+                }
+            }
+            if decoded != expected {
+                return Err(io::Error::other(
+                    "GPU pixels differ from the RGB and alpha reference",
+                ));
+            }
+        }
+        Ok(encoded)
+    }
+    #[cfg(not(feature = "effects"))]
+    {
+        let _ = (png, preset, effect, check_reference);
+        Err(input("effects are not enabled"))
+    }
+}
+
+fn record(png: link::Bytes, preset: usize, db: &sqlite::DatabaseId) -> link::Result<Preview> {
+    let (_, width, height) = SIZES[preset];
     let gzip = pipeline::with(|api| {
         let gzip = api.pipeline_bytes(png.clone(), vec![pipeline::ByteStep::Gzip])?;
         let decoded = api.pipeline_bytes(gzip.clone(), vec![pipeline::ByteStep::Gunzip])?;
@@ -275,12 +381,30 @@ fn page(
     original: &Preview,
     current: &Preview,
     history: &[[i64; 6]],
-    active: Option<usize>,
-    smoke: bool,
+    active: Option<(usize, Effect)>,
+    failed: bool,
 ) -> String {
+    let (preset, effect) = active.unwrap_or((1, Effect::Original));
     let mut controls = String::new();
     for (i, (label, w, h)) in SIZES.iter().enumerate() {
-        write!(controls, r#"<button type="button" id="size-{i}" data-size="{i}" aria-pressed="{}" aria-keyshortcuts="{}"><span>{label}</span><small>{w} × {h} · {}</small></button>"#, active == Some(i), i+1, i+1).unwrap();
+        write!(controls, r#"<button type="button" id="size-{i}" data-size="{i}" aria-pressed="{}" aria-keyshortcuts="{}"><span>{label}</span><small>{w} × {h} · {}</small></button>"#, active.is_some() && preset == i, i+1, i+1).unwrap();
+    }
+    let mut effects = String::new();
+    if EFFECTS {
+        effects.push_str(
+            r#"<fieldset><legend class="meta">PROOF EFFECT</legend><div class="controls effects">"#,
+        );
+        for choice in Effect::ALL {
+            write!(
+                effects,
+                r#"<button type="button" data-effect="{}" aria-pressed="{}">{}</button>"#,
+                choice.key(),
+                choice == effect,
+                choice.label()
+            )
+            .unwrap();
+        }
+        effects.push_str("</div></fieldset>");
     }
     let mut rows = String::new();
     for [id, preset, w, h, png, gzip] in history {
@@ -303,7 +427,11 @@ fn page(
     let gzip = current
         .gzip
         .map_or_else(|| "—".into(), |bytes| format!("{bytes} B"));
-    let status = if active.is_some() {
+    let status = if failed {
+        EFFECT_ERROR
+    } else if effect != Effect::Original {
+        "GPU effect applied; PNG and round trips verified"
+    } else if active.is_some() {
         "Round trips verified"
     } else {
         "Original PNG"
@@ -334,15 +462,24 @@ fn page(
     } else {
         "Session history"
     };
+    let history_note = if EFFECTS {
+        r#"<p class="meta">SIZE AND BYTE COUNTS ONLY · NO EFFECT LABELS</p>"#
+    } else {
+        ""
+    };
+    let proof = effect.label();
+    let mode = effect.key();
+    let smoke = opts.smoke && active.is_none() && !failed;
+    let smoke_effect = opts.smoke_effect.map_or("", Effect::key);
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link Desk</title><style>{STYLE}</style></head>
-<body data-smoke="{smoke}"><header><span>LINK DESK</span><span class="meta">CONTACT SHEET &nbsp;/&nbsp; 01</span></header>
+<body data-smoke="{smoke}" data-smoke-effect="{smoke_effect}" data-preset="{preset}" data-mode="{mode}"><header><span>LINK DESK</span><span class="meta">CONTACT SHEET &nbsp;/&nbsp; 01</span></header>
 <main><p class="meta accent">FIELD NOTES / IMAGE TOOLS</p><h1>PNG Inspector<span>.</span></h1>
 <p class="intro">One PNG, three print sizes. Follow the proof from pixels to bytes.</p>
 <div class="layout"><section aria-label="Current image"><div class="frame"><div class="stage"><img src="data:image/png;base64,{pixels}" alt="PNG under inspection, {w} by {h} pixels"></div><div class="caption"><strong>{source_name}</strong><span class="meta">{w} × {h} PX</span></div></div>
-<fieldset><legend class="meta">CHOOSE A PROOF SIZE</legend><div class="controls">{controls}</div></fieldset></section>
-<aside><section><p class="meta accent">01 / DETAILS</p><h2>Image record</h2><dl><dt>Original PNG</dt><dd>{source_w} × {source_h} · {source_bytes} B</dd>{fetch}<dt>Current PNG</dt><dd>{bytes} B</dd><dt>Gzip</dt><dd>{gzip}</dd></dl><p class="status" role="status">{status}</p></section>
-<section><p class="meta accent">02 / SQLITE</p><h2>{history_name}</h2><table><thead><tr><th>Size</th><th>Pixels</th><th>PNG / gzip B</th></tr></thead><tbody>{rows}</tbody></table></section></aside></div>
+<fieldset><legend class="meta">CHOOSE A PROOF SIZE</legend><div class="controls">{controls}</div></fieldset>{effects}</section>
+<aside><section><p class="meta accent">01 / DETAILS</p><h2>Image record</h2><dl><dt>Original PNG</dt><dd>{source_w} × {source_h} · {source_bytes} B</dd>{fetch}<dt>Current PNG · {proof}</dt><dd>{bytes} B</dd><dt>Gzip</dt><dd>{gzip}</dd></dl><p class="status" role="status">{status}</p></section>
+<section><p class="meta accent">02 / SQLITE</p><h2>{history_name}</h2>{history_note}<table><thead><tr><th>Size</th><th>Pixels</th><th>PNG / gzip B</th></tr></thead><tbody>{rows}</tbody></table></section></aside></div>
 <footer class="meta"><span>{footer}</span><span id="connection">CONNECTING…</span></footer></main><script>{BRIDGE}</script></body></html>"#
     )
 }
@@ -351,14 +488,19 @@ const STYLE: &str = r#"
 :root{color-scheme:light;--paper:#f8f2e5;--ink:#203e31;--muted:#536256;--rule:#d6ccba;--amber:#a04c21;background:var(--paper);color:var(--ink);font:15px system-ui,sans-serif}
 *{box-sizing:border-box}body{margin:0}header,footer{display:flex;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--rule)}header{padding-inline:clamp(20px,5vw,64px);font-weight:850;letter-spacing:.12em}main{max-width:1250px;margin:auto;padding:24px clamp(20px,5vw,64px)}h1,h2{font-family:Georgia,serif;letter-spacing:-.045em;font-weight:500}h1{font-size:clamp(48px,8vw,90px);line-height:1;margin:4px 0 8px}h1 span,.accent{color:var(--amber)}h2{font-size:28px;margin:6px 0 14px}.intro{margin:0 0 24px;color:var(--muted)}.meta,small,dd,td{font:11px ui-monospace,monospace;letter-spacing:.05em}.layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:26px}.frame{background:#fffaf0;border:1px solid var(--rule);padding:12px}.stage{display:grid;place-items:center;min-height:265px;overflow:hidden;background:repeating-conic-gradient(#e7ddc8 0% 25%,#f0e8d7 0% 50%) 50% / 24px 24px}.stage img{width:min(78%,385px);max-height:245px;object-fit:contain;image-rendering:pixelated}.caption{display:flex;justify-content:space-between;padding:10px 2px 0}.layout aside section{border-top:1px solid var(--rule);padding:8px 0 12px}.layout aside .meta{margin:7px 0 0}dl{display:grid;grid-template-columns:auto 1fr;gap:9px 12px}dd{margin:0;text-align:right}dt{color:var(--muted)}table{border-collapse:collapse;width:100%;text-align:left;font-size:12px}th,td{padding:7px 2px;border-bottom:1px solid var(--rule)}small{color:var(--muted)}.status{padding:7px 9px;background:#e8ecdc;border-left:3px solid var(--ink);font-size:13px}fieldset{border:0;padding:0;margin:16px 0 0}legend{padding:0 0 7px}.controls{display:flex;gap:7px}.controls button{flex:1;display:grid;gap:3px;text-align:left;padding:8px 10px;background:#fffaf0;color:var(--ink);border:1px solid var(--rule);font:inherit;cursor:pointer}.controls button[aria-pressed=true]{background:#ebddbc;border-color:var(--amber)}.controls button:hover,.controls button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}footer{margin-top:19px;border-top:1px solid var(--rule);border-bottom:none;color:var(--muted)}
 @media(max-width:690px){.layout{grid-template-columns:1fr}.stage{min-height:200px}footer{flex-wrap:wrap}}
+.controls.effects{gap:0}.controls.effects button{text-align:center}.controls.effects button+button{margin-left:-1px}.controls.effects button[aria-pressed=true],.controls.effects button:focus-visible{position:relative;z-index:1}
 "#;
 
 const BRIDGE: &str = r#"
 const buttons = [...document.querySelectorAll('button[data-size]')];
-for (const button of buttons) button.addEventListener('click', () => {
+const effects = [...document.querySelectorAll('button[data-effect]')];
+function resize(size, mode) {
   const revision = document.querySelector('meta[name=link-revision]')?.content;
-  if (revision) window.ipc.postMessage(`action:${revision}:resize:${button.dataset.size}`);
-});
+  if (revision && ['0','1','2'].includes(size) && ['original','gray','invert'].includes(mode))
+    window.ipc.postMessage(`action:${revision}:resize:${size}-${mode}`);
+}
+for (const button of buttons) button.addEventListener('click', () => resize(button.dataset.size, document.body.dataset.mode));
+for (const button of effects) button.addEventListener('click', () => resize(document.body.dataset.preset, button.dataset.effect));
 document.addEventListener('keydown', (event) => {
   if (!event.ctrlKey && !event.altKey && !event.metaKey && ['1','2','3'].includes(event.key)) {
     event.preventDefault();
@@ -368,9 +510,26 @@ document.addEventListener('keydown', (event) => {
 window.linkConsole = { connected() {
   document.getElementById('connection').textContent = 'PINNED IPC CONNECTED';
   document.querySelector('button[aria-pressed=true]')?.focus();
-  if (document.body.dataset.smoke === 'true') setTimeout(() => buttons[1].click(), 100);
+  if (document.body.dataset.smoke === 'true') {
+    const button = document.body.dataset.smokeEffect
+      ? effects.find(button => button.dataset.effect === document.body.dataset.smokeEffect)
+      : buttons[1];
+    setTimeout(() => button?.click(), 100);
+  }
 }};
 "#;
+
+fn selection(value: &str) -> Option<(usize, Effect)> {
+    let (preset, mode) = value.split_once('-')?;
+    let preset = match preset {
+        "0" => 0,
+        "1" => 1,
+        "2" => 2,
+        _ => return None,
+    };
+    let effect = Effect::parse(mode)?;
+    (EFFECTS || effect == Effect::Original).then_some((preset, effect))
+}
 
 fn inspect(
     db: &sqlite::DatabaseId,
@@ -378,8 +537,11 @@ fn inspect(
     source: &[u8],
     original: &Preview,
 ) -> link::Result<()> {
-    let initial_history = history(db)?;
+    let mut rows = history(db)?;
+    let initial_history = rows.clone();
     let smoke = opts.smoke;
+    let mut current = None;
+    let mut active = None;
     let mut view = webview::connect()?;
     let id = view.open(webview::WindowOptions {
         title: "Link Desk — PNG Inspector".into(),
@@ -391,7 +553,7 @@ fn inspect(
         if view
             .render(
                 id.clone(),
-                page(opts, original, original, &initial_history, None, smoke),
+                page(opts, original, original, &initial_history, None, false),
                 revision,
             )?
             .revision
@@ -415,25 +577,42 @@ fn inspect(
                 ));
             }
             if let Some(action) = view.poll_action(id.clone())? {
-                let preset = match (
-                    action.revision == revision,
-                    action.name.as_str(),
-                    action.value.as_str(),
-                ) {
-                    (true, "resize", "0") => 0,
-                    (true, "resize", "1") => 1,
-                    (true, "resize", "2") => 2,
-                    _ => continue,
+                if action.revision != revision || action.name != "resize" {
+                    continue;
+                }
+                let Some((preset, effect)) = selection(&action.value) else {
+                    continue;
                 };
-                let next = resize(source, preset, db)?;
-                let history = history(db)?;
+                if smoke && (preset != 1 || effect != opts.smoke_effect.unwrap_or(Effect::Original))
+                {
+                    return Err(io::Error::other("unexpected Desk smoke selection"));
+                }
+                let png = resize(source, preset)?;
+                let filtered = if effect == Effect::Original {
+                    Ok(png)
+                } else {
+                    apply_effect(&png, preset, effect, smoke)
+                };
+                let failed = filtered.is_err();
+                if let Ok(png) = filtered {
+                    current = Some(record(png, preset, db)?);
+                    active = Some((preset, effect));
+                    rows = history(db)?;
+                }
                 revision = revision
                     .checked_add(1)
                     .ok_or_else(|| io::Error::other("WebView revision overflow"))?;
                 if view
                     .render(
                         id.clone(),
-                        page(opts, original, &next, &history, Some(preset), false),
+                        page(
+                            opts,
+                            original,
+                            current.as_ref().unwrap_or(original),
+                            &rows,
+                            active,
+                            failed,
+                        ),
                         revision,
                     )?
                     .revision
@@ -442,7 +621,13 @@ fn inspect(
                     return Err(io::Error::other("incorrect updated WebView revision"));
                 }
                 if smoke {
-                    let latest = history
+                    if failed {
+                        return Err(io::Error::other(EFFECT_ERROR));
+                    }
+                    let next = current
+                        .as_ref()
+                        .ok_or_else(|| io::Error::other("missing smoke proof"))?;
+                    let latest = rows
                         .first()
                         .ok_or_else(|| io::Error::other("missing smoke history row"))?;
                     if initial_history
@@ -456,14 +641,14 @@ fn inspect(
                                 next.bytes as i64,
                                 next.gzip.unwrap_or_default() as i64,
                             ]
-                        || history.len() != (initial_history.len() + 1).min(6)
+                        || rows.len() != (initial_history.len() + 1).min(6)
                         || (next.width, next.height) != (96, 72)
                     {
                         return Err(io::Error::other(
                             "smoke dimensions or SQLite history differ",
                         ));
                     }
-                    return Ok(Some(history.len()));
+                    return Ok(Some(rows.len()));
                 }
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -475,6 +660,9 @@ fn inspect(
             view.close(id)?;
             if let Some(ms) = original.fetch_ms {
                 println!("fetch_ms={ms} fetch_bytes={}", original.bytes);
+            }
+            if let Some(effect) = opts.smoke_effect {
+                println!("effect={} exact_rgba_verified=true", effect.key());
             }
             println!(
                 "Link Desk smoke passed: WebView resize, 96x72 PNG, gzip, loopback, SQLite history; history_before={} history_after={count}",

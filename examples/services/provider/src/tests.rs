@@ -41,6 +41,40 @@ fn photo_accepts_three_formats_and_rejects_dimensions_before_decoding() -> Resul
 }
 
 #[test]
+fn photo_decodes_bounded_static_png_to_exact_rgba() -> Result<()> {
+    let pixels = [12, 34, 56, 78, 90, 123, 210, 0];
+    let fixture = || -> Result<Vec<u8>> {
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(image::RgbaImage::from_raw(2, 1, pixels.to_vec()).unwrap())
+            .write_to(&mut png, ImageFormat::Png)
+            .map_err(external)?;
+        Ok(png.into_inner())
+    };
+    let mut api = Adapters;
+    let png = fixture()?;
+    assert_eq!(api.photo_png_rgba(png.clone().into())?.as_ref(), pixels);
+    let mut junk = png.clone();
+    junk.push(0);
+    let mut wrong_width = png.clone();
+    wrong_width[16..20].copy_from_slice(&257_u32.to_be_bytes());
+    let mut bad_crc = png.clone();
+    bad_crc[29] ^= 1;
+    let mut gif = png.clone();
+    gif[..6].copy_from_slice(b"GIF89a");
+    for bad in [
+        gif,
+        png[..png.len() - 12].to_vec(),
+        junk,
+        wrong_width,
+        bad_crc,
+        vec![0; MAX_BYTES + 1],
+    ] {
+        assert!(api.photo_png_rgba(bad.into()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn strict_zip_rejects_unsafe_names_links_and_extra_entries() -> Result<()> {
     let mut api = Adapters;
     let zip = api.zip_pack("one.txt".into(), Bytes(vec![0, 1, 2]))?;

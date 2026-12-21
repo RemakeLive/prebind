@@ -39,6 +39,54 @@ pub fn thumbnail(data: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
     Ok(output.0)
 }
 
+pub fn png_rgba(png: &[u8]) -> io::Result<Vec<u8>> {
+    bounded(png.len())?;
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") || png.len() < 33 {
+        return Err(invalid("expected a PNG header"));
+    }
+    let width = u32::from_be_bytes(png[16..20].try_into().expect("PNG width"));
+    let height = u32::from_be_bytes(png[20..24].try_into().expect("PNG height"));
+    if !(1..=256).contains(&width) || !(1..=256).contains(&height) {
+        return Err(invalid("PNG width and height must each be 1–256"));
+    }
+    bounded(width as usize * height as usize * 4)?;
+    let mut chunks = &png[8..];
+    let mut first = true;
+    loop {
+        if chunks.len() < 12 {
+            return Err(invalid("incomplete PNG"));
+        }
+        let size = u32::from_be_bytes(chunks[..4].try_into().expect("PNG chunk size")) as usize;
+        if size > chunks.len() - 12 {
+            return Err(invalid("truncated PNG chunk"));
+        }
+        let (chunk, rest) = chunks.split_at(12 + size);
+        let (data, crc) = chunk[4..].split_at(4 + size);
+        if crc32fast::hash(data).to_be_bytes() != crc {
+            return Err(invalid("incorrect PNG chunk checksum"));
+        }
+        match &chunks[4..8] {
+            b"IHDR" if first => (),
+            b"IEND" if size == 0 && rest.is_empty() => break,
+            b"IEND" | b"IHDR" | b"acTL" | b"fcTL" | b"fdAT" => {
+                return Err(invalid("expected a single complete PNG image"));
+            }
+            _ => (),
+        }
+        first = false;
+        chunks = rest;
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(256);
+    limits.max_image_height = Some(256);
+    limits.max_alloc = Some(8 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(external)?.into_rgba8();
+    bounded(image.as_raw().len())?;
+    Ok(image.into_raw())
+}
+
 #[derive(Default)]
 struct Output(Vec<u8>);
 

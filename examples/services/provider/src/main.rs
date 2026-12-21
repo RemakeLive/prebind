@@ -33,6 +33,9 @@ impl Services for Adapters {
         bounded(data.len())?;
         media::thumbnail(&data, width, height).map(Bytes)
     }
+    fn photo_png_rgba(&mut self, png: Bytes) -> Result<Bytes> {
+        media::png_rgba(&png).map(Bytes)
+    }
     fn zip_pack(&mut self, name: String, data: Bytes) -> Result<Bytes> {
         bounded(data.len())?;
         archive::pack(&name, &data).map(Bytes)

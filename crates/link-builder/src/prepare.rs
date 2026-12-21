@@ -187,7 +187,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
         "webview" => link_codegen::export(WEBVIEW, "Desktop", "1.1.0")?,
         "studio" => link_codegen::recipe(STUDIO)?.artifact,
         "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.1.0")?,
-        "services" => link_codegen::export(SERVICES, "Services", "1.0.0")?,
+        "services" => link_codegen::export(SERVICES, "Services", "1.1.0")?,
         "gateway" => gateway()?,
         "compute" => link_codegen::export(COMPUTE, "Compute", "1.0.0")?,
         "media" => link_codegen::export(MEDIA, "Media", "1.0.0")?,

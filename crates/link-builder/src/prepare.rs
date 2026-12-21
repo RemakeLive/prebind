@@ -102,6 +102,33 @@ fn parse(bytes: &[u8]) -> io::Result<DocumentMut> {
         .map_err(io::Error::other)
 }
 
+fn gateway() -> io::Result<link_codegen::Artifact> {
+    use link_codegen::{Resource, ResourceMethod};
+
+    let mut artifact = link_codegen::export(GATEWAY, "Gateway", "1.0.0")?;
+    artifact.resources.push(Resource {
+        name: "WebSocket".into(),
+        id: "gateway::SocketId".into(),
+        constructor: ResourceMethod {
+            name: "open".into(),
+            method: "ws_open".into(),
+        },
+        methods: vec![
+            ResourceMethod {
+                name: "send".into(),
+                method: "ws_send".into(),
+            },
+            ResourceMethod {
+                name: "receive".into(),
+                method: "ws_receive".into(),
+            },
+        ],
+        close: "ws_close".into(),
+    });
+    artifact.contract()?;
+    Ok(artifact)
+}
+
 pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> {
     let (provider, prefix) = prepared(name).ok_or_else(|| {
         invalid("unknown prepared provider or alias; see docs/catalog.md for the allowlist")
@@ -146,7 +173,7 @@ pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> 
         "studio" => link_codegen::recipe(STUDIO)?.artifact,
         "toolbox" => link_codegen::export(TOOLBOX, "Toolbox", "1.1.0")?,
         "services" => link_codegen::export(SERVICES, "Services", "1.0.0")?,
-        "gateway" => link_codegen::export(GATEWAY, "Gateway", "1.0.0")?,
+        "gateway" => gateway()?,
         _ => unreachable!("fixed preparation entries"),
     };
     if !prefix.is_empty()

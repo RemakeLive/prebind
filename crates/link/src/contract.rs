@@ -428,7 +428,10 @@ impl Type {
         }
     }
 
-    pub(crate) fn accepts(&self, value: &Value) -> bool {
+    /// Check a dynamic JSON value against this wire type using the runtime's
+    /// validation rules. Use a type from a normalized [`Contract`]; this does
+    /// not normalize the schema or check portable nominal type identity.
+    pub fn accepts(&self, value: &Value) -> bool {
         match self {
             Self::Invalid => false,
             Self::Unit => value.is_null(),

@@ -142,9 +142,12 @@ digits, and underscores. Missing maps grant no permissions.
   characters or case-insensitive duplicates. Request and streamed response
   bodies are capped at 256 KiB. Replies include status and content type.
 - **WebSocket:** exact configured URL; only text messages are exposed, with
-  a 64 KiB frame and message limit. Use `ws_open`, `ws_send`, `ws_receive`,
-  and `ws_close` with a session-scoped ID. Errors and timeouts invalidate
-  the ID; nothing is replayed.
+  a 64 KiB frame and message limit. The generated `gateway::WebSocket`
+  handle (`WebSocket::open(api, alias)`, then `send`, `receive`, `close`)
+  borrows the session and attempts to close on drop. Use explicit `close`
+  to report close errors. Low-level `ws_*` methods use a session-scoped
+  `SocketId`. Errors and timeouts invalidate the ID; nothing is replayed.
+  The WebSocket resource methods are not allowed in cross-provider pipelines.
 - **Database:** use a named PostgreSQL (`postgres`) or MySQL (`mysql`) query,
   one bound string (up to 16 KiB), and one non-null string column. Results
   have at most 128 rows and 128 KiB of text. A lazy pool allows two

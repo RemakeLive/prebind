@@ -11,6 +11,7 @@ mod import;
 mod install;
 mod modules_dev;
 mod package;
+mod pipeline;
 mod portable;
 mod prepare;
 mod project_info;
@@ -94,6 +95,7 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         [cmd, args @ ..] if cmd == "sdk" => sdk::run(args),
         [cmd, args @ ..] if cmd == "catalog" => catalog::run(args),
         [cmd, args @ ..] if cmd == "compose" => compose::run(args),
+        [cmd, args @ ..] if cmd == "pipeline" => pipeline::run(args),
         [cmd, args @ ..] if cmd == "wrap" => wrap::run(args),
         [cmd, args @ ..] if cmd == "package" => package::run(args),
         [cmd, args @ ..] if cmd == "check" => project_info::check(install::manifest(args)?),
@@ -270,8 +272,9 @@ fn invalid(message: impl Into<String>) -> io::Error {
 fn usage() -> io::Error {
     const PACKAGE: &str = "package [--release] [--bin NAME] [--out NEW_DIR] [--manifest-path Cargo.toml] | package verify DIR INDEX_SHA256";
     const DISTRIBUTION: &str = "sdk export NEW_DIR | sdk verify DIR INDEX_SHA256 | sdk install SDK_DIR INDEX_SHA256 NEW_DIR | catalog export NEW_DIR [--manifest-path PATH] | catalog import DIR INDEX_SHA256 [--manifest-path PATH] [--replace] | catalog fetch OWNER/REPO TAG INDEX_SHA256 [--manifest-path PATH] | add NAME NAME... [--manifest-path PATH] | compose GROUPS.toml --out NEW_DIR";
+    const PIPELINE: &str = "pipeline check NAME.METHOD ... | pipeline run NAME.METHOD ...";
     const WRAP: &str = "wrap CRATE_OR_MANIFEST [--out NEW_DIR] | wrap analyze CRATE_OR_MANIFEST [--rustdoc-json FILE] (both accept [--manifest-path Cargo.toml] [--features a,b] [--async PATH] [--stream PATH] [--events PATH] [--specialize function=TYPE])";
     const DEV: &str = "dev [--once | [--turbo] [--timings] [--persist NAME]] [--release] [--backend cargo|forge|rustc|auto | --forge] [-- args]";
     io::Error::new(ErrorKind::InvalidInput,
-        format!("usage: cargo link new PATH [--profile micro|lite|standard] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release] [--backend cargo|forge | --forge] [-- args] | {DEV} | check | tree | info NAME | outdated | update NAME [--apply] | rollback NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | {DISTRIBUTION} | explain LINK-EXXX | {WRAP} | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
+        format!("usage: cargo link new PATH [--profile micro|lite|standard] | init [--manifest-path PATH] [--profile micro|lite|standard] | run [--release] [--backend cargo|forge | --forge] [-- args] | {DEV} | check | tree | info NAME | outdated | update NAME [--apply] | rollback NAME [--apply] | prepare NAME [--refresh] [--manifest-path PATH] | {PACKAGE} | {DISTRIBUTION} | {PIPELINE} | explain LINK-EXXX | {WRAP} | build [TARGET] [--manifest-path PATH] [--bin NAME] | verify PATH SHA256 | inspect PATH SHA256 | import SCHEMA_PATH ApiName | export SOURCE.rs ApiName PACKAGE_VERSION | generate FILE.json [--lite] [--methods a,b] | diff OLD NEW | compat OLD NEW | test FILE.json [EXE PIN] | recipe RECIPE.toml [contract|client [--lite] [--methods a,b]|provider] | add NAME [--manifest-path PATH] [--methods a,b] [--cached CONTRACT_SHA256 PROVIDER_SHA256 | --contract FILE --provider EXE --sha256 PIN] | remove NAME [--manifest-path PATH] | cache put CONTRACT EXE PIN | cache list | cache remove CONTRACT_SHA256 PROVIDER_SHA256 [--apply] | fetch NAME [--manifest-path PATH] | install [--manifest-path PATH] | doctor [--manifest-path PATH] | dev [webview|live] | dev modules SPEC.toml [--persistent] [--once] | bench [probe|resources|common]"))
 }

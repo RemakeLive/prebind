@@ -129,6 +129,10 @@ impl Fixture {
     }
 
     fn with_contract(declaration: &str, version: &str) -> io::Result<Self> {
+        Self::with_program(declaration, version, FIXTURE)
+    }
+
+    fn with_program(declaration: &str, version: &str, program: &str) -> io::Result<Self> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let source = root.join("provider.rs");
@@ -136,7 +140,7 @@ impl Fixture {
         let provider = root.join(format!("echo{}", env::consts::EXE_SUFFIX));
         let artifact = link_codegen::export(declaration, "Echo", version)?;
         let named = link::serde_json::to_vec(&artifact)?;
-        fs::write(&source, FIXTURE)?;
+        fs::write(&source, program)?;
         fs::write(&contract, &named)?;
         let hello = link::serde_json::json!({
             "kind":"hello", "protocol":link::PROTOCOL_VERSION, "contract": artifact.contract()?
@@ -262,6 +266,187 @@ fn overwrite(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     fs::write(path, bytes)
+}
+
+#[test]
+fn pipeline_checks_then_runs_installed_portable_steps_without_replay() -> io::Result<()> {
+    use std::io::Write as _;
+    const PROGRAM: &str = r##"
+#![forbid(unsafe_code)]
+use std::io::{self, Read, Write};
+fn frame(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    out.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    out.write_all(bytes)?;
+    out.flush()
+}
+fn main() -> io::Result<()> {
+    let name = "__PIPELINE_NAME__";
+    let trace = |event: &str| -> io::Result<()> {
+        if let Some(path) = std::env::var_os("PIPELINE_TEST_LOG") {
+            writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path)?, "{event}:{name}")?;
+        }
+        Ok(())
+    };
+    trace("start")?;
+    let mut out = io::stdout().lock();
+    let mut input = io::stdin().lock();
+    frame(&mut out, env!("MOCK_HELLO").as_bytes())?;
+    loop {
+        let mut header = [0; 4];
+        match input.read_exact(&mut header) {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            other => other?,
+        }
+        let len = u32::from_le_bytes(header) as usize;
+        assert!(len <= 1024 * 1024);
+        let mut body = vec![0; len];
+        input.read_exact(&mut body)?;
+        let request = std::str::from_utf8(&body).unwrap();
+        assert!(request.contains(r#""method":"echo""#));
+        let argument = request.split_once(r#""text":""#).unwrap().1.strip_suffix(r#""}}"#).unwrap();
+        trace("call")?;
+        if argument == "too_big" {
+            frame(&mut out, format!(r#"{{"kind":"ok","value":"{}"}}"#, "x".repeat(256 * 1024 + 1)).as_bytes())?;
+        } else if name == "second" && argument == "reject:first" {
+            frame(&mut out, br#"{"kind":"error","message":"fixture rejected the call"}"#)?;
+        } else {
+            frame(&mut out, format!(r#"{{"kind":"ok","value":"{argument}:{name}"}}"#).as_bytes())?;
+        }
+    }
+}
+"##;
+    let declaration = SOURCE.replace(
+        "    fn echo",
+        "    fn number(&mut self, value: u32) -> link::Result<u32>;\n    fn hidden(&mut self, text: String) -> link::Result<String>;\n    fn echo",
+    );
+    let fixture = |name: &str| {
+        Fixture::with_program(
+            &declaration.replace("name = \"echo\"", &format!("name = \"{name}\"")),
+            "1.0.0",
+            &PROGRAM.replace("__PIPELINE_NAME__", name),
+        )
+    };
+    let first = fixture("first")?;
+    let second = fixture("second")?;
+    let project = first.project("pipeline")?;
+    for (name, f) in [("first", &first), ("second", &second)] {
+        ok(first
+            .cli(&project)
+            .args(["add", name, "--contract"])
+            .arg(&f.contract)
+            .arg("--provider")
+            .arg(&f.provider)
+            .args(["--sha256", &f.pin, "--methods", "echo,number"])
+            .output()?);
+    }
+    let log = project.join("providers.log");
+    let command = |action: &str, steps: &[&str]| {
+        let mut command = first.cli(&project);
+        command
+            .args(["pipeline", action])
+            .args(steps)
+            .env("PIPELINE_TEST_LOG", &log);
+        command
+    };
+    let steps = ["first.echo", "second.echo"];
+    let verify = || command("check", &steps).output();
+    rejected(verify()?, "no Link installation");
+    assert!(!log.exists());
+    ok(first.cli(&project).arg("install").output()?);
+    let lock = Lock::read(&project, distribution::TARGET)?;
+    let report = ok(verify()?);
+    assert_eq!(ok(verify()?), report);
+    let string = link::json!({"kind": "primitive", "shape": "string"});
+    assert_eq!(
+        link::serde_json::from_str::<link::Value>(&report)?,
+        link::json!({
+            "generation": lock.generation,
+            "steps": [
+                {"provider":"first","method":"echo","input":string,"output":string},
+                {"provider":"second","method":"echo","input":string,"output":string}
+            ]
+        })
+    );
+    let run = |steps: &[&str], input: &[u8]| -> io::Result<Output> {
+        let mut child = command("run", steps)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let written = child.stdin.take().unwrap().write_all(input);
+        let result = child.wait_with_output()?;
+        if let Err(error) = written {
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+            assert!(!result.status.success());
+        }
+        Ok(result)
+    };
+    for (selectors, reason) in [
+        (
+            vec!["first.echo", "second.number"],
+            "pipeline shape mismatch",
+        ),
+        (
+            vec!["first.echo", "second.hidden"],
+            "pipeline method is not installed",
+        ),
+        (vec!["third.echo"], "unknown pipeline provider"),
+        (vec!["first.echo"; 17], "1 to 16 steps"),
+    ] {
+        let result = run(&selectors, br#""hello""#)?;
+        assert!(result.stdout.is_empty());
+        rejected(result, reason);
+    }
+    for (input, reason) in [
+        (&b"42"[..], "pipeline input does not match"),
+        (&b"\"hello\" false"[..], "trailing characters"),
+        (
+            &vec![b' '; 256 * 1024 + 1][..],
+            "pipeline JSON exceeds 256 KiB",
+        ),
+    ] {
+        let result = run(&steps, input)?;
+        assert!(result.stdout.is_empty());
+        rejected(result, reason);
+    }
+    assert!(!log.exists());
+    assert_eq!(
+        ok(run(
+            &["first.echo", "second.echo", "first.echo"],
+            br#""hello""#
+        )?),
+        "\"hello:first:second:first\"\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&log)?,
+        "start:first\nstart:second\ncall:first\ncall:second\ncall:first\n"
+    );
+    fs::remove_file(&log)?;
+    for (input, reason, trace) in [
+        (
+            br#""too_big""#.as_slice(),
+            "pipeline JSON exceeds 256 KiB",
+            "start:first\nstart:second\ncall:first\n",
+        ),
+        (
+            br#""reject""#.as_slice(),
+            "fixture rejected the call",
+            "start:first\nstart:second\ncall:first\ncall:second\n",
+        ),
+    ] {
+        let result = run(&steps, input)?;
+        assert!(result.stdout.is_empty());
+        rejected(result, reason);
+        assert_eq!(fs::read_to_string(&log)?, trace);
+        fs::remove_file(&log)?;
+    }
+    let artifact = distribution::asset(&project, Path::new(&lock.index.entries[1].path))?;
+    overwrite(&artifact, b"wrong executable pin")?;
+    let result = run(&steps, br#""hello""#)?;
+    assert!(result.stdout.is_empty());
+    rejected(result, "installed artifact digest mismatch");
+    assert!(!log.exists());
+    Ok(())
 }
 
 #[test]

@@ -111,6 +111,37 @@ Use the `index_sha256` printed by `package`. The bundle does not need the
 development project, cache, or a separate copy of the embedded PNG.
 Run `cargo link tree` or `cargo link info sqlite` to inspect the installation.
 
+### Chain installed providers with a pipeline
+
+From the project root, with `toolbox` and `services` already added and
+installed:
+
+```sh
+cargo link pipeline check toolbox.hex_decode services.http_local_echo toolbox.base64_encode
+printf '%s\n' '"6869"' | cargo link pipeline run toolbox.hex_decode services.http_local_echo toolbox.base64_encode
+# "aGk="
+```
+
+List 1 to 16 `NAME.METHOD` steps in order. Installed aliases resolve to
+their canonical providers. Each method must be selected in the installed
+portable contract and take exactly one parameter. Adjacent portable
+shapes must match exactly: nominal IDs and semantic types are preserved,
+even when their JSON representations are identical. Resource operations
+and handles are not supported. `check` prints the verified generation,
+canonical steps, and their input and output shapes without launching any
+provider. Neither command installs or updates anything.
+
+`run` reads a single dynamic JSON value from stdin (a JSON string includes
+quotes). The builder validates it before startup, binds all selected
+signatures and uses one pinned session per provider with a two-second
+deadline per call. Input, intermediate, and output JSON are capped at
+256 KiB each; the intermediates are kept in the builder and only the
+final value is printed. Provider policies and side effects still apply.
+Calls are not retried; the pipeline is not atomic, and earlier operations
+are not rolled back after a failure.
+
+### Run the application
+
 `connect()` launches a fresh session. `with` lazily reuses one session per
 thread per provider; these prepared aliases share the same session. A
 nested use of the same session returns `WouldBlock`, and errors never replay

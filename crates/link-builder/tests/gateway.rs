@@ -13,7 +13,7 @@ fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
     let root = temp.path().canonicalize()?;
     let app = root.join("client");
     let policy = root.join("gateway policy.json");
-    let cli = |args: &[&str], configured: bool| {
+    let command = |args: &[&str], configured: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_link-builder"));
         cmd.current_dir(if args[0] == "new" { &root } else { &app })
             .env("CARGO_NET_OFFLINE", "true")
@@ -24,7 +24,10 @@ fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
         if configured {
             cmd.env("LINK_GATEWAY_POLICY", &policy);
         }
-        let result = cmd.output()?;
+        cmd
+    };
+    let cli = |args: &[&str], configured: bool| {
+        let result = command(args, configured).output()?;
         assert!(
             result.status.success(),
             "{args:?}\n{}\n{}",
@@ -38,6 +41,23 @@ fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
     cli(&["add", "gateway"], false)?;
     cli(&["install"], false)?;
     assert!(cli(&["check"], false)?.contains("installation=verified"));
+    for method in [
+        "gateway.ws_open",
+        "gateway.ws_send",
+        "gateway.ws_receive",
+        "gateway.ws_close",
+    ] {
+        let output = command(&["pipeline", "check", method], false).output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{method}: {stderr}"
+        );
+        assert!(
+            stderr.contains("pipeline does not support resource methods"),
+            "{method}: {stderr}"
+        );
+    }
     fs::write(
         app.join("src/main.rs"),
         r#"
@@ -45,7 +65,9 @@ include!("../.link/modules.rs");
 fn main() -> link::Result<()> {
     gateway::with(|api| {
         assert!(api.http_request("http://127.0.0.1/".into(), "GET".into(), Default::default(), Vec::new().into()).is_err());
-        assert!(api.ws_open("missing".into()).is_err());
+        let error = gateway::WebSocket::open(api, "missing".into()).err()
+            .expect("unconfigured WebSocket endpoint should fail");
+        assert!(error.to_string().contains("denied by policy"));
         assert!(api.db_query("missing".into(), "lookup".into(), "synthetic".into()).is_err());
         let reply = api.http_request("widgets".into(), "GET".into(), Default::default(), Vec::new().into());
         if std::env::var_os("LINK_GATEWAY_POLICY").is_some() {

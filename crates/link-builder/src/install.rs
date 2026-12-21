@@ -388,10 +388,10 @@ pub fn install(manifest: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
-    let profile = project.profile()?;
     let mut cache = None;
     let configured = configuration(project, host, &mut cache)?
         .ok_or_else(|| invalid("no package.metadata.link table configured"))?;
+    let profile = project.profile()?;
     require_portable(profile, &configured)?;
     let root = &project.root;
     let managed = private_tree(root, Path::new(".link"))?;
@@ -647,7 +647,6 @@ pub(crate) fn ensure_open(project: &Project, host: &str) -> io::Result<Option<Lo
 }
 
 pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Lock>> {
-    let profile = project.profile()?;
     let mut cache = None;
     let configured = configuration(project, host, &mut cache)?;
     let root = &project.root;
@@ -663,6 +662,7 @@ pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Loc
         }
         return Ok(None);
     };
+    let profile = project.profile()?;
     require_portable(profile, &configured)?;
     if !cache::exists(&root.join(".link/link.lock"))? {
         return Err(stale(

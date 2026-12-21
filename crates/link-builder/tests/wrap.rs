@@ -282,9 +282,25 @@ pub fn sequence(start: u32) -> impl Iterator<Item = u32> {
     OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     (start..start+3).inspect(|_| { PULLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); })
 }
+pub fn unsigned() -> impl Iterator<Item = u64> { [u64::MAX, 0].into_iter() }
+pub fn signed() -> impl Iterator<Item = i64> { [i64::MIN, -1].into_iter() }
+pub fn flags() -> impl Iterator<Item = bool> { [true, false].into_iter() }
+pub fn text() -> impl Iterator<Item = String> {
+    (0..3).map(|index| match index {
+        0 => "é".repeat(32768),
+        1 => "é".repeat(32769),
+        _ => "再見".into(),
+    })
+}
 pub mod callbacks {
     pub fn emit(count: u32, mut callback: impl FnMut(u32)) {
         for value in (0..count).rev() { callback(value); }
+    }
+    pub fn unsigned(mut callback: impl FnMut(u64)) { callback(u64::MAX); }
+    pub fn signed(mut callback: impl FnMut(i16)) { callback(i16::MIN); callback(-1); }
+    pub fn flags(mut callback: impl FnMut(bool)) { callback(false); callback(true); }
+    pub fn text(count: u32, repeats: u32, mut callback: impl FnMut(String)) {
+        for _ in 0..count { callback("é".repeat(repeats as usize)); }
     }
 }
 pub fn borrowed(value: &str) -> impl Iterator<Item = u32> { 0..value.len() as u32 }
@@ -294,7 +310,13 @@ pub fn generic<T>(_: T) -> impl Iterator<Item = u32> { 0..3 }
 pub fn conditional() -> impl Iterator<Item = u32> { 0..3 }
 #[cfg(all(feature = "selected", not(any())))]
 pub fn conditional_events(mut cb: impl FnMut(u32)) { cb(1); }
-pub fn wrong_item() -> impl Iterator<Item = u64> { 0..3 }
+pub fn wrong_item() -> impl Iterator<Item = usize> { 0..3 }
+pub fn borrowed_item() -> impl Iterator<Item = &'static str> { ["borrowed"].into_iter() }
+pub fn borrowed_event(mut cb: impl FnMut(&str)) { cb("borrowed"); }
+pub fn float_item() -> impl Iterator<Item = f64> { [0.0].into_iter() }
+pub fn vec_event(mut cb: impl FnMut(Vec<u8>)) { cb(vec![1]); }
+type Text = String;
+pub fn aliased_item() -> impl Iterator<Item = Text> { ["aliased".into()].into_iter() }
 pub fn nested(mut cb: impl FnMut((u32,))) { cb((1,)); }
 pub fn pointer(cb: fn(u32)) { cb(1); }
 pub fn wrong_result(mut cb: impl FnMut(u32)) -> u32 { cb(1); 0 }
@@ -303,6 +325,14 @@ pub mod shadow {
     use std::ops::Fn as FnMut;
     pub fn fake() -> impl Iterator<Item = u32> { struct X; impl Iterator for X { type Item = u32; } X }
     pub fn fake_callback(cb: impl FnMut(u32)) { cb(1); }
+}
+pub mod shadow_items {
+    #[allow(non_camel_case_types)]
+    type u64 = i16;
+    type String = bool;
+    pub fn scalar() -> impl Iterator<Item = u64> { [-1].into_iter() }
+    pub fn text(mut cb: impl FnMut(String)) { cb(false); }
+    pub fn unshadowed() -> impl Iterator<Item = u8> { [255].into_iter() }
 }
 pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
 "#,
@@ -329,14 +359,21 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
         &["--stream", "generic"],
         &["--stream", "conditional", "--features", "selected"],
         &["--stream", "wrong_item"],
+        &["--stream", "borrowed_item"],
+        &["--stream", "float_item"],
+        &["--stream", "aliased_item"],
         &["--stream", "shadow::fake"],
+        &["--stream", "shadow_items::scalar"],
         &["--stream", "missing"],
         &["--events", "missing"],
         &["--events", "conditional_events", "--features", "selected"],
         &["--events", "nested"],
+        &["--events", "borrowed_event"],
+        &["--events", "vec_event"],
         &["--events", "pointer"],
         &["--events", "wrong_result"],
         &["--events", "shadow::fake_callback"],
+        &["--events", "shadow_items::text"],
         &["--stream", "sequence", "--events", "sequence"],
         &["--stream", "sequence", "--async", "sequence"],
         &["--stream", "sequence", "--stream", "sequence"],
@@ -364,11 +401,29 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             "callbacks::emit",
             "--stream",
             "explicit",
+            "--stream",
+            "unsigned",
+            "--stream",
+            "signed",
+            "--stream",
+            "flags",
+            "--stream",
+            "text",
+            "--stream",
+            "shadow_items::unshadowed",
+            "--events",
+            "callbacks::unsigned",
+            "--events",
+            "callbacks::signed",
+            "--events",
+            "callbacks::flags",
+            "--events",
+            "callbacks::text",
         ],
     )?);
     let provenance = fs::read_to_string(wrapper.join("Link.toml"))?;
-    assert!(provenance.contains(r#"streams = ["explicit", "sequence"]"#));
-    assert!(provenance.contains(r#"events = ["callbacks::emit"]"#));
+    assert!(provenance.contains(r#"streams = ["explicit", "flags", "sequence", "shadow_items::unshadowed", "signed", "text", "unsigned"]"#));
+    assert!(provenance.contains(r#"events = ["callbacks::emit", "callbacks::flags", "callbacks::signed", "callbacks::text", "callbacks::unsigned"]"#));
     let target = root.join("build");
     let provider = build(&wrapper, &target, "stream-source-link")?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -406,6 +461,35 @@ pub fn explicit() -> impl ::std::iter::Iterator<Item = u32> { 0..3 }
             assert_eq!(api.callbacks_emit_events(1024)?.len(), 1024);
             assert_eq!(api.callbacks_emit_events(1025).unwrap_err().to_string(), "event adapter exceeded 1024 values");
             assert_eq!(api.callbacks_emit_events(1)?, [0]);
+            let mut unsigned = UnsignedStream::open(&mut api)?;
+            assert_eq!(unsigned.next()?, Some(u64::MAX));
+            assert_eq!(unsigned.next()?, Some(0));
+            unsigned.close()?;
+            let mut signed = SignedStream::open(&mut api)?;
+            assert_eq!(signed.next()?, Some(i64::MIN));
+            assert_eq!(signed.next()?, Some(-1));
+            signed.close()?;
+            let mut flags = FlagsStream::open(&mut api)?;
+            assert_eq!(flags.next()?, Some(true));
+            assert_eq!(flags.next()?, Some(false));
+            flags.close()?;
+            let mut unshadowed = ShadowItemsUnshadowedStream::open(&mut api)?;
+            assert_eq!(unshadowed.next()?, Some(u8::MAX));
+            unshadowed.close()?;
+            let mut text = TextStream::open(&mut api)?;
+            assert_eq!(text.next()?, Some("é".repeat(32768)));
+            assert_eq!(text.next().unwrap_err().to_string(), "stream item exceeded 64 KiB");
+            assert_eq!(text.next()?.as_deref(), Some("再見"));
+            assert_eq!(text.next()?, None);
+            text.close()?;
+            assert_eq!(api.callbacks_unsigned_events()?, [u64::MAX]);
+            assert_eq!(api.callbacks_signed_events()?, [i16::MIN, -1]);
+            assert_eq!(api.callbacks_flags_events()?, [false, true]);
+            assert_eq!(api.callbacks_text_events(2, 16384)?, ["é".repeat(16384), "é".repeat(16384)]);
+            assert_eq!(api.callbacks_text_events(3, 16384).unwrap_err().to_string(), "event adapter exceeded 64 KiB of text");
+            assert_eq!(api.callbacks_text_events(1024, 0)?.len(), 1024);
+            assert_eq!(api.callbacks_text_events(1025, 0).unwrap_err().to_string(), "event adapter exceeded 1024 values");
+            assert_eq!(api.callbacks_text_events(1, 2)?, ["éé"]);
         "#,
         )?;
     }

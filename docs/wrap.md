@@ -63,20 +63,27 @@ cargo link wrap /absolute/path/source/Cargo.toml \
 ```
 
 `--stream` accepts a safe synchronous public free function with supported
-owned parameters returning `impl Iterator<Item = u32>` (or the
+owned parameters returning `impl Iterator<Item = T>` (or the
 `std::iter::Iterator` spelling). `name_open` creates a session-scoped ID
 without pulling an item, `name_next` advances once and returns `None` at
 EOF, and `name_close` releases the resource. Use explicit close; stale IDs
 are call errors. The pool bounds the number of open streams, not the
-iterator's own memory or execution time.
+iterator's own memory or execution time. A `String` larger than 64 KiB
+of UTF-8 returns a call error and is consumed; the next call can continue.
 
 `--events` accepts a unit-returning function with supported owned
-parameters followed by `callback: impl FnMut(u32)`. `name_events` collects
-values in callback order and returns one `Vec<u32>`. More than 1,024 events
-returns a call error, not a partial list. This synchronous adapter cannot
-preempt a producer or roll back its effects. Neither option accepts
-conditional declarations, shadowed traits, borrowed inputs, extra bounds,
-generic functions, or conflicts with another adapter for the same path.
+parameters followed by `callback: impl FnMut(T)`. `name_events` collects
+values in callback order and returns one `Vec<T>`. More than 1,024 events
+or more than 64 KiB of UTF-8 across `String` events returns a call error,
+not a partial list. This synchronous adapter cannot preempt a producer or
+roll back its effects.
+
+For either adapter, `T` must be an unshadowed bare `bool`, `i8`, `i16`,
+`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, or owned `String`. Aliases,
+borrowed values, collections, tuples, floats, and pointer-sized integers
+are not supported. Neither option accepts conditional declarations,
+shadowed traits, borrowed inputs, extra bounds, generic functions, or
+conflicts with another adapter for the same path.
 
 ## Analyze without generating files
 

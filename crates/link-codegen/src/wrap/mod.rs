@@ -19,6 +19,8 @@ use types::{Context, Plan};
 
 pub use regex::wrap_regex;
 
+const MAX_ADAPTER_STRING_BYTES: usize = 64 * 1024;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(crate = "link::serde")]
 pub struct Compatibility {
@@ -304,7 +306,7 @@ struct Model {
     names: BTreeSet<String>,
     bodies: Vec<String>,
     resources: Vec<(Resource, String)>,
-    streams: BTreeSet<String>,
+    streams: BTreeMap<String, Primitive>,
     free_functions: BTreeSet<String>,
     conversion: String,
     report: Vec<Compatibility>,
@@ -329,7 +331,7 @@ impl Model {
             names: BTreeSet::new(),
             bodies: Vec::new(),
             resources: Vec::new(),
-            streams: BTreeSet::new(),
+            streams: BTreeMap::new(),
             free_functions: BTreeSet::new(),
             conversion: String::new(),
             report: Vec::new(),
@@ -545,9 +547,9 @@ impl Model {
         let docs = scan::docs(&function.attrs);
         if stream {
             let ReturnType::Type(_, result) = &sig.output else {
-                return Err(invalid("expected impl Iterator<Item = u32>"));
+                return Err(invalid("expected impl Iterator<Item = T>"));
             };
-            iterator_bound(module, result, std_may_be_shadowed)?;
+            let item = iterator_bound(module, result, std_may_be_shadowed)?;
             owned_arguments(sig)?;
             let (params, args, _) = arguments(context, module, sig, None, false)?;
             let name: String = method
@@ -575,11 +577,24 @@ impl Model {
                 ),
                 docs,
             )?;
+            let pull =
+                format!("::std::iter::Iterator::next(self.{field}.get_mut(__wrap_id.into())?)");
+            let body = if item == Primitive::String {
+                format!(
+                    "let __wrap_next = {pull};
+                     if __wrap_next.as_ref().is_some_and(|value| value.len() > {MAX_ADAPTER_STRING_BYTES}) {{
+                         return Err(::std::io::Error::other(\"stream item exceeded 64 KiB\"));
+                     }}
+                     Ok(__wrap_next)"
+                )
+            } else {
+                format!("Ok({pull})")
+            };
             self.add(
                 &next,
                 vec![member("__wrap_id", Shape::Ref(id.clone()))],
-                Shape::Optional(Box::new(primitive(Primitive::U32))),
-                format!("Ok(::std::iter::Iterator::next(self.{field}.get_mut(__wrap_id.into())?))"),
+                Shape::Optional(Box::new(primitive(item))),
+                body,
                 Vec::new(),
             )?;
             self.add(
@@ -590,7 +605,7 @@ impl Model {
                 Vec::new(),
             )?;
             self.add_handle(&id_name, &id);
-            self.streams.insert(path.clone());
+            self.streams.insert(path.clone(), item);
             self.resources.push((
                 Resource {
                     name: format!("{name}Stream"),
@@ -611,26 +626,47 @@ impl Model {
             let Some(FnArg::Typed(callback)) =
                 owned.inputs.pop().map(syn::punctuated::Pair::into_value)
             else {
-                return Err(invalid("expected a final impl FnMut(u32) parameter"));
+                return Err(invalid("expected a final impl FnMut(T) parameter"));
             };
             parameter(&callback)?;
-            callback_bound(module, &callback.ty, std_may_be_shadowed)?;
+            let item = callback_bound(module, &callback.ty, std_may_be_shadowed)?;
             owned_arguments(&owned)?;
             let (params, args, _) = arguments(context, module, &owned, None, false)?;
             let separation = if args.is_empty() { "" } else { ", " };
+            let (byte_counter, check_bytes) = if item == Primitive::String {
+                (
+                    "let mut __wrap_bytes = 0usize;",
+                    format!(
+                        "__wrap_bytes = __wrap_bytes.saturating_add(__wrap_value.len());
+                         if __wrap_bytes > {MAX_ADAPTER_STRING_BYTES} {{
+                             __wrap_error = Some(\"event adapter exceeded 64 KiB of text\");
+                             return;
+                         }}"
+                    ),
+                )
+            } else {
+                ("", String::new())
+            };
+            let rust_item = primitive(item).rust();
             self.add(
                 &format!("{method}_events"),
                 params,
-                Shape::List(Box::new(primitive(Primitive::U32))),
+                Shape::List(Box::new(primitive(item))),
                 format!(
                     "let mut __wrap_values = ::std::vec::Vec::new();
-                 let mut __wrap_overflow = false;
-                 ::link_wrap_source::{path}({args}{separation}|__wrap_value| {{
-                     if __wrap_values.len() == 1024 {{ __wrap_overflow = true; }}
-                     else {{ __wrap_values.push(__wrap_value); }}
+                 let mut __wrap_error = None;
+                 {byte_counter}
+                 ::link_wrap_source::{path}({args}{separation}|__wrap_value: {rust_item}| {{
+                     if __wrap_error.is_some() {{ return; }}
+                     if __wrap_values.len() == 1024 {{
+                         __wrap_error = Some(\"event adapter exceeded 1024 values\");
+                         return;
+                     }}
+                     {check_bytes}
+                     __wrap_values.push(__wrap_value);
                  }});
-                 if __wrap_overflow {{
-                     Err(::std::io::Error::other(\"event adapter exceeded 1024 values\"))
+                 if let Some(message) = __wrap_error {{
+                     Err(::std::io::Error::other(message))
                  }} else {{ Ok(__wrap_values) }}"
                 ),
                 docs,
@@ -738,8 +774,9 @@ impl From<{name}> for ::link_resources::PoolKey {{
                     "generated resource field collision: {path}"
                 )));
             }
-            let ty = if self.streams.contains(path) {
-                "::std::boxed::Box<dyn ::std::iter::Iterator<Item = u32>>".into()
+            let ty = if let Some(&item) = self.streams.get(path) {
+                let item = primitive(item).rust();
+                format!("::std::boxed::Box<dyn ::std::iter::Iterator<Item = {item}>>")
             } else {
                 format!("::link_wrap_source::{path}")
             };
@@ -836,7 +873,6 @@ fn exact_bound<'a>(
         || bound.lifetimes.is_some()
         || !matches!(bound.modifier, syn::TraitBoundModifier::None)
         || module.glob
-        || module.bindings.contains("u32")
     {
         return None;
     }
@@ -861,33 +897,76 @@ fn exact_bound<'a>(
     path.segments.last().map(|part| &part.arguments)
 }
 
-fn is_u32(ty: &Type) -> bool {
-    matches!(ty, Type::Path(path) if path.qself.is_none() && path.path.is_ident("u32"))
-}
-
-fn iterator_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<()> {
-    if matches!(exact_bound(module, ty, "Iterator", &["std", "iter", "Iterator"], std_may_be_shadowed),
-        Some(PathArguments::AngleBracketed(args)) if args.colon2_token.is_none() && args.args.len() == 1
-            && matches!(args.args.first(), Some(GenericArgument::AssocType(assoc))
-                if assoc.ident == "Item" && assoc.generics.is_none() && is_u32(&assoc.ty)))
-    {
-        Ok(())
-    } else {
-        Err(invalid("expected unshadowed impl Iterator<Item = u32>"))
+fn adapter_item(module: &Module, ty: &Type) -> io::Result<Primitive> {
+    let unsupported = || invalid("expected an unshadowed bool, fixed-width integer or String item");
+    let Type::Path(path) = ty else {
+        return Err(unsupported());
+    };
+    let name = path
+        .path
+        .get_ident()
+        .filter(|_| path.qself.is_none())
+        .map(ToString::to_string)
+        .ok_or_else(unsupported)?;
+    if module.bindings.contains(&name) {
+        return Err(unsupported());
+    }
+    match Primitive::parse(&name) {
+        Some(
+            item @ (Primitive::Bool
+            | Primitive::I8
+            | Primitive::I16
+            | Primitive::I32
+            | Primitive::I64
+            | Primitive::U8
+            | Primitive::U16
+            | Primitive::U32
+            | Primitive::U64
+            | Primitive::String),
+        ) => Ok(item),
+        _ => Err(unsupported()),
     }
 }
 
-fn callback_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<()> {
-    if matches!(exact_bound(module, ty, "FnMut", &["std", "ops", "FnMut"], std_may_be_shadowed),
-        Some(PathArguments::Parenthesized(args)) if args.inputs.len() == 1
-            && args.inputs.first().is_some_and(is_u32) && matches!(args.output, ReturnType::Default))
-    {
-        Ok(())
-    } else {
-        Err(invalid(
-            "expected a final unshadowed impl FnMut(u32) parameter",
-        ))
+fn iterator_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<Primitive> {
+    let expected = || invalid("expected unshadowed impl Iterator<Item = T>");
+    let Some(PathArguments::AngleBracketed(args)) = exact_bound(
+        module,
+        ty,
+        "Iterator",
+        &["std", "iter", "Iterator"],
+        std_may_be_shadowed,
+    ) else {
+        return Err(expected());
+    };
+    if args.colon2_token.is_some() || args.args.len() != 1 {
+        return Err(expected());
     }
+    match args.args.first() {
+        Some(GenericArgument::AssocType(assoc))
+            if assoc.ident == "Item" && assoc.generics.is_none() =>
+        {
+            adapter_item(module, &assoc.ty)
+        }
+        _ => Err(expected()),
+    }
+}
+
+fn callback_bound(module: &Module, ty: &Type, std_may_be_shadowed: bool) -> io::Result<Primitive> {
+    if let Some(PathArguments::Parenthesized(args)) = exact_bound(
+        module,
+        ty,
+        "FnMut",
+        &["std", "ops", "FnMut"],
+        std_may_be_shadowed,
+    ) {
+        if args.inputs.len() == 1 && matches!(args.output, ReturnType::Default) {
+            return adapter_item(module, &args.inputs[0]);
+        }
+    }
+    Err(invalid(
+        "expected a final unshadowed impl FnMut(T) parameter",
+    ))
 }
 
 fn parameter(argument: &syn::PatType) -> io::Result<String> {
@@ -951,4 +1030,48 @@ fn arguments(
         params.push(member(&name, plan.shape));
     }
     Ok((params, args.join(", "), mutable))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_items_are_bare_unshadowed_owned_scalars() -> io::Result<()> {
+        let mut module = Module::default();
+        for (name, expected) in [
+            ("bool", Primitive::Bool),
+            ("i8", Primitive::I8),
+            ("i16", Primitive::I16),
+            ("i32", Primitive::I32),
+            ("i64", Primitive::I64),
+            ("u8", Primitive::U8),
+            ("u16", Primitive::U16),
+            ("u32", Primitive::U32),
+            ("u64", Primitive::U64),
+            ("String", Primitive::String),
+        ] {
+            let ty = syn::parse_str(name).unwrap();
+            assert_eq!(adapter_item(&module, &ty)?, expected);
+            module.bindings.insert(name.into());
+            assert!(adapter_item(&module, &ty).is_err(), "{name}");
+            module.bindings.clear();
+        }
+        for unsupported in [
+            "f32",
+            "u128",
+            "isize",
+            "Bytes",
+            "&str",
+            "(u8,)",
+            "Vec<u8>",
+            "String<>",
+            "::std::string::String",
+            "<T as Trait>::String",
+        ] {
+            let ty = syn::parse_str(unsupported).unwrap();
+            assert!(adapter_item(&module, &ty).is_err(), "{unsupported}");
+        }
+        Ok(())
+    }
 }

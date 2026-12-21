@@ -119,6 +119,18 @@ separates binding generators, RPC and local codecs. Existing
 [measurement plans](measurements.md) and [Studio captures](../results/studio.md)
 are independent of versioning acceptance.
 
+## P4-P7: Development and adoption
+
+The first implementation slice uses the existing process boundary and
+pinned catalog. It does not make the experimental backends release defaults.
+
+| Phase | Available to try | Remaining acceptance work |
+| --- | --- | --- |
+| P4: Turbo | [Instrumented watcher](quickstart.md), explicit Cargo or Forge, session metadata reuse, [SQLite edit measurements](../results/sdk/turbo.md) | Persistent provider handoff, guarded direct rustc plans, comparisons with Kache, Cranelift and linkers; measure sub-200 ms edits without weakening checks. |
+| P5: Wrap | [Source adapters](wrap.md) with selected positive feature gates | Rustdoc JSON, broader cfg resolution, async and stream adapters, typed multi-provider pipeline planning. |
+| P6: Distribution | Multiple names in one manifest edit from an [authorized local catalog](distribution.md) | Remote registry policy and updates, permission-scoped network, storage and media services. |
+| P7: Link Desk | [Independent Micro desktop template](../examples/desk/README.md) using an installed SDK and catalog | Persistent data, more workflows, matched native and Node baselines, installers and published releases. |
+
 ## Future: First additional language
 
 After the Rust gates pass, target **Node-API with generated TypeScript

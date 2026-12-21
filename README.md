@@ -82,6 +82,9 @@ separate, import-free probe, not a general provider loader.
 
 ## Run the examples
 
+Start with the [Link Desk quickstart](examples/desk/README.md) to build a
+standalone Micro desktop PNG inspector from an exported SDK and pinned catalog.
+
 - **Wrap an existing Rust crate:** [generate and review an offline adapter](docs/wrap.md) with `cargo link wrap`.
 
 - **Link Studio:** run the same [image workbench](examples/studio/README.md)

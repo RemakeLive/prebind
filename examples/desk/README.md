@@ -1,0 +1,41 @@
+# Link Desk
+
+Link Desk is a native PNG inspector built from an independent Link Micro
+SDK and a pinned provider catalog. It displays an embedded source image,
+resizes it through Studio, checks a gzip round trip through Toolbox and a
+loopback echo through Services, then shows the six latest resize results
+from an in-memory SQLite database. The WebView loads no external URLs.
+Use the Small, Medium, and Large buttons by mouse, Tab/Enter, or keys 1–3.
+
+## Create and run
+
+Use a verified [exported SDK](../../docs/distribution.md#export-an-independent-sdk)
+and a catalog for the current host containing WebView 1.1 or newer, Studio,
+Toolbox 1.1 or newer, and Services. Get the catalog's index pin independently.
+With Bun, Rust, and the needed Cargo registry dependencies already cached:
+
+```sh
+bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk
+export PATH="/path/to/sdk/bin:$PATH"
+cd /path/to/new/desk
+cargo link run
+```
+
+The destination must not exist. The script copies the Rust template and
+sample PNG and installs the catalog's pinned providers offline. The app
+depends on the installed SDK, not this checkout. SQLite history lasts for
+one app session and no user files are opened.
+
+For a bounded native smoke, including a real button event and checks of the
+resulting PNG dimensions, gzip, echo, and SQL row:
+
+```sh
+xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 cargo link dev --once -- --smoke
+# Optional strict Forge backend: add --backend forge before --.
+cargo link package --release
+```
+
+Xvfb is for headless Linux; a normal desktop does not need it. On Linux the
+pinned WebView requires GTK/WebKitGTK at runtime. See the
+[package guide](../../docs/package.md) for independently verifying the
+index pin and launching a relocated package.

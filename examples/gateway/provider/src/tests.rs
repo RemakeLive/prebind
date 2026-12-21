@@ -128,6 +128,61 @@ fn database_uri_modes_and_missing_secret_are_fail_closed() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires the disposable loopback MySQL 8.4 fixture (bun tooling/test-mysql.ts)"]
+fn mysql_loopback_named_queries() -> io::Result<()> {
+    let variable = "LINK_GATEWAY_DB_MYSQL_FIXTURE";
+    let uri = std::env::var(variable).map_err(|_| io::Error::other("missing MySQL fixture URI"))?;
+    let endpoint = uri
+        .strip_prefix("mysql://fixture:")
+        .and_then(|uri| uri.strip_suffix("/linkfixture"))
+        .and_then(|uri| uri.split_once("@127.0.0.1:"));
+    assert!(
+        endpoint.is_some_and(|(password, port)| {
+            password.len() == 64
+                && password.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|port| port > 0)
+        }),
+        "expected a loopback MySQL fixture URI"
+    );
+
+    let mut api = Adapter::new(policy(json!({
+        "databases": {"data":{
+            "engine":"mysql",
+            "url_env":variable,
+            "queries":{
+                "lookup":"SELECT CAST(? AS CHAR CHARACTER SET utf8mb4)",
+                "wide":"SELECT CAST(? AS CHAR), 'other'",
+                "many":"WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<129) SELECT CAST(? AS CHAR) FROM seq"
+            }
+        }}
+    })))?;
+    let mut query =
+        |name: &str, input: &str| api.db_query("data".into(), name.into(), input.into());
+    for input in [
+        "O'Reilly said \"hello\"",
+        "café 東京 🦀",
+        "second distinct value",
+    ] {
+        assert_eq!(query("lookup", input)?, [input]);
+    }
+    assert_eq!(
+        query("unknown", "fixture").unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        query("wide", "fixture").unwrap_err().to_string(),
+        "Gateway query requires one parameter and one text column"
+    );
+    assert_eq!(
+        query("many", "fixture").unwrap_err().to_string(),
+        "Gateway database result exceeds 128 rows or 128 KiB"
+    );
+    assert_eq!(query("lookup", "still usable")?, ["still usable"]);
+    Ok(())
+}
+
 fn accept(listener: &TcpListener) -> io::Result<TcpStream> {
     let end = std::time::Instant::now() + TEST_IO;
     loop {

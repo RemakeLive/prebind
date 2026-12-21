@@ -235,6 +235,15 @@ A timeout does not prove that a remote operation had no effect. Use
 least-privilege database accounts and keep the policy and provider environment
 private. Gateway does not log DSNs, headers, or underlying driver diagnostics.
 
+Run `bun tooling/test-mysql.ts` from the checkout to smoke-test the MySQL
+backend. It requires Bun, a local Docker daemon with the pinned `mysql:8.4`
+image already cached, and cached Rust dependencies. The harness does not
+pull images or use any existing database. It starts a disposable container
+with a temporary data directory and a random loopback port, runs the ignored
+Gateway test offline, then stops the container. The test checks exact bound
+strings (including quotes and Unicode), rejected query shapes and row limits,
+and continued use of the session after rejection.
+
 ## Limits and trust
 
 - Toolbox engines build in `examples/toolbox/provider`, not in the SDK or

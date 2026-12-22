@@ -773,7 +773,7 @@ fn inspect(
         },
         ..Default::default()
     };
-    let mut view = webview::connect()?;
+    let mut view = webview::connect_with_timeout(std::time::Duration::from_secs(20))?;
     let id = view.open(webview::WindowOptions {
         title: "Prebind Desk — PNG Inspector".into(),
         width: 1080,

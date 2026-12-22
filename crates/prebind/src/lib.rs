@@ -148,6 +148,14 @@ macro_rules! __installed_session {
 
         /// Launch a new, independently owned provider session.
         pub fn connect() -> $crate::Result<$client> {
+            connect_with_timeout(::std::time::Duration::from_secs(5))
+        }
+
+        /// Launch a new session with a caller-chosen deadline covering the
+        /// handshake and every call. Use a longer deadline for providers whose
+        /// cold start legitimately exceeds the default, such as the first
+        /// native WebView startup on a machine.
+        pub fn connect_with_timeout(timeout: ::std::time::Duration) -> $crate::Result<$client> {
             let dev_root = if env!("PREBIND_BINDING_PACKAGED") == "1" {
                 None
             } else {
@@ -157,7 +165,7 @@ macro_rules! __installed_session {
                 dev_root,
                 env!("PREBIND_BINDING_GENERATION"),
             )?
-            .resolve(::std::time::Duration::from_secs(5))
+            .resolve(timeout)
         }
 
         /// Use the lazily initialized session on this thread, without retrying calls.

@@ -50,7 +50,7 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
     fs::create_dir_all(&target)?;
     let scratch = tempfile::Builder::new()
         .prefix("portable-cli.")
-        .tempdir_in(target)?;
+        .tempdir_in(&target)?;
     let host = std::env::var_os("PREBIND_TEST_TARGET")
         .map(Into::into)
         .unwrap_or_else(|| target.join("test-consumers"));

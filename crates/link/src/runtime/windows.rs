@@ -117,14 +117,9 @@ pub(super) fn launch(path: &Path, pin: &str) -> io::Result<(Isolation, File, Fil
             "Windows isolation requires local staging",
         ));
     }
-    let plain = root
-        .to_str()
-        .and_then(|text| text.strip_prefix(r"\\?\"))
-        .filter(|text| text.as_bytes().get(1) == Some(&b':'))
-        .map_or(root.clone(), PathBuf::from);
     let directory = tempfile::Builder::new()
         .prefix("link-provider-")
-        .tempdir_in(plain)?;
+        .tempdir_in(root)?;
     let stage = Stage { directory, profile };
     let staged = stage.directory.path().join("provider.exe");
     {
@@ -159,16 +154,7 @@ pub(super) fn launch(path: &Path, pin: &str) -> io::Result<(Isolation, File, Fil
     let (output, child_output) = anonymous_pipe()?;
     let mut launch = Launch::new(staged);
     launch.env_clear();
-    for name in ["SystemRoot", "windir", "SystemDrive"] {
-        if let Some(value) = std::env::var_os(name) {
-            launch.env(name, value);
-        }
-    }
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        launch.env("PATH", Path::new(&root).join("System32"));
-    }
-    launch.env("TEMP", stage.directory.path());
-    launch.env("TMP", stage.directory.path());
+    launch.env("LOCALAPPDATA", stage.directory.path());
     let process = launch
         .current_dir(stage.directory.path())
         .app_container(profile)

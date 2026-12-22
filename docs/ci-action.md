@@ -18,9 +18,15 @@ steps:
       version: v1.2.3
       index-sha256: <expected-sdk-index-sha256>   # recommended; see below
   - run: cargo prebind new app --profile micro --lean
-  - run: cargo prebind add sqlite
+  - run: |
+      cargo prebind catalog import "${{ steps.prebind.outputs.catalog-dir }}" "${{ steps.prebind.outputs.catalog-index-sha256 }}"
+      cargo prebind add sqlite
     working-directory: app
 ```
+
+The per-project `catalog import` is required even though the action already
+imports the catalog into the shared cache: `add` reads the project
+`Prebind.toml` catalog, which only the import creates.
 
 Pin the action itself by full commit SHA, exactly like the other third-party
 actions in this repository's workflows. The action:
@@ -35,8 +41,11 @@ actions in this repository's workflows. The action:
 4. Verifies the SDK with `cargo-prebind prebind sdk verify <sdk> <index>`
    and installs it under the runner tool cache, restored across runs with
    `actions/cache` keyed on the version, target and index pin.
-5. Adds the SDK `bin` directory to `PATH`, exports `PREBIND_CACHE_DIR`, and
-   imports the catalog (`catalog: "false"` skips the import).
+5. Runs `cargo fetch` for the two SDK crate manifests once, so later offline
+   scaffolds and builds can resolve their Cargo dependencies from the shared
+   registry cache, then adds the SDK `bin` directory to `PATH`, exports
+   `PREBIND_CACHE_DIR`, and imports the catalog into the cache
+   (`catalog: "false"` skips the import).
 
 Outputs: `sdk-dir`, `sdk-index-sha256`, `catalog-dir`, `catalog-index-sha256`.
 

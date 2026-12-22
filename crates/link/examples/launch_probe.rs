@@ -17,56 +17,56 @@ fn main() {
         Err(e) => println!("{label}: ERR {e}"),
     };
     let args = ["/d", "/c", "exit 0"];
-    show("plain inherited env", Launch::new(&cmd).args(args).spawn());
+    let names = [
+        "SystemRoot",
+        "windir",
+        "SystemDrive",
+        "ALLUSERSPROFILE",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "ProgramData",
+        "USERNAME",
+        "USERDOMAIN",
+        "COMPUTERNAME",
+        "ProgramFiles",
+        "TEMP",
+        "TMP",
+        "PATH",
+        "PATHEXT",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "COMSPEC",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+    ];
+    for name in names {
+        let mut launch = Launch::new(&cmd);
+        launch.args(args).env_clear().app_container(&profile);
+        if let Some(v) = std::env::var_os(name) {
+            launch.env(name, v);
+        }
+        show(&format!("AC clear + {name}"), launch.spawn());
+    }
+    let mut all = Launch::new(&cmd);
+    all.args(args).env_clear().app_container(&profile);
+    for name in names {
+        if let Some(v) = std::env::var_os(name) {
+            all.env(name, v);
+        }
+    }
+    show("AC clear + all names", all.spawn());
     show(
-        "plain env_clear",
-        Launch::new(&cmd).args(args).env_clear().spawn(),
-    );
-    show(
-        "AC inherited env",
-        Launch::new(&cmd).args(args).app_container(&profile).spawn(),
-    );
-    show(
-        "AC env_clear",
+        "AC clear + one dummy",
         Launch::new(&cmd)
             .args(args)
             .env_clear()
+            .env("X", "1")
             .app_container(&profile)
             .spawn(),
     );
-    show(
-        "AC env_clear + SystemRoot",
-        Launch::new(&cmd)
-            .args(args)
-            .env_clear()
-            .env("SystemRoot", &root)
-            .app_container(&profile)
-            .spawn(),
-    );
-    show(
-        "AC inherited + current_dir",
-        Launch::new(&cmd)
-            .args(args)
-            .current_dir(&dir)
-            .app_container(&profile)
-            .spawn(),
-    );
-    show(
-        "AC inherited + pipes",
-        Launch::new(&cmd)
-            .args(args)
-            .stdin(&r)
-            .stdout(&w2)
-            .app_container(&profile)
-            .spawn(),
-    );
-    show(
-        "AC inherited + job",
-        Launch::new(&cmd)
-            .args(args)
-            .app_container(&profile)
-            .spawn_in_job(&job),
-    );
+    let _ = (&job, &r, &w2);
     let _ = (w, r2);
 }
 

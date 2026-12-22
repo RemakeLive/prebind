@@ -455,7 +455,11 @@ mod tests {
             open(&mut pool, Path::new("relative")).unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
-        assert!(validate(&root.join("..")).is_err());
+        // Windows verbatim paths normalize `..` away during `join`, so build the
+        // probe as a raw string to keep a literal parent element on every platform.
+        let mut probe = root.as_os_str().to_os_string();
+        probe.push(format!("{}..", std::path::MAIN_SEPARATOR));
+        assert!(validate(Path::new(&probe)).is_err());
         fs::write(root.join("file"), b"not a directory")?;
         assert_eq!(
             open(&mut pool, &root.join("file")).unwrap_err().kind(),

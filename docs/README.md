@@ -47,3 +47,4 @@
 - [roadmap](design/roadmap.md) — status and future work.
 - [measurements](design/measurements.md) — benchmark methodology and results.
 - [plugin experiment v1](design/plugin-experiment-v1.md) — the TikTools plugins feasibility study.
+- [plugin experiment v2](design/plugin-experiment-v2.md) — project-owned providers: textintel migrated end-to-end.

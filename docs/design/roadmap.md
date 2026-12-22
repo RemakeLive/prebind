@@ -16,7 +16,10 @@ and the SDK crates. The example providers under `examples/` are demonstrative
 and are built manually or by the examples workflow; consuming repos build,
 pin and cache their own providers. The [plugin experiment](plugin-experiment-v1.md)
 measured consumer compile costs against real plugins and documented the
-provider API gaps a general capability would need to close.
+provider API gaps a general capability would need to close. Its successor
+[experiment v2](plugin-experiment-v2.md) validates the project-owned provider
+model end-to-end on one plugin and found the SDK exact-pin composability
+bug fixed after rc.2.
 
 ## What exists today
 

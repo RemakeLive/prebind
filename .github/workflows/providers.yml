@@ -30,5 +30,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
-      - run: cargo fetch --locked --manifest-path examples/${{ matrix.provider }}/provider/Cargo.toml
-      - run: cargo test --offline --locked -j2 --manifest-path examples/${{ matrix.provider }}/provider/Cargo.toml
+      - if: inputs.provider == 'all' || inputs.provider == matrix.provider
+        run: cargo fetch --locked --manifest-path examples/${{ matrix.provider }}/provider/Cargo.toml
+      - if: inputs.provider == 'all' || inputs.provider == matrix.provider
+        run: cargo test --offline --locked -j2 --manifest-path examples/${{ matrix.provider }}/provider/Cargo.toml

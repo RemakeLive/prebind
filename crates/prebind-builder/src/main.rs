@@ -199,7 +199,7 @@ fn explain(code: &str) -> io::Result<()> {
         "PREBIND-E103" => "The project did not run. Check cargo prebind check and the offline Cargo diagnostics.",
         "PREBIND-E104" => "Provider update or rollback was unavailable or rejected. Check trusted Prebind.toml pins, cache content, and contract compatibility.",
         "PREBIND-E105" => "Project watch, build, or launch failed. Fix the reported configuration or source problem and retry.",
-        "PREBIND-E106" => "Provider preparation failed. See docs/catalog.md for supported names and make the trusted checkout's locked build dependencies available offline.",
+        "PREBIND-E106" => "Provider preparation failed. See docs/guides/catalog.md for supported names and make the trusted checkout's locked build dependencies available offline.",
         "PREBIND-E107" => "Provider metadata could not be edited. Check the explicit catalog or cache pins and any conflicting provider entry.",
         "PREBIND-E108" => "Rust wrapper generation failed. Use an explicit locked Cargo package or direct dependency, review unsupported signatures, and select a new output directory.",
         "PREBIND-E109" => "Package creation or verification failed. Use a locked native project, a new output directory, and an independently trusted bundle.json SHA-256 pin.",

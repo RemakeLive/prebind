@@ -46,7 +46,7 @@ batch. This adapter calls into the guest once per item. RSS was not captured
 for the other engine runs.
 
 ```sh
-# First build the import-free component as in docs/component.md.
+# First build the import-free component as in docs/concepts/component.md.
 cargo build --locked -j1 --manifest-path examples/component/host/Cargo.toml --target-dir target/components/host --example timing
 bun tooling/bench/component.ts results/new-component target/components/host/debug/examples/timing COMPONENT PIN
 bun tooling/bench/probe.ts results/new-component

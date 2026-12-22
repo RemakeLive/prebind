@@ -60,7 +60,7 @@ provider for the resource, JSON, and compression stages. It runs the resize,
 PNG encode, and verified gzip round trip as a single typed preview call.
 The smoke report is unchanged.
 
-Follow the [Workbench build and pin instructions](../../docs/recipes.md#compose-a-media-or-workbench-provider).
+Follow the [Workbench build and pin instructions](../../docs/guides/recipes.md#compose-a-media-or-workbench-provider).
 Set `PREBIND_STUDIO_BINDINGS` to the generated Workbench client and
 `PREBIND_STUDIO_PROVIDER`/`PREBIND_STUDIO_PIN` to the Workbench executable and pin.
 Run with `--features composed` for IPC or `--features direct,composed` for
@@ -130,5 +130,5 @@ listed in the [WebView guide](../webview/README.md).
 
 This is a local demo, not a sandbox or an HTTP client for arbitrary URLs.
 Only run trusted executables and use local database paths you control.
-See the [recipe](../../docs/recipes.md) and [reload](../../docs/modules.md)
+See the [recipe](../../docs/guides/recipes.md) and [reload](../../docs/concepts/modules-and-live-dev.md)
 guides for the underlying APIs.

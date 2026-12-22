@@ -84,7 +84,7 @@ The SDK supports one window per process, local HTML up to 256 KiB, and a
 arbitrary JavaScript-evaluation endpoint. The bundled page uses no external
 resources, and the WebView restricts navigation. Only use trusted HTML and
 providers; the provider runs with your OS permissions. See the
-[contract trust model](../../docs/contracts.md).
+[contract trust model](../../docs/concepts/providers-and-contracts.md).
 
 `source/` is the separate comparison that builds Tao and Wry directly from
 source against the same UI and page. It is not needed to build the app.

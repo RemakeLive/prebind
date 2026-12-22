@@ -49,7 +49,7 @@ const smokePassed = "Generated pipeline, pinned tokenization and Candle, and GSt
 consume(work, "new", app, "--profile", "micro", "--lean");
 consume(app, "catalog", "import", join(work, "catalog"), catalogPin);
 for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx", "localnet", "inference", "media", "gateway", "audio"]) consume(app, "add", name);
-const example = readFileSync("docs/desktop-example.rs", "utf8").replace(/\r\n/g, "\n");
+const example = readFileSync("docs/examples/desktop-example.rs", "utf8").replace(/\r\n/g, "\n");
 let source = example.replace("use prebind::prelude::*;\n\nprebind::import!();",
   'use prebind::Result;\ninclude!("../.prebind/modules.rs");\nmod proof;')
   .replace("let db =", `eprintln!("smoke-phase: sqlx");

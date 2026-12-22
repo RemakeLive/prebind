@@ -173,7 +173,7 @@ fn services() -> io::Result<prebind_codegen::Artifact> {
 
 pub(crate) fn run(name: &str, manifest: &Path, refresh: bool) -> io::Result<()> {
     let (provider, prefix) = prepared(name).ok_or_else(|| {
-        invalid("unknown prepared provider or alias; see docs/catalog.md for the allowlist")
+        invalid("unknown prepared provider or alias; see docs/guides/catalog.md for the allowlist")
     })?;
     let (source, bin) = match provider {
         "webview" => ("examples/webview/provider/Cargo.toml", "webview-provider"),

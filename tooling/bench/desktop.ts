@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(ui::run_source("<h1>SQLite and image share one Studio session</h1>".into(), true)?.revision, 1);
     Ok(())
 }`;
-const example = readFileSync("docs/desktop-example.rs", "utf8");
+const example = readFileSync("docs/examples/desktop-example.rs", "utf8");
 for (const mode of ["micro", "forge", "lite", "standard", "direct"]) {
   const cwd = `${dir}/${mode}`;
   const profile = mode === "forge" ? "micro" : mode;

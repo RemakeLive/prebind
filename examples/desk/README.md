@@ -48,7 +48,7 @@ non-symlink files at most 160 KiB and within the Studio decoder's limits.
 Add `--gateway` when creating Desk to select the Gateway provider and
 enable `--remote-png ALIAS`. The normal template has no Gateway dependency.
 Set `PREBIND_GATEWAY_POLICY` to an absolute path to a trusted
-[Gateway policy](../../docs/catalog.md#gateway-120) with `GET` permission
+[Gateway policy](../../docs/guides/catalog.md#gateway-120) with `GET` permission
 for the named HTTP endpoint. Desk never accepts a URL on the command line.
 
 ```sh
@@ -103,7 +103,7 @@ All three effects require the operator's `PREBIND_MEDIA_FFMPEG` absolute
 executable path and `PREBIND_MEDIA_FFMPEG_SHA256` pin. Grayscale and Invert
 also require `PREBIND_COMPUTE_GPU=1`. Edges does not use Compute or require a
 GPU: it runs Canny with thresholds 20 and 100 through the [local OpenCV
-helper](../../docs/catalog.md#media-130), keeping the resized source alpha.
+helper](../../docs/guides/catalog.md#media-130), keeping the resized source alpha.
 Set `PREBIND_MEDIA_OPENCV` and `PREBIND_MEDIA_OPENCV_SHA256` to the helper's
 absolute executable path and independently authorized pin. FFmpeg and the
 helper are not bundled. Desk does not switch engines or fall back to
@@ -158,5 +158,5 @@ is displayed.
 
 Xvfb is for headless Linux; a normal desktop does not need it. On Linux the
 pinned WebView requires GTK/WebKitGTK at runtime. See the
-[package guide](../../docs/package.md) for independently verifying the
+[package guide](../../docs/guides/packaging.md) for independently verifying the
 index pin and launching a relocated package.

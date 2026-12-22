@@ -50,14 +50,18 @@ consume(work, "new", app, "--profile", "micro", "--lean");
 consume(app, "catalog", "import", join(work, "catalog"), catalogPin);
 for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx", "localnet", "inference", "media", "gateway", "audio"]) consume(app, "add", name);
 const example = readFileSync("docs/desktop-example.rs", "utf8").replace(/\r\n/g, "\n");
-const source = example.replace("use prebind::prelude::*;\n\nprebind::import!();",
+let source = example.replace("use prebind::prelude::*;\n\nprebind::import!();",
   'use prebind::Result;\ninclude!("../.prebind/modules.rs");\nmod proof;')
-  .replace("let db =", `assert_eq!(sqlx::with(|s| s.sqlx_group_totals(vec![20, 22]))?, 42);
+  .replace("let db =", `eprintln!("smoke-phase: sqlx");
+    assert_eq!(sqlx::with(|s| s.sqlx_group_totals(vec![20, 22]))?, 42);
+    eprintln!("smoke-phase: toolbox");
     toolbox::with(|t| {
         assert_eq!(t.hex_encode(vec![0xab].into())?, "ab");
         Ok(())
     })?;
+    eprintln!("smoke-phase: pipeline");
     assert_eq!(proof::run("6869".into())?, "aGk=");
+    eprintln!("smoke-phase: inference");
     inference::with(|api| {
         let ids = api.tokenize("café 世界".into())?;
         assert_eq!(ids, [1, 2]);
@@ -66,6 +70,7 @@ const source = example.replace("use prebind::prelude::*;\n\nprebind::import!();"
         assert_eq!(api.candle_predict(vec![2.0, 1.0])?, [0.0, 11.0, 0.0]);
         Ok(())
     })?;
+    eprintln!("smoke-phase: media");
     media::with(|api| {
         let denied = api.media_gst_pcm_to_flac(vec![0; 2].into(), 8000, 1).unwrap_err();
         assert!(denied.to_string().contains("Media GStreamer access denied"));
@@ -73,11 +78,13 @@ const source = example.replace("use prebind::prelude::*;\n\nprebind::import!();"
         assert!(api.media_pdf_page_count_ref(b"%PDF-1.4").unwrap_err().to_string().contains("Media PDFium access denied"));
         Ok(())
     })?;
+    eprintln!("smoke-phase: audio");
     audio::with(|api| {
         assert!(api.audio_play_wav_ref(&[]).unwrap_err().to_string().contains("playback denied by policy"));
         assert!(api.audio_capture_wav(0).unwrap_err().to_string().contains("capture denied by policy"));
         Ok(())
     })?;
+    eprintln!("smoke-phase: gateway");
     gateway::with(|api| {
         assert!(api.redis_get("fixture".into(), "item".into()).unwrap_err().to_string().contains("denied by policy"));
         assert!(api.redis_subscribe("fixture".into()).unwrap_err().to_string().contains("denied by policy"));
@@ -86,6 +93,11 @@ const source = example.replace("use prebind::prelude::*;\n\nprebind::import!();"
     println!("${smokePassed}; generation={}", proof::GENERATION);
     let db =`);
 if (!source.includes("proof::run") || !source.includes("mod proof;")) throw Error("desktop template drift");
+source = source
+  .replace("let db = sqlite::with", 'eprintln!("smoke-phase: sqlite");\n    let db = sqlite::with')
+  .replace("image::with(|studio| {", 'eprintln!("smoke-phase: image");\n    image::with(|studio| {')
+  .replace("let mut view = webview::connect()?;", 'eprintln!("smoke-phase: webview");\n    let mut view = webview::connect()?;');
+if (!source.includes("smoke-phase: webview")) throw Error("desktop phase markers drifted");
 writeFileSync(join(app, "src/main.rs"), source);
 copyFileSync("examples/resources/fixtures/sample.png", join(app, "src/sample.png"));
 consume(app, "install");

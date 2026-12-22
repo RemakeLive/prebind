@@ -5,6 +5,9 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 
+env:
+  FORGE_EXPERIMENTAL_WINDOWS: "1"
+
 jobs:
   conformance:
     strategy:
@@ -17,6 +20,24 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
+      - name: Install Forge (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version v0.2.3
+          echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
+      - name: Install Forge (Windows, experimental)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:FORGE_VERSION = 'v0.2.3'
+          irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
+          "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+      - name: Restore the shared Forge store
+        uses: actions/cache@v4
+        with:
+          path: ~/.forge/store
+          key: forge-store-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: forge-store-${{ runner.os }}-
       - name: Install ALSA development headers
         if: runner.os == 'Linux'
         run: |
@@ -29,15 +50,15 @@ jobs:
             cargo fetch --locked --manifest-path "$manifest/Cargo.toml"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - run: cargo test --workspace --locked -j2 --no-fail-fast -- --test-threads=1
+      - run: forge test --workspace --locked -j2 --no-fail-fast -- --test-threads=1
       - if: runner.os == 'Windows'
-        run: cargo test -p link --locked --features windows-isolation --test isolation
-      - run: cargo test --locked -j2 -p link-lite --no-default-features --features micro
-      - run: cargo test --offline --locked -j2 -p link-lite --no-default-features --features micro,fast-pin
-      - run: cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
-      - run: cargo test --locked -j2 --manifest-path examples/toolbox/provider/Cargo.toml
+        run: forge test -p link --locked --features windows-isolation --test isolation
+      - run: forge test --locked -j2 -p link-lite --no-default-features --features micro
+      - run: forge test --offline --locked -j2 -p link-lite --no-default-features --features micro,fast-pin
+      - run: forge clippy --workspace --all-targets --locked -j2 -- -D warnings
+      - run: forge test --locked -j2 --manifest-path examples/toolbox/provider/Cargo.toml
       - name: Check public SDK documentation
-        run: cargo doc --workspace --locked -j2 --no-deps
+        run: forge doc --workspace --locked -j2 --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Build and exercise a local provider
@@ -63,18 +84,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo link-demo $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo run --locked --offline -j2 --manifest-path "$consumer/Cargo.toml" -- $path $digest
+          forge run --locked --offline -j2 --manifest-path "$consumer/Cargo.toml" -- $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:LINK_INSTALL_TEST_PATH = $path
           $env:LINK_INSTALL_TEST_SHA256 = $digest
-          cargo test --locked -j2 -p link-builder --test install -- --ignored
+          forge test --locked -j2 -p link-builder --test install -- --ignored
           exit $LASTEXITCODE
       - name: Exercise the pinned native and IPC probe
         shell: pwsh
         run: |
-          cargo build --release --locked -j2 -p link-native-example
+          forge build --release --locked -j2 -p link-native-example
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --locked -j2 -p link-typed-example --bin link-probe
+          forge build --release --locked -j2 -p link-typed-example --bin link-probe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:RUNNER_OS -eq "Windows") {
             $env:LINK_NATIVE_TEST_PATH = (Resolve-Path target/release/link_native_example.dll).Path
@@ -85,13 +106,13 @@ jobs:
           }
           $env:LINK_NATIVE_TEST_SHA256 = (Get-FileHash $env:LINK_NATIVE_TEST_PATH -Algorithm SHA256).Hash
           $env:LINK_IPC_TEST_SHA256 = (Get-FileHash $env:LINK_IPC_TEST_PATH -Algorithm SHA256).Hash
-          cargo test --locked -j2 -p link-native-example --test pinned_probe -- --ignored
+          forge test --locked -j2 -p link-native-example --test pinned_probe -- --ignored
           exit $LASTEXITCODE
       - name: Exercise the standalone resources provider and client
         shell: pwsh
         run: |
           $provider = 'examples/resources/provider/Cargo.toml'
-          cargo test --manifest-path $provider --locked -j2
+          forge test --manifest-path $provider --locked -j2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report = @(cargo link build --manifest-path $provider)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -103,7 +124,7 @@ jobs:
           }
           $path = $artifact[0].Substring(9)
           $digest = $pin[0].Substring(7)
-          cargo run --locked -j2 --manifest-path examples/resources/app/Cargo.toml -- $path $digest
+          forge run --locked -j2 --manifest-path examples/resources/app/Cargo.toml -- $path $digest
           exit $LASTEXITCODE
 
   sdk-compat:

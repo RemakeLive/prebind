@@ -5,7 +5,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use link_webview::WebView;
+use prebind_webview::WebView;
 
 #[cfg(not(feature = "dev-host"))]
 mod logic;
@@ -27,7 +27,7 @@ fn usage() -> io::Error {
 fn open(path: &Path, pin: &std::ffi::OsStr) -> io::Result<WebView> {
     let pin = pin.to_str().ok_or_else(usage)?;
     WebView::builder()
-        .title("Link Console")
+        .title("Prebind Console")
         .size(820, 540)
         .build(path, pin)
 }
@@ -83,7 +83,7 @@ fn main() -> io::Result<()> {
         }
         let mut html = String::new();
         match File::open(preview).and_then(|file| {
-            file.take((link_webview::MAX_HTML_BYTES + 1) as u64)
+            file.take((prebind_webview::MAX_HTML_BYTES + 1) as u64)
                 .read_to_string(&mut html)
         }) {
             Ok(_) => {
@@ -92,16 +92,16 @@ fn main() -> io::Result<()> {
                     last = html;
                     match ui.render(last.clone()) {
                         Ok(state) => println!(
-                            "link-dev: ready rev={} pid={} replies={}",
+                            "prebind-dev: ready rev={} pid={} replies={}",
                             state.revision, state.pid, state.replies
                         ),
-                        Err(error) => eprintln!("link-dev: render rejected: {error}"),
+                        Err(error) => eprintln!("prebind-dev: render rejected: {error}"),
                     }
                 }
             }
             Err(error) if !read_failed => {
                 read_failed = true;
-                eprintln!("link-dev: could not read preview: {error}");
+                eprintln!("prebind-dev: could not read preview: {error}");
             }
             Err(_) => {}
         }

@@ -6,8 +6,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use link::{digest, json, BinaryDispatcher, BinaryTransport, Bytes, Registry, Runtime, Service};
-use link_typed_example::{
+use prebind::{digest, json, BinaryDispatcher, BinaryTransport, Bytes, Registry, Runtime, Service};
+use prebind_typed_example::{
     check_probe, Example, Identity, Info, Nested, Probe, ProbeClient, ProbeService, Sample,
     SampleClient, SampleDirect, SampleService, State,
 };
@@ -285,7 +285,9 @@ fn oversized_request_does_not_poison_transport() {
     let rt = Runtime::spawn(provider, &digest(provider).unwrap(), TIMEOUT).unwrap();
     let mut api = SampleClient::resolve(rt).unwrap();
     assert_eq!(
-        api.title("x".repeat(link::MAX_FRAME)).unwrap_err().kind(),
+        api.title("x".repeat(prebind::MAX_FRAME))
+            .unwrap_err()
+            .kind(),
         ErrorKind::InvalidData
     );
     assert_eq!(api.double(1).unwrap(), 2);
@@ -293,7 +295,7 @@ fn oversized_request_does_not_poison_transport() {
 
 #[test]
 fn real_probe_round_trips_raw_bytes_and_batches_then_recovers_from_call_errors() {
-    let provider = Path::new(env!("CARGO_BIN_EXE_link-probe"));
+    let provider = Path::new(env!("CARGO_BIN_EXE_prebind-probe"));
     let mut api = ProbeClient::resolve(
         Runtime::spawn(provider, &digest(provider).unwrap(), TIMEOUT).unwrap(),
     )
@@ -309,8 +311,8 @@ fn real_probe_round_trips_raw_bytes_and_batches_then_recovers_from_call_errors()
 }
 
 #[test]
-fn borrowed_ipc_calls_reuse_output_across_typed_batches_and_json() -> link::Result<()> {
-    let provider = Path::new(env!("CARGO_BIN_EXE_link-probe"));
+fn borrowed_ipc_calls_reuse_output_across_typed_batches_and_json() -> prebind::Result<()> {
+    let provider = Path::new(env!("CARGO_BIN_EXE_prebind-probe"));
     let mut api = ProbeClient::resolve(Runtime::spawn(provider, &digest(provider)?, TIMEOUT)?)?;
     let bytes = (0..(512 * 1024)).map(|n| n as u8).collect::<Vec<_>>();
     let mut output = Bytes::default();
@@ -328,7 +330,7 @@ fn borrowed_ipc_calls_reuse_output_across_typed_batches_and_json() -> link::Resu
     );
     assert!(api.increment_many(vec![(1,), (u64::MAX,), (2,)]).is_err());
     assert!(api
-        .echo_into(&vec![0; link::MAX_FRAME], &mut output)
+        .echo_into(&vec![0; prebind::MAX_FRAME], &mut output)
         .is_err());
     assert_eq!(output.as_ref(), bytes);
     for bytes in [&b""[..], &[0, 255][..], &bytes[..]] {
@@ -395,18 +397,18 @@ fn local_probe_uses_the_same_generated_client_contract() {
 struct Counter(Rc<Cell<usize>>);
 
 impl Probe for Counter {
-    fn noop(&mut self) -> link::Result<()> {
+    fn noop(&mut self) -> prebind::Result<()> {
         self.0.set(self.0.get() + 1);
         Ok(())
     }
 
-    fn increment(&mut self, n: u64) -> link::Result<u64> {
+    fn increment(&mut self, n: u64) -> prebind::Result<u64> {
         let value = Identity.increment(n)?;
         self.noop()?;
         Ok(value)
     }
 
-    fn echo(&mut self, bytes: Bytes) -> link::Result<Bytes> {
+    fn echo(&mut self, bytes: Bytes) -> prebind::Result<Bytes> {
         self.noop()?;
         Ok(bytes)
     }
@@ -424,7 +426,7 @@ fn rejects_malformed_binary_requests_before_any_side_effects() {
         vec![1, 2, 0, 0, 0, 0xdd, 255, 255, 255, 255],       // fake array32 length
         vec![1, 1, 0, 0, 0, 0x92, 0x91, 7, 0x91, 0xff],      // malformed second item
         vec![2, 2, 0, 0, 0, 0xc0],                           // unsupported request mode
-        vec![0; link::MAX_FRAME],
+        vec![0; prebind::MAX_FRAME],
     ];
     for packet in invalid {
         assert!(
@@ -447,7 +449,7 @@ struct Loopback {
 }
 
 impl BinaryTransport for Loopback {
-    fn exchange(&mut self, request: &[u8]) -> link::Result<Vec<u8>> {
+    fn exchange(&mut self, request: &[u8]) -> prebind::Result<Vec<u8>> {
         self.exchanges.set(self.exchanges.get() + 1);
         self.dispatcher.dispatch(request)
     }
@@ -470,7 +472,7 @@ fn custom_transport_uses_one_exchange_and_batch_errors_do_not_roll_back_or_poiso
     assert!(api.increment_many(vec![(1,), (u64::MAX,), (2,)]).is_err());
     assert_eq!(calls.get(), 1);
     assert_eq!(exchanges.get(), 1);
-    assert!(api.noop_many(vec![(); link::MAX_BATCH + 1]).is_err());
+    assert!(api.noop_many(vec![(); prebind::MAX_BATCH + 1]).is_err());
     assert_eq!(
         api.runtime_mut()
             .call("noop", json!({}))
@@ -487,7 +489,7 @@ fn custom_transport_uses_one_exchange_and_batch_errors_do_not_roll_back_or_poiso
 struct FakeReply(Vec<u8>);
 
 impl BinaryTransport for FakeReply {
-    fn exchange(&mut self, _: &[u8]) -> link::Result<Vec<u8>> {
+    fn exchange(&mut self, _: &[u8]) -> prebind::Result<Vec<u8>> {
         Ok(self.0.clone())
     }
 }
@@ -516,10 +518,14 @@ fn malformed_binary_replies_poison_custom_transports() {
 fn generated_bindings_fall_back_to_json_for_custom_local_services() {
     struct OlderService;
     impl Service for OlderService {
-        fn contract(&self) -> link::Contract {
+        fn contract(&self) -> prebind::Contract {
             ProbeClient::contract()
         }
-        fn dispatch(&mut self, name: &str, args: link::Value) -> link::Result<link::Value> {
+        fn dispatch(
+            &mut self,
+            name: &str,
+            args: prebind::Value,
+        ) -> prebind::Result<prebind::Value> {
             ProbeService(Identity).dispatch(name, args)
         }
     }
@@ -536,12 +542,12 @@ fn generated_bindings_fall_back_to_json_for_custom_local_services() {
 
 #[allow(clippy::too_many_arguments)]
 mod borrowed_signatures {
-    #[link::library(name = "wide", version = 1)]
+    #[prebind::library(name = "wide", version = 1)]
     pub trait Wide {
         fn combine(
             &mut self,
             z: String,
-            blob: link::Bytes,
+            blob: prebind::Bytes,
             a: u8,
             b: u8,
             c: u8,
@@ -557,20 +563,20 @@ mod borrowed_signatures {
             m: u8,
             n: u8,
             o: u8,
-        ) -> link::Result<String> {
+        ) -> prebind::Result<String> {
             let sum = a + b + c + d + e + f + g + h + i + j + k + l + m + n + o;
             Ok(format!("{z}:{sum}:{:02x}", blob[0]))
         }
 
-        fn title(&mut self, text: String) -> link::Result<String> {
+        fn title(&mut self, text: String) -> prebind::Result<String> {
             Ok(text)
         }
 
-        fn title_ref(&mut self) -> link::Result<u32> {
+        fn title_ref(&mut self) -> prebind::Result<u32> {
             Ok(34)
         }
 
-        fn title_into(&mut self) -> link::Result<u32> {
+        fn title_into(&mut self) -> prebind::Result<u32> {
             Ok(51)
         }
     }
@@ -580,8 +586,8 @@ mod borrowed_signatures {
     impl Wide for Example {}
 
     #[test]
-    fn wide_borrowed_signatures_follow_wire_order_and_preserve_user_names() -> link::Result<()> {
-        let mut api = WideClient::resolve(link::Runtime::local(WideService(Example)))?;
+    fn wide_borrowed_signatures_follow_wire_order_and_preserve_user_names() -> prebind::Result<()> {
+        let mut api = WideClient::resolve(prebind::Runtime::local(WideService(Example)))?;
         let result = api.combine_ref("Zoë", &[255], 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5)?;
         assert_eq!(result, "Zoë:60:ff");
         let mut out = String::new();
@@ -614,33 +620,36 @@ mod borrowed_signatures {
 
 #[test]
 fn invalid_numbers_cannot_silently_turn_into_null() {
-    assert!(link::to_wire(vec![Some(f64::NAN)]).is_err());
-    assert!(link::to_wire(Some(None::<u32>)).is_err());
-    assert_eq!(link::to_wire(vec![Some(1.25f32)]).unwrap(), json!([1.25]));
+    assert!(prebind::to_wire(vec![Some(f64::NAN)]).is_err());
+    assert!(prebind::to_wire(Some(None::<u32>)).is_err());
+    assert_eq!(
+        prebind::to_wire(vec![Some(1.25f32)]).unwrap(),
+        json!([1.25])
+    );
 }
 
-#[link::data]
+#[prebind::data]
 struct Node {
     children: Vec<Node>,
 }
 
-#[link::data]
+#[prebind::data]
 struct SelfNode {
     children: Vec<Self>,
 }
 
-#[link::data]
+#[prebind::data]
 pub struct T {
     n: u64,
 }
 
-#[link::library(name = "schema-test", version = 1)]
+#[prebind::library(name = "schema-test", version = 1)]
 pub trait Shadow {
-    fn dto(&mut self, value: T) -> link::Result<T>;
-    fn float(&mut self, n: f64) -> link::Result<f64> {
+    fn dto(&mut self, value: T) -> prebind::Result<T>;
+    fn float(&mut self, n: f64) -> prebind::Result<f64> {
         Ok(n)
     }
-    fn float_many(&mut self) -> link::Result<u64> {
+    fn float_many(&mut self) -> prebind::Result<u64> {
         Ok(12)
     }
 }
@@ -648,7 +657,7 @@ pub trait Shadow {
 struct Echo;
 
 impl Shadow for Echo {
-    fn dto(&mut self, value: T) -> link::Result<T> {
+    fn dto(&mut self, value: T) -> prebind::Result<T> {
         Ok(value)
     }
 }
@@ -679,7 +688,7 @@ fn nonfinite_binary_args_are_rejected_before_transport() {
 
 #[test]
 fn recursive_and_ambiguous_schemas_are_rejected_and_do_not_poison_the_thread() {
-    use link::{LinkType, Type};
+    use prebind::{LinkType, Type};
 
     for schema in [
         Node::schema(),

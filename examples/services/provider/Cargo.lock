@@ -976,11 +976,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
+name = "prebind"
 version = "0.1.0"
 dependencies = [
  "base64-simd",
- "link-macros",
+ "prebind-macros",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -988,7 +988,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-macros"
+name = "prebind-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -997,7 +997,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-services-provider"
+name = "prebind-services-provider"
 version = "1.3.0"
 dependencies = [
  "axum",
@@ -1005,7 +1005,7 @@ dependencies = [
  "crc32fast",
  "getrandom",
  "image",
- "link",
+ "prebind",
  "notify",
  "reqwest",
  "rodio",

@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn byte_pipeline_roundtrips_and_stops_at_the_first_invalid_step() -> Result<()> {
     use ByteStep::*;
-    let mut toolbox = Adapters(link_common::direct());
+    let mut toolbox = Adapters(prebind_common::direct());
     let input = Bytes([0, 1, 2, 255, 3].repeat(8000));
     let encoded = toolbox.pipeline_bytes(input.clone(), vec![Gzip, Base64, Zstd, Brotli, Hex])?;
     let decoded =
@@ -89,7 +89,7 @@ fn archives_only_list_bounded_regular_names() -> Result<()> {
     ] {
         assert!(archive::zip(&zip_fixture(name, false)?).is_err(), "{name}");
     }
-    assert!(archive::zip(&zip_fixture("link", true)?).is_err());
+    assert!(archive::zip(&zip_fixture("prebind", true)?).is_err());
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -112,14 +112,14 @@ fn archives_only_list_bounded_regular_names() -> Result<()> {
     link.set_entry_type(tar::EntryType::Symlink);
     link.set_mode(0o600);
     link.set_size(0);
-    builder.append_link(&mut link, "link", "file")?;
+    builder.append_link(&mut link, "prebind", "file")?;
     assert!(archive::tar(&builder.into_inner()?).is_err());
     Ok(())
 }
 
 #[test]
 fn compressed_outputs_are_bounded_and_errors_leave_adapter_usable() -> Result<()> {
-    let mut api = Adapters(link_common::direct());
+    let mut api = Adapters(prebind_common::direct());
     for (compress, decompress, cap) in [
         (
             Adapters::zstd_compress as fn(&mut Adapters, Bytes) -> Result<Bytes>,

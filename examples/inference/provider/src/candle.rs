@@ -4,9 +4,9 @@ use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 
 use candle_core::{Device, Tensor};
-use link::distribution::{hash, valid_pin};
-use link::serde::{de::IgnoredAny, Deserialize};
-use link::Result;
+use prebind::distribution::{hash, valid_pin};
+use prebind::serde::{de::IgnoredAny, Deserialize};
+use prebind::Result;
 use safetensors::{Dtype, SafeTensors};
 
 use crate::engine::{self, MAX_ELEMENTS};
@@ -23,8 +23,8 @@ pub(super) struct Config {
 impl Config {
     pub(super) fn from_env() -> Self {
         Self {
-            path: env::var_os("LINK_INFERENCE_CANDLE_MODEL").map(PathBuf::from),
-            pin: env::var("LINK_INFERENCE_CANDLE_MODEL_SHA256").ok(),
+            path: env::var_os("PREBIND_INFERENCE_CANDLE_MODEL").map(PathBuf::from),
+            pin: env::var("PREBIND_INFERENCE_CANDLE_MODEL_SHA256").ok(),
         }
     }
 
@@ -113,7 +113,7 @@ impl Session {
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 struct Metadata {
     weight: TensorMetadata<[usize; 2]>,
     bias: TensorMetadata<[usize; 1]>,
@@ -122,7 +122,7 @@ struct Metadata {
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 struct TensorMetadata<S> {
     dtype: Dtype,
     shape: S,
@@ -150,7 +150,7 @@ impl Model {
             .and_then(|length| length.checked_add(8))
             .ok_or_else(bad_model)?;
         let metadata: Metadata =
-            link::serde_json::from_slice(bytes.get(8..header_end).ok_or_else(bad_model)?)
+            prebind::serde_json::from_slice(bytes.get(8..header_end).ok_or_else(bad_model)?)
                 .map_err(|_| bad_model())?;
         let [output, input] = metadata.weight.shape;
         let weights = input

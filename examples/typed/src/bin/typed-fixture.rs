@@ -3,11 +3,11 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use link::{json, Field, Method, Result, Type, Value, PROTOCOL_VERSION};
-use link_typed_example::{Example, SampleClient, SampleService};
+use prebind::{json, Field, Method, Result, Type, Value, PROTOCOL_VERSION};
+use prebind_typed_example::{Example, SampleClient, SampleService};
 
 fn send(out: &mut impl Write, message: Value) -> Result<()> {
-    let bytes = link::serde_json::to_vec(&message)?;
+    let bytes = prebind::serde_json::to_vec(&message)?;
     out.write_all(&(bytes.len() as u32).to_le_bytes())?;
     out.write_all(&bytes)?;
     out.flush()
@@ -29,7 +29,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if mode == "oversize" {
-        out.write_all(&(link::MAX_FRAME as u32).to_le_bytes())?;
+        out.write_all(&(prebind::MAX_FRAME as u32).to_le_bytes())?;
         return out.flush();
     }
     if mode == "truncated" {
@@ -88,13 +88,13 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_secs(30));
         } else if mode == "bad-bytes" {
             assert!(!binary);
-            let call: Value = link::serde_json::from_slice(&call)?;
+            let call: Value = prebind::serde_json::from_slice(&call)?;
             assert_eq!(call["args"], json!({"value":"AP8="}));
             send(&mut out, json!({"kind":"ok","value":"AP9="}))?;
         } else if mode == "extra" {
             assert!(binary);
             let mut service = FixtureService;
-            send_binary(&mut out, &link::dispatch_binary(&mut service, &call)?)?;
+            send_binary(&mut out, &prebind::dispatch_binary(&mut service, &call)?)?;
         } else if mode == "trailing-title" {
             assert!(binary);
             send_binary(&mut out, &[0, 0xa1, b'x', 0])?;
@@ -108,8 +108,8 @@ fn main() -> Result<()> {
 
 struct FixtureService;
 
-impl link::Service for FixtureService {
-    fn contract(&self) -> link::Contract {
+impl prebind::Service for FixtureService {
+    fn contract(&self) -> prebind::Contract {
         let mut contract = SampleClient::contract();
         contract.methods.push(Method {
             name: "extra".into(),
@@ -129,7 +129,7 @@ impl link::Service for FixtureService {
     fn dispatch_typed(
         &mut self,
         name: &str,
-        request: link::binary::BinaryRequest<'_>,
+        request: prebind::binary::BinaryRequest<'_>,
     ) -> Result<Vec<u8>> {
         SampleService(Example).dispatch_typed(name, request)
     }
@@ -152,7 +152,7 @@ fn read(reader: &mut impl io::Read) -> Result<Option<(bool, Vec<u8>)>> {
     let size = u32::from_le_bytes(size);
     let binary = size & (1 << 31) != 0;
     let size = (size & !(1 << 31)) as usize;
-    if size > link::MAX_FRAME - 4 {
+    if size > prebind::MAX_FRAME - 4 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; size];

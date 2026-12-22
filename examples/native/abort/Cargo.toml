@@ -1,5 +1,5 @@
 [package]
-name = "link-native-abort-fixture"
+name = "prebind-native-abort-fixture"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -10,6 +10,6 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-native = { path = "../../../crates/link-native" }
-link-typed-example = { path = "../../typed" }
+prebind = { path = "../../../crates/prebind" }
+prebind-native = { path = "../../../crates/prebind-native" }
+prebind-typed-example = { path = "../../typed" }

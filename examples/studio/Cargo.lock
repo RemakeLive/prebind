@@ -144,7 +144,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -518,140 +518,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "link-macros",
- "rmp-serde",
- "serde",
- "serde_json 1.0.157",
- "sha2",
-]
-
-[[package]]
-name = "link-catalog"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-codegen"
-version = "0.1.0"
-dependencies = [
- "link",
- "proc-macro2",
- "semver",
- "syn 2.0.119",
- "toml_edit",
-]
-
-[[package]]
-name = "link-common"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "flate2",
- "hex",
- "link",
- "link-catalog",
- "linux-link",
- "percent-encoding",
- "sha2",
-]
-
-[[package]]
-name = "link-live"
-version = "0.1.0"
-dependencies = [
- "futures",
- "getrandom 0.4.4",
- "link",
- "link-live-macros",
- "rustix",
- "sha2",
-]
-
-[[package]]
-name = "link-live-macros"
-version = "0.1.0"
-dependencies = [
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "link-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "link-resources"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-resources-provider"
-version = "0.1.0"
-dependencies = [
- "hound",
- "image",
- "link",
- "link-resources",
- "regex",
- "rusqlite",
- "ureq",
-]
-
-[[package]]
-name = "link-studio"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "futures",
- "link",
- "link-catalog",
- "link-common",
- "link-live",
- "link-studio-provider",
- "link-webview",
- "rustix",
- "tempfile",
-]
-
-[[package]]
-name = "link-studio-provider"
-version = "0.1.0"
-dependencies = [
- "link",
- "link-codegen",
- "link-common",
- "link-resources",
- "link-resources-provider",
-]
-
-[[package]]
-name = "link-webview"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "linux-link"
-version = "0.1.0"
-dependencies = [
- "jzon-rs",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -767,6 +633,140 @@ dependencies = [
 ]
 
 [[package]]
+name = "prebind"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "prebind-macros",
+ "rmp-serde",
+ "serde",
+ "serde_json 1.0.157",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-catalog"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-codegen"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "proc-macro2",
+ "semver",
+ "syn 2.0.119",
+ "toml_edit",
+]
+
+[[package]]
+name = "prebind-common"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "flate2",
+ "hex",
+ "percent-encoding",
+ "prebind",
+ "prebind-catalog",
+ "prebind-util",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-live"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "getrandom 0.4.4",
+ "prebind",
+ "prebind-live-macros",
+ "rustix",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-live-macros"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prebind-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prebind-resources"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-resources-provider"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "image",
+ "prebind",
+ "prebind-resources",
+ "regex",
+ "rusqlite",
+ "ureq",
+]
+
+[[package]]
+name = "prebind-studio"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "futures",
+ "prebind",
+ "prebind-catalog",
+ "prebind-common",
+ "prebind-live",
+ "prebind-studio-provider",
+ "prebind-webview",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
+name = "prebind-studio-provider"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "prebind-codegen",
+ "prebind-common",
+ "prebind-resources",
+ "prebind-resources-provider",
+]
+
+[[package]]
+name = "prebind-util"
+version = "0.1.0"
+dependencies = [
+ "jzon-rs",
+]
+
+[[package]]
+name = "prebind-webview"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -836,7 +836,7 @@ dependencies = [
  "getrandom 0.2.17",
  "libc",
  "untrusted",
- "windows-sys",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -881,7 +881,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1076,7 +1076,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1229,12 +1229,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-link"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
 name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
 dependencies = [
  "windows-targets",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+dependencies = [
+ "windows-link",
 ]
 
 [[package]]

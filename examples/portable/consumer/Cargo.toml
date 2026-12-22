@@ -1,5 +1,5 @@
 [package]
-name = "link-portable-consumer"
+name = "prebind-portable-consumer"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -7,4 +7,4 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link", default-features = false, features = ["macros"] }
+prebind = { path = "../../../crates/prebind", default-features = false, features = ["macros"] }

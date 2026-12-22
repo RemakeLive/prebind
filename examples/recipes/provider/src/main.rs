@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-use link_studio_provider::{Adapter, StudioService};
+use prebind_studio_provider::{Adapter, StudioService};
 
-fn main() -> link::Result<()> {
-    link::serve(StudioService(Adapter::default()))
+fn main() -> prebind::Result<()> {
+    prebind::serve(StudioService(Adapter::default()))
 }

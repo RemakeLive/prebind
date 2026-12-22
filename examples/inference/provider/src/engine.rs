@@ -4,8 +4,8 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use link::distribution::{hash, valid_pin};
-use link::Result;
+use prebind::distribution::{hash, valid_pin};
+use prebind::Result;
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::{Shape, Tensor, TensorElementType, ValueType};
@@ -27,10 +27,10 @@ pub(super) struct Config {
 impl Config {
     pub(super) fn from_env() -> Self {
         Self {
-            runtime: env::var_os("LINK_INFERENCE_RUNTIME").map(PathBuf::from),
-            runtime_pin: env::var("LINK_INFERENCE_RUNTIME_SHA256").ok(),
-            model: env::var_os("LINK_INFERENCE_MODEL").map(PathBuf::from),
-            model_pin: env::var("LINK_INFERENCE_MODEL_SHA256").ok(),
+            runtime: env::var_os("PREBIND_INFERENCE_RUNTIME").map(PathBuf::from),
+            runtime_pin: env::var("PREBIND_INFERENCE_RUNTIME_SHA256").ok(),
+            model: env::var_os("PREBIND_INFERENCE_MODEL").map(PathBuf::from),
+            model_pin: env::var("PREBIND_INFERENCE_MODEL_SHA256").ok(),
             override_set: [
                 "ORT_DYLIB_PATH",
                 "ORT_LOAD_CONFIG_FROM_MODEL",
@@ -82,7 +82,7 @@ impl Config {
         if !hash(&bytes).eq_ignore_ascii_case(model_pin) {
             return Err(denied("ONNX model pin mismatch"));
         }
-        let digest = link::digest(runtime)
+        let digest = prebind::digest(runtime)
             .map_err(|_| denied("could not read the pinned ONNX Runtime library"))?;
         if !digest.eq_ignore_ascii_case(runtime_pin) {
             return Err(denied("ONNX Runtime pin mismatch"));

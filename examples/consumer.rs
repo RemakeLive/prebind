@@ -5,7 +5,7 @@ fn main() -> io::Result<()> {
     use std::io::Write;
     use std::path::PathBuf;
 
-    use linux_link::{fs, path};
+    use prebind_util::{fs, path};
 
     let file_path = std::env::args_os()
         .nth(1)

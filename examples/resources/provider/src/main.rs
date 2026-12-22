@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-use link_resources::ResourcesService;
-use link_resources_provider::Engines;
+use prebind_resources::ResourcesService;
+use prebind_resources_provider::Engines;
 
-fn main() -> link::Result<()> {
-    link::serve(ResourcesService(Engines::default()))
+fn main() -> prebind::Result<()> {
+    prebind::serve(ResourcesService(Engines::default()))
 }

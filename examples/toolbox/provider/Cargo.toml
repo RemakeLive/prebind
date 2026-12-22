@@ -1,5 +1,5 @@
 [package]
-name = "link-toolbox-provider"
+name = "prebind-toolbox-provider"
 version = "1.1.0"
 edition = "2021"
 publish = false
@@ -7,8 +7,8 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-common = { path = "../../../crates/link-common" }
+prebind = { path = "../../../crates/prebind" }
+prebind-common = { path = "../../../crates/prebind-common" }
 blake3 = "=1.8.9"
 brotli = "=9.1.5"
 brotli-decompressor = "=6.4.2"

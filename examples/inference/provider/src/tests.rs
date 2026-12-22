@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use link::distribution::hash;
+use prebind::distribution::hash;
 use ort::value::{Shape, SymbolicDimensions, TensorElementType, ValueType};
 
 use super::*;
@@ -19,7 +19,7 @@ impl Fixture {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         loop {
             let path = env::temp_dir().join(format!(
-                "link-inference-{}-{}",
+                "prebind-inference-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -171,7 +171,7 @@ fn tokenizer_is_lazy_and_independent_with_bounded_unicode_roundtrips() -> Result
         ErrorKind::PermissionDenied
     );
     let fixture = Fixture::new()?;
-    let config = fixture.tokenizer(&link::serde_json::to_vec(&tokenizer_fixture::wordlevel())?)?;
+    let config = fixture.tokenizer(&prebind::serde_json::to_vec(&tokenizer_fixture::wordlevel())?)?;
     let path = config.path.clone().unwrap();
     let mut provider = Provider {
         model: ModelProvider::Pending(Config::default()),
@@ -420,23 +420,23 @@ fn tokenizer_verifies_file_pin_and_rejects_invalid_json_padding_and_truncation()
     for (field, setting) in [
         (
             "padding",
-            link::json!({"strategy":{"Fixed":99999999},"direction":"Right","pad_to_multiple_of":null,"pad_id":0,"pad_type_id":0,"pad_token":"[UNK]"}),
+            prebind::json!({"strategy":{"Fixed":99999999},"direction":"Right","pad_to_multiple_of":null,"pad_id":0,"pad_type_id":0,"pad_token":"[UNK]"}),
         ),
         (
             "truncation",
-            link::json!({"max_length":99999999,"strategy":"LongestFirst","stride":0,"direction":"Right"}),
+            prebind::json!({"max_length":99999999,"strategy":"LongestFirst","stride":0,"direction":"Right"}),
         ),
     ] {
         let mut value = tokenizer_fixture::wordlevel();
         value[field] = setting;
-        let config = fixture.tokenizer(&link::serde_json::to_vec(&value)?)?;
+        let config = fixture.tokenizer(&prebind::serde_json::to_vec(&value)?)?;
         let error = tokenizer::Session::new(config).encode("café").unwrap_err();
         assert_eq!(
             error.to_string(),
             "Tokenizer truncation and padding are not supported"
         );
     }
-    let bytes = link::serde_json::to_vec(&tokenizer_fixture::wordlevel())?;
+    let bytes = prebind::serde_json::to_vec(&tokenizer_fixture::wordlevel())?;
     let mut config = fixture.tokenizer(&bytes)?;
     config.path = Some("relative.json".into());
     assert_eq!(
@@ -491,7 +491,7 @@ fn verifies_both_pins_and_model_limits_before_loading_runtime() -> Result<()> {
     let runtime = fixture.0.join("not-a-runtime");
     fs::write(&runtime, b"not a library")?;
     let bytes = model("Relu", &[Some(4)], 1, 1);
-    let pin = link::digest(&runtime)?;
+    let pin = prebind::digest(&runtime)?;
     let mut config = fixture.config(&runtime, pin.clone(), &bytes)?;
     config.model_pin = Some("0".repeat(64));
     let error = ModelProvider::Pending(config).model_shape().unwrap_err();
@@ -609,8 +609,8 @@ fn only_bounded_static_float32_tensor_shapes_are_accepted() -> Result<()> {
 #[ignore = "requires an independently pinned local ONNX Runtime shared library"]
 fn pinned_onnx_runtime_runs_relu_and_validates_real_model_shapes() -> Result<()> {
     let env = Config::from_env();
-    let library = env.runtime.expect("set LINK_INFERENCE_RUNTIME");
-    let pin = env.runtime_pin.expect("set LINK_INFERENCE_RUNTIME_SHA256");
+    let library = env.runtime.expect("set PREBIND_INFERENCE_RUNTIME");
+    let pin = env.runtime_pin.expect("set PREBIND_INFERENCE_RUNTIME_SHA256");
     assert!(!env.override_set);
     let fixture = Fixture::new()?;
     let test_model = model("Relu", &[Some(1), Some(4)], 1, 1);

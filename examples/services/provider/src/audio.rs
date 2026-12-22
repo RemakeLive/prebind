@@ -22,8 +22,8 @@ pub(crate) struct Permissions {
 impl Permissions {
     pub(crate) fn from_env() -> Self {
         Self::new(
-            std::env::var_os("LINK_SERVICES_AUDIO_PLAYBACK").as_deref(),
-            std::env::var_os("LINK_SERVICES_AUDIO_CAPTURE").as_deref(),
+            std::env::var_os("PREBIND_SERVICES_AUDIO_PLAYBACK").as_deref(),
+            std::env::var_os("PREBIND_SERVICES_AUDIO_CAPTURE").as_deref(),
         )
     }
 
@@ -438,8 +438,8 @@ mod tests {
         const NULL_CONFIG: &[u8] = b"pcm.!default { type null }\n";
         const ENV: [&str; 3] = [
             "ALSA_CONFIG_PATH",
-            "LINK_SERVICES_AUDIO_PLAYBACK",
-            "LINK_SERVICES_AUDIO_CAPTURE",
+            "PREBIND_SERVICES_AUDIO_PLAYBACK",
+            "PREBIND_SERVICES_AUDIO_CAPTURE",
         ];
 
         #[test]

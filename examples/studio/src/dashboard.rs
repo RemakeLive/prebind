@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use link::Result;
-use link_webview::Action;
+use prebind::Result;
+use prebind_webview::Action;
 
 use crate::{
     backend::{self, ProviderStatus},
@@ -118,7 +118,7 @@ impl Dashboard {
     pub fn refresh(
         &mut self,
         app: &mut StudioApp,
-        window: &mut link_webview::WebView,
+        window: &mut prebind_webview::WebView,
     ) -> Result<()> {
         if matches!(self.active, 6..=8) {
             let (mut statuses, can_reconnect) = app.call(|modules| {
@@ -211,8 +211,8 @@ impl Dashboard {
             }
             ("json-pretty", 3) => {
                 self.json = value.into();
-                let parsed: link::Value = link::serde_json::from_str(value)?;
-                let output = link::serde_json::to_string_pretty(&parsed)?;
+                let parsed: prebind::Value = prebind::serde_json::from_str(value)?;
+                let output = prebind::serde_json::to_string_pretty(&parsed)?;
                 if output.len() > 8192 {
                     return Err(input("pretty JSON exceeds 8 KiB"));
                 }

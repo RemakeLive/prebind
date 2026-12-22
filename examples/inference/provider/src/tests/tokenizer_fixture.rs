@@ -1,5 +1,5 @@
-pub fn wordlevel() -> link::Value {
-    link::json!({
+pub fn wordlevel() -> prebind::Value {
+    prebind::json!({
         "version": "1.0",
         "truncation": null,
         "padding": null,

@@ -1062,11 +1062,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
+name = "prebind"
 version = "0.1.0"
 dependencies = [
  "base64-simd",
- "link-macros",
+ "prebind-macros",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -1074,7 +1074,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-macros"
+name = "prebind-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -1083,10 +1083,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-webview"
+name = "prebind-webview"
 version = "0.1.0"
 dependencies = [
- "link",
+ "prebind",
 ]
 
 [[package]]
@@ -2297,8 +2297,8 @@ dependencies = [
 name = "webview-provider"
 version = "0.1.0"
 dependencies = [
- "link",
- "link-webview",
+ "prebind",
+ "prebind-webview",
  "tao",
  "wry",
 ]

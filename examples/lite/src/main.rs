@@ -5,31 +5,31 @@ use std::path::Path;
 use std::time::Duration;
 
 pub mod math {
-    include!(env!("LINK_LITE_MATH"));
+    include!(env!("PREBIND_LITE_MATH"));
 }
 
 pub mod users {
-    include!(env!("LINK_LITE_USERS"));
+    include!(env!("PREBIND_LITE_USERS"));
 }
 
 pub mod studio {
-    include!(env!("LINK_LITE_STUDIO"));
+    include!(env!("PREBIND_LITE_STUDIO"));
 }
 
-fn pinned(args: &[std::ffi::OsString]) -> link::Result<link::Runtime> {
-    link::Runtime::spawn(
+fn pinned(args: &[std::ffi::OsString]) -> prebind::Result<prebind::Runtime> {
+    prebind::Runtime::spawn(
         Path::new(&args[0]),
         args[1].to_str().ok_or(ErrorKind::InvalidInput)?,
         Duration::from_secs(5),
     )
 }
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() != 6 {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "usage: link-lite-example MATH_EXE PIN USERS_EXE PIN STUDIO_EXE PIN",
+            "usage: prebind-lite-example MATH_EXE PIN USERS_EXE PIN STUDIO_EXE PIN",
         ));
     }
     check_math(math::MathClient::resolve(pinned(&args[..2])?)?)?;
@@ -39,7 +39,7 @@ fn main() -> link::Result<()> {
     Ok(())
 }
 
-fn check_math(mut api: math::MathClient) -> link::Result<()> {
+fn check_math(mut api: math::MathClient) -> prebind::Result<()> {
     assert_eq!(api.add_many(vec![(6, 9), (5, 0)])?, vec![15, 5]);
     assert_eq!(api.noop_many(vec![(), ()])?, vec![(), ()]);
     assert!(api.noop_many(Vec::new())?.is_empty());
@@ -54,16 +54,16 @@ fn check_math(mut api: math::MathClient) -> link::Result<()> {
     assert!(api.checked(1, 0).is_err());
     assert_eq!(api.checked(8, 2)?, 4);
     assert_eq!(
-        api.echo_batch(vec![None, Some(link::Uuid([6; 16]))])?,
-        vec![None, Some(link::Uuid([6; 16]))]
+        api.echo_batch(vec![None, Some(prebind::Uuid([6; 16]))])?,
+        vec![None, Some(prebind::Uuid([6; 16]))]
     );
-    assert!(api.echo_string_ref(&"A".repeat(link::MAX_FRAME)).is_err());
-    assert!(api.add_many(vec![(0, 0); link::MAX_BATCH + 1]).is_err());
+    assert!(api.echo_string_ref(&"A".repeat(prebind::MAX_FRAME)).is_err());
+    assert!(api.add_many(vec![(0, 0); prebind::MAX_BATCH + 1]).is_err());
     assert_eq!(api.add(1, 2)?, 3);
     Ok(())
 }
 
-fn check_users(mut api: users::UsersClient) -> link::Result<()> {
+fn check_users(mut api: users::UsersClient) -> prebind::Result<()> {
     let id: users::UserId = 42;
     assert_eq!(api.lookup(id, 99)?.unwrap().name, "Zoë");
     assert_eq!(api.lookup(0, 99)?.unwrap().id, 99);
@@ -81,15 +81,15 @@ fn check_users(mut api: users::UsersClient) -> link::Result<()> {
     );
     let value = users::Appointment {
         id: "00112233-4455-6677-8899-aabbccddeeff".parse()?,
-        day: link::Date(i32::MIN),
-        starts_at: link::Timestamp(-1234),
-        length: link::Duration(u64::MAX),
+        day: prebind::Date(i32::MIN),
+        starts_at: prebind::Timestamp(-1234),
+        length: prebind::Duration(u64::MAX),
     };
     assert_eq!(api.appointment(value.clone())?, value);
     Ok(())
 }
 
-fn check_studio(mut api: studio::StudioClient) -> link::Result<()> {
+fn check_studio(mut api: studio::StudioClient) -> prebind::Result<()> {
     use studio::{Cell, Database, Image};
     let params = vec![
         Cell::Null,
@@ -111,7 +111,7 @@ fn check_studio(mut api: studio::StudioClient) -> link::Result<()> {
         assert_eq!(&image.encode()?[16..24], &[0, 0, 0, 16, 0, 0, 0, 12]);
     }
     let id = api.image_load_ref(png)?;
-    let mut output = link::Bytes(Vec::with_capacity(1024));
+    let mut output = prebind::Bytes(Vec::with_capacity(1024));
     let capacity = output.0.capacity();
     api.image_encode_into(id.clone(), &mut output)?;
     assert_eq!(&output[..8], b"\x89PNG\r\n\x1a\n");

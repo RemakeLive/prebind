@@ -623,79 +623,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "link"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "link-macros",
- "rmp-serde",
- "serde",
- "serde_json 1.0.157",
- "sha2",
-]
-
-[[package]]
-name = "link-catalog"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-common"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "flate2",
- "hex",
- "link",
- "link-catalog",
- "linux-link",
- "percent-encoding",
- "sha2",
-]
-
-[[package]]
-name = "link-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "link-toolbox-provider"
-version = "1.1.0"
-dependencies = [
- "blake3",
- "brotli",
- "brotli-decompressor",
- "chrono",
- "csv",
- "link",
- "link-common",
- "mime_guess",
- "pulldown-cmark",
- "quick-xml",
- "scraper",
- "tar",
- "toml",
- "tungstenite",
- "url",
- "uuid",
- "zip",
- "zstd",
-]
-
-[[package]]
-name = "linux-link"
-version = "0.1.0"
-dependencies = [
- "jzon-rs",
-]
-
-[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -911,6 +838,79 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "prebind"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "prebind-macros",
+ "rmp-serde",
+ "serde",
+ "serde_json 1.0.157",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-catalog"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-common"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "flate2",
+ "hex",
+ "percent-encoding",
+ "prebind",
+ "prebind-catalog",
+ "prebind-util",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prebind-toolbox-provider"
+version = "1.1.0"
+dependencies = [
+ "blake3",
+ "brotli",
+ "brotli-decompressor",
+ "chrono",
+ "csv",
+ "mime_guess",
+ "prebind",
+ "prebind-common",
+ "pulldown-cmark",
+ "quick-xml",
+ "scraper",
+ "tar",
+ "toml",
+ "tungstenite",
+ "url",
+ "uuid",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "prebind-util"
+version = "0.1.0"
+dependencies = [
+ "jzon-rs",
 ]
 
 [[package]]

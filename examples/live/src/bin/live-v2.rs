@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-use link::Result;
-use link_live::{hot, state, view, LiveService, Module, Snapshot};
+use prebind::Result;
+use prebind_live::{hot, state, view, LiveService, Module, Snapshot};
 
-#[link::data]
+#[prebind::data]
 struct Earlier {
     count: u64,
     label: String,
@@ -21,7 +21,7 @@ fn migrate(snapshot: Snapshot) -> Result<Counter> {
     if snapshot.version != 1 {
         return Err(std::io::Error::other("expected state version 1"));
     }
-    let Earlier { count, label } = link::serde_json::from_slice(&snapshot.data)?;
+    let Earlier { count, label } = prebind::serde_json::from_slice(&snapshot.data)?;
     if label.is_empty() {
         return Err(std::io::Error::other(
             "migration requires a non-empty label",
@@ -67,5 +67,5 @@ fn main() -> Result<()> {
         apply_hot(),
         render_view(),
     )?;
-    link::serve(LiveService(module.with_migration(migrate)))
+    prebind::serve(LiveService(module.with_migration(migrate)))
 }

@@ -12,7 +12,7 @@ mod watch;
 use std::io;
 
 use contract::{FileChange, Services, ServicesService, WatchId};
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_VALUES: usize = 1024;
@@ -94,7 +94,7 @@ fn external(error: impl std::fmt::Display) -> io::Error {
 }
 
 fn main() -> Result<()> {
-    link::serve(ServicesService(Adapters {
+    prebind::serve(ServicesService(Adapters {
         audio: audio::Permissions::from_env(),
         ..Adapters::default()
     }))

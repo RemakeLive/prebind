@@ -1,11 +1,11 @@
 [package]
-name = "link-typed-example"
+name = "prebind-typed-example"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
-link = { path = "../../crates/link" }
+prebind = { path = "../../crates/prebind" }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

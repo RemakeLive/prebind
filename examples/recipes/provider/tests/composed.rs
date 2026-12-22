@@ -4,18 +4,18 @@
 use std::path::Path;
 use std::time::Duration;
 
-use link::{Bytes, Result};
-use link_studio_provider::{
+use prebind::{Bytes, Result};
+use prebind_studio_provider::{
     direct, Image, ImagePipeline, ImageStep, PreviewOutput, Studio, StudioClient,
 };
 
 const PNG: &[u8] = include_bytes!("../../../resources/fixtures/sample.png");
 
 fn connect() -> Result<StudioClient> {
-    let path = Path::new(env!("CARGO_BIN_EXE_link-studio-provider"));
-    StudioClient::resolve(link::Runtime::spawn(
+    let path = Path::new(env!("CARGO_BIN_EXE_prebind-studio-provider"));
+    StudioClient::resolve(prebind::Runtime::spawn(
         path,
-        &link::digest(path)?,
+        &prebind::digest(path)?,
         Duration::from_secs(10),
     )?)
 }
@@ -62,7 +62,7 @@ fn exercise(api: &mut impl Studio) -> Result<PreviewOutput> {
 #[test]
 fn preflight_rejects_invalid_plans_and_pipeline_slots_are_recycled() -> Result<()> {
     let mut api = connect()?;
-    let mut ids = (0..link_resources::MAX_RESOURCES)
+    let mut ids = (0..prebind_resources::MAX_RESOURCES)
         .map(|_| api.image_load(PNG.to_vec().into()))
         .collect::<Result<Vec<_>>>()?;
     let png = || Bytes(PNG.to_vec());
@@ -122,7 +122,7 @@ fn preflight_rejects_invalid_plans_and_pipeline_slots_are_recycled() -> Result<(
         .contains("128 KiB"));
     let invalid = Bytes(vec![0, 255]);
     assert!(api.image_pipeline(invalid, vec![]).is_err());
-    for _ in 0..link_resources::MAX_RESOURCES + 1 {
+    for _ in 0..prebind_resources::MAX_RESOURCES + 1 {
         let output = ImagePipeline::load(png()).resize(8, 8).execute(&mut api)?;
         assert_eq!(&output.png[16..24], &[0, 0, 0, 8, 0, 0, 0, 8]);
     }

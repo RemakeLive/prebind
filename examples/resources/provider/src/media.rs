@@ -5,7 +5,7 @@ use image::{
     codecs::png::{PngDecoder, PngEncoder},
     DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, Limits, RgbaImage,
 };
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
 use crate::{input, invalid_data, MAX_BODY};
 

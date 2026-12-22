@@ -41,7 +41,7 @@ impl Pool {
             return Err(denied());
         }
         let configured = lookup(&format!(
-            "LINK_SERVICES_WATCH_{}",
+            "PREBIND_SERVICES_WATCH_{}",
             alias.to_ascii_uppercase()
         ))
         .ok_or_else(denied)?;
@@ -353,7 +353,7 @@ mod tests {
 
     fn open(pool: &mut Pool, root: &Path) -> io::Result<WatchId> {
         pool.open_with("source_2", |key| {
-            assert_eq!(key, "LINK_SERVICES_WATCH_SOURCE_2");
+            assert_eq!(key, "PREBIND_SERVICES_WATCH_SOURCE_2");
             Some(root.into())
         })
     }

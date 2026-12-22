@@ -5,8 +5,8 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
-use link::{Bytes, Result, Runtime, MAX_FRAME};
-use link_typed_example::{Probe, ProbeService};
+use prebind::{Bytes, Result, Runtime, MAX_FRAME};
+use prebind_typed_example::{Probe, ProbeService};
 use sha2::{Digest, Sha256};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};

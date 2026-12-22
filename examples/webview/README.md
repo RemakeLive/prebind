@@ -1,10 +1,10 @@
-# Link Console: a separately built Rust WebView
+# Prebind Console: a separately built Rust WebView
 
-Link Console runs a local page in a Tao window and Wry WebView owned by a
-separate Rust executable. The lightweight app uses `link-webview`, not Tao or
+Prebind Console runs a local page in a Tao window and Wry WebView owned by a
+separate Rust executable. The lightweight app uses `prebind-webview`, not Tao or
 Wry. A render succeeds only when the page acknowledges its revision over IPC.
 
-![Link Console after two native round trips](../../results/process-reload/console.png)
+![Prebind Console after two native round trips](../../results/process-reload/console.png)
 
 ## Run it
 
@@ -23,7 +23,7 @@ bun run webview:smoke
 Preparing builds and stages the provider, recording the local path and pin in
 ignored `target/webview-process.json`. If it is already prepared, just run
 `bun run webview`. Run, smoke, and dev accept the receipt or an explicit
-`LINK_WEBVIEW_PATH` and `LINK_WEBVIEW_SHA256` pair. They never discover or
+`PREBIND_WEBVIEW_PATH` and `PREBIND_WEBVIEW_SHA256` pair. They never discover or
 build a provider. `bun run webview:prepare TARGET` stages a cross-build
 without replacing the host receipt.
 
@@ -48,7 +48,7 @@ After preparing, run `bun run dev` (also `bun run webview:dev`):
 Page edits keep the provider PID, window, and native ping counter; they do
 not preserve DOM state or patch running machine code. Compile failures keep
 the prior preview and leave the watcher running. The log line
-`link-dev: ready rev=N pid=PID replies=COUNT` follows the page acknowledgment
+`prebind-dev: ready rev=N pid=PID replies=COUNT` follows the page acknowledgment
 and reports the **provider's** PID. Closing the window or interrupting dev
 ends the session. `bun run webview:bench` reads the captured
 [build and reload measurements](../../results/typed.md).
@@ -56,17 +56,17 @@ ends the session. `bun run webview:bench` reads the captured
 ## Use the SDK without Bun
 
 ```sh
-cargo link-build --manifest-path examples/webview/provider/Cargo.toml
-cargo link-verify PATH SHA256
+cargo prebind-build --manifest-path examples/webview/provider/Cargo.toml
+cargo prebind-verify PATH SHA256
 cargo run --locked -j2 --manifest-path examples/webview/app/Cargo.toml -- PATH SHA256
 ```
 
-Use an explicit trusted path and pin. An app depends only on `link-webview`
-from `crates/link-webview`; copy the [standalone app manifest](app/Cargo.toml)
+Use an explicit trusted path and pin. An app depends only on `prebind-webview`
+from `crates/prebind-webview`; copy the [standalone app manifest](app/Cargo.toml)
 as a starting point and adjust its SDK path:
 
 ```rust
-use link_webview::WebView;
+use prebind_webview::WebView;
 use std::{io, path::Path};
 
 fn show(path: &Path, pin: &str) -> io::Result<()> {

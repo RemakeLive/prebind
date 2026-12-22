@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use link::{codec::Wire, Runtime};
+use prebind::{codec::Wire, Runtime};
 
 struct Fixture(PathBuf);
 
@@ -23,7 +23,7 @@ impl Fixture {
     }
 
     fn open(&self, timeout: Duration) -> io::Result<Runtime> {
-        Runtime::spawn(&self.0, &link::digest(&self.0)?, timeout)
+        Runtime::spawn(&self.0, &prebind::digest(&self.0)?, timeout)
     }
 }
 

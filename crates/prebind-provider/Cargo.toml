@@ -1,0 +1,10 @@
+[package]
+name = "prebind-provider"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+prebind = { path = "../prebind" }
+prebind-catalog = { path = "../prebind-catalog" }
+prebind-common = { path = "../prebind-common" }

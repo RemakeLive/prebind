@@ -17,10 +17,10 @@ mod math_calls;
 fn exported_functions_share_direct_and_pinned_behavior() -> io::Result<()> {
     let mut direct = math::MathDirect(math::MathProvider);
     math_calls::check!(direct);
-    let provider = Path::new(env!("CARGO_BIN_EXE_link-exported-math"));
-    let mut remote = math::MathClient::resolve(link::Runtime::spawn(
+    let provider = Path::new(env!("CARGO_BIN_EXE_prebind-exported-math"));
+    let mut remote = math::MathClient::resolve(prebind::Runtime::spawn(
         provider,
-        &link::digest(provider)?,
+        &prebind::digest(provider)?,
         std::time::Duration::from_secs(5),
     )?)?;
     math_calls::check!(remote);
@@ -63,13 +63,13 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
                 "--offline",
                 "-j2",
                 "-p",
-                "link-builder",
+                "prebind-builder",
             ])
             .output()?,
     );
     let cli = host
         .join("debug")
-        .join(format!("link-builder{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("prebind-builder{}", std::env::consts::EXE_SUFFIX));
     let command = |action: &str| {
         let mut command = Command::new(&cli);
         command.current_dir(&workspace).arg(action);
@@ -94,13 +94,13 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
         )
     );
     assert_eq!(
-        link::serde_json::from_slice::<link::Value>(&exported)?,
-        link::serde_json::from_slice::<link::Value>(include_bytes!("../users.golden.json"))?,
+        prebind::serde_json::from_slice::<prebind::Value>(&exported)?,
+        prebind::serde_json::from_slice::<prebind::Value>(include_bytes!("../users.golden.json"))?,
     );
     fs::write(&artifact, &exported)?;
     success(command("test").arg(&artifact).output()?);
-    let provider = Path::new(env!("CARGO_BIN_EXE_link-portable-example"));
-    let pin = link::digest(provider)?;
+    let provider = Path::new(env!("CARGO_BIN_EXE_prebind-portable-example"));
+    let pin = prebind::digest(provider)?;
     success(
         command("test")
             .arg(&artifact)
@@ -117,18 +117,18 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
         .success());
 
     let changed = scratch.path().join("changed.json");
-    let mut model: link::Value = link::serde_json::from_slice(&exported)?;
+    let mut model: prebind::Value = prebind::serde_json::from_slice(&exported)?;
     model["methods"][0]["params"]
         .as_array_mut()
         .unwrap()
         .swap(0, 1);
-    fs::write(&changed, link::serde_json::to_vec(&model)?)?;
+    fs::write(&changed, prebind::serde_json::to_vec(&model)?)?;
     let diff = command("diff").arg(&artifact).arg(&changed).output()?;
     assert!(!diff.status.success());
     assert!(String::from_utf8_lossy(&diff.stdout)
         .contains("breaking: method signature or argument order changed: lookup"));
-    model["methods"][0]["output"] = link::json!({"kind": "primitive", "shape": "u64"});
-    fs::write(&changed, link::serde_json::to_vec(&model)?)?;
+    model["methods"][0]["output"] = prebind::json!({"kind": "primitive", "shape": "u64"});
+    fs::write(&changed, prebind::serde_json::to_vec(&model)?)?;
     let mismatch = command("test")
         .arg(&changed)
         .arg(provider)
@@ -145,7 +145,8 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
     fs::create_dir(scratch.path().join("src"))?;
     fs::write(
         scratch.path().join("Cargo.toml"),
-        include_str!("../consumer/Cargo.toml").replace("../../../crates/link", "../../crates/link"),
+        include_str!("../consumer/Cargo.toml")
+            .replace("../../../crates/prebind", "../../crates/prebind"),
     )?;
     fs::write(
         scratch.path().join("Cargo.lock"),
@@ -159,7 +160,7 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
         Command::new(&cargo)
             .current_dir(scratch.path())
             .env("CARGO_TARGET_DIR", &host)
-            .env("LINK_PORTABLE_BINDINGS", &bindings)
+            .env("PREBIND_PORTABLE_BINDINGS", &bindings)
             .args(["run", "--locked", "--offline", "-j2", "--"])
             .arg(provider)
             .arg(&pin)
@@ -222,9 +223,9 @@ fn lite_round_trip(
         let mut cmd = Command::new(cargo);
         cmd.current_dir(workspace)
             .env("CARGO_TARGET_DIR", host)
-            .env("LINK_LITE_MATH", &math)
-            .env("LINK_LITE_USERS", &users)
-            .env("LINK_LITE_STUDIO", &studio)
+            .env("PREBIND_LITE_MATH", &math)
+            .env("PREBIND_LITE_USERS", &users)
+            .env("PREBIND_LITE_STUDIO", &studio)
             .arg(action)
             .arg("--manifest-path")
             .arg(manifest);
@@ -237,18 +238,18 @@ fn lite_round_trip(
                 "--offline",
                 "-j2",
                 "--bin",
-                "link-studio-provider",
+                "prebind-studio-provider",
             ])
             .output()?,
     );
     let studio_provider = host.join("debug").join(format!(
-        "link-studio-provider{}",
+        "prebind-studio-provider{}",
         std::env::consts::EXE_SUFFIX
     ));
-    let math_provider = Path::new(env!("CARGO_BIN_EXE_link-exported-math"));
+    let math_provider = Path::new(env!("CARGO_BIN_EXE_prebind-exported-math"));
     let manifest = "examples/lite/Cargo.toml";
-    let math_pin = link::digest(math_provider)?;
-    let studio_pin = link::digest(&studio_provider)?;
+    let math_pin = prebind::digest(math_provider)?;
+    let studio_pin = prebind::digest(&studio_provider)?;
     let micro = ["--no-default-features", "--features", "micro"];
     for features in [micro.as_slice(), &[]] {
         let output = success(
@@ -301,8 +302,8 @@ fn lite_round_trip(
     assert_eq!(
         packages,
         [
-            "link-lite-example v0.1.0",
-            "link-lite v0.1.0",
+            "prebind-lite-example v0.1.0",
+            "prebind-lite v0.1.0",
             "hmac-sha256 v1.1.15"
         ]
     );
@@ -314,9 +315,9 @@ fn lite_round_trip(
     );
     let tree = String::from_utf8_lossy(&tree);
     for unwanted in [
-        "link v",
-        "link-codegen",
-        "link-macros",
+        "prebind v",
+        "prebind-codegen",
+        "prebind-macros",
         "serde_derive",
         "proc-macro2",
         "syn v",
@@ -347,8 +348,8 @@ fn exported_module_round_trip(
     );
     assert!(!String::from_utf8_lossy(&json).contains("saturating_add"));
     fs::write(&artifact, json)?;
-    let provider = Path::new(env!("CARGO_BIN_EXE_link-exported-math"));
-    let pin = link::digest(provider)?;
+    let provider = Path::new(env!("CARGO_BIN_EXE_prebind-exported-math"));
+    let pin = prebind::digest(provider)?;
     success(
         command("test")
             .arg(&artifact)
@@ -370,9 +371,9 @@ fn exported_module_round_trip(
 pub mod math;
 mod math_calls;
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let mut consumer = math::MathClient::resolve(link::Runtime::spawn(
+    let mut consumer = math::MathClient::resolve(prebind::Runtime::spawn(
         std::path::Path::new(&args[0]), args[1].to_str().unwrap(), std::time::Duration::from_secs(5),
     )?)?;
     math_calls::check!(consumer);
@@ -407,9 +408,9 @@ fn install_round_trip(
     pin: &str,
 ) -> io::Result<()> {
     let original = include_str!("../consumer/Cargo.toml")
-        .replace("../../../crates/link", "../../crates/link")
+        .replace("../../../crates/prebind", "../../crates/prebind")
         .replace(", default-features = false, features = [\"macros\"]", "")
-        + "\n# The build script only needs the SDK's distribution reader.\n[build-dependencies]\nlink = { path = \"../../crates/link\", default-features = false, features = [\"distribution\"] }\n\n[package.metadata.other] # keep this comment\nvalue = 42 # keep this value\n";
+        + "\n# The build script only needs the SDK's distribution reader.\n[build-dependencies]\nprebind = { path = \"../../crates/prebind\", default-features = false, features = [\"distribution\"] }\n\n[package.metadata.other] # keep this comment\nvalue = 42 # keep this value\n";
     let manifest = project.join("Cargo.toml");
     fs::write(&manifest, &original)?;
     let add = |path: &Path, pin: &str, names: Option<&str>| {
@@ -446,8 +447,8 @@ fn install_round_trip(
         &fake,
         b"local file for verifying that add does not execute the provider",
     )?;
-    success(add(&fake, &link::digest(&fake)?, None)?);
-    assert!(!project.join(".link").exists());
+    success(add(&fake, &prebind::digest(&fake)?, None)?);
+    assert!(!project.join(".prebind").exists());
     success(remove()?);
     let empty_manifest = fs::read(&manifest)?;
     failure(
@@ -482,19 +483,19 @@ fn install_round_trip(
     success(cli("install")?);
     success(cli("doctor")?);
 
-    let lock_file = project.join(".link/link.lock");
-    let lock: link::Value = link::serde_json::from_slice(&fs::read(&lock_file)?)?;
+    let lock_file = project.join(".prebind/prebind.lock");
+    let lock: prebind::Value = prebind::serde_json::from_slice(&fs::read(&lock_file)?)?;
     let generation = lock["generation"].as_str().unwrap();
-    let bindings = project.join(".link/bindings").join(generation);
+    let bindings = project.join(".prebind/bindings").join(generation);
     let installed_contract = bindings.join("users.portable.json");
     let source = bindings.join("users.rs");
     let provider_copy = project
-        .join(".link")
+        .join(".prebind")
         .join(lock["index"]["entries"][0]["path"].as_str().unwrap());
     assert_eq!(fs::read(&installed_contract)?, artifact_bytes);
     assert_eq!(
         lock["index"]["entries"][0]["contract_sha256"],
-        link::distribution::hash(&artifact_bytes),
+        prebind::distribution::hash(&artifact_bytes),
     );
     let generated = fs::read_to_string(&source)?;
     assert!(generated.contains("pub type UserId") && generated.contains("pub struct Product"));
@@ -524,9 +525,9 @@ fn install_round_trip(
     )?;
     let main = r#"
 #![forbid(unsafe_code)]
-link::import!(users);
+prebind::import!(users);
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut api = users::installed(root)?.resolve::<users::UsersClient>(std::time::Duration::from_secs(5))?;
     assert_eq!(api.lookup(42, 99)?.unwrap().id, 42);
@@ -546,7 +547,7 @@ fn main() -> link::Result<()> {
     };
     assert!(String::from_utf8_lossy(&success(run()?)).contains("installed portable: Table"));
     let program = host.join("debug").join(format!(
-        "link-portable-consumer{}",
+        "prebind-portable-consumer{}",
         std::env::consts::EXE_SUFFIX
     ));
 
@@ -583,7 +584,7 @@ fn main() -> link::Result<()> {
     fs::write(&manifest, &manifest_text)?;
 
     success(remove()?);
-    assert!(fs::read_to_string(&manifest)?.contains("[package.metadata.link]"));
+    assert!(fs::read_to_string(&manifest)?.contains("[package.metadata.prebind]"));
     failure(cli("doctor")?, "installed names differ");
     success(cli("install")?);
     success(cli("doctor")?);
@@ -595,9 +596,9 @@ fn main() -> link::Result<()> {
     fs::write(
         project.join("src/main.rs"),
         r#"
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let registry = link::Registry::installed(root)?;
+    let registry = prebind::Registry::installed(root)?;
     let result = registry.dynamic("users", 1, std::time::Duration::from_secs(1));
     assert!(matches!(result, Err(err) if err.kind() == std::io::ErrorKind::NotFound));
     Ok(())

@@ -3,12 +3,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use link::{json, Result, Runtime};
-use link_typed_example::{check_probe, ProbeClient};
+use prebind::{json, Result, Runtime};
+use prebind_typed_example::{check_probe, ProbeClient};
 
 fn artifact(prefix: &str) -> (PathBuf, String) {
-    let path = std::env::var_os(format!("LINK_{prefix}_TEST_PATH")).expect("explicit test path");
-    let pin = std::env::var(format!("LINK_{prefix}_TEST_SHA256")).expect("explicit test pin");
+    let path = std::env::var_os(format!("PREBIND_{prefix}_TEST_PATH")).expect("explicit test path");
+    let pin = std::env::var(format!("PREBIND_{prefix}_TEST_SHA256")).expect("explicit test pin");
     (path.into(), pin)
 }
 
@@ -31,7 +31,10 @@ fn pinned_native_and_ipc_probe() -> Result<()> {
     let (executable, ipc_pin) = artifact("IPC");
     // SAFETY: This ignored test is only run with the explicitly authorized
     // release probe library built from this checkout and its independent pin.
-    probe(unsafe { link_native::load(&library, &native_pin)? }, true)?;
+    probe(
+        unsafe { prebind_native::load(&library, &native_pin)? },
+        true,
+    )?;
     probe(
         Runtime::spawn(&executable, &ipc_pin, Duration::from_secs(5))?,
         false,

@@ -156,7 +156,7 @@ fn opencv_requires_the_pinned_helper_and_rejects_invalid_masks() -> Result<()> {
     let error = call(&mut provider, 0).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     assert!(error.to_string().contains("OpenCV executable pin mismatch"));
-    provider.opencv.pin = Some(link::digest(&path)?);
+    provider.opencv.pin = Some(prebind::digest(&path)?);
     assert_eq!(&call(&mut provider, 0)?[..], &[0, 255]);
     for bad in [1, 2, 3, 4] {
         let error = call(&mut provider, bad).unwrap_err();
@@ -354,7 +354,7 @@ fn pdfium_refuses_unpinned_and_nonregular_libraries_without_loading() -> Result<
     let root = dir.path().canonicalize()?;
     let path = root.join("synthetic.dll");
     fs::write(&path, b"not a native library")?;
-    let pin = link::digest(&path)?;
+    let pin = prebind::digest(&path)?;
     let bytes = red_pdf();
     for (location, pin, expected) in [
         (Some(path.clone()), None, "access denied"),
@@ -547,7 +547,7 @@ fn wrong_pin_and_symlink_are_refused() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let path = fixture(&root)?;
-    let pin = link::digest(&path)?;
+    let pin = prebind::digest(&path)?;
     let mut provider = Provider {
         ffmpeg: Engine {
             path: Some(path.clone()),
@@ -606,7 +606,7 @@ fn gstreamer_checks_its_own_pin_and_requires_a_successful_flac_output() -> Resul
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let path = fixture(&root)?;
-    let pin = link::digest(&path)?;
+    let pin = prebind::digest(&path)?;
     let mut provider = Provider {
         ffmpeg: Engine {
             path: Some(path.clone()),

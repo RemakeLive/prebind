@@ -347,198 +347,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "getrandom",
- "link-macros",
- "rmp-serde",
- "serde",
- "serde_json 1.0.157",
- "sha2",
- "tempfile",
- "win-custody",
-]
-
-[[package]]
-name = "link-builder"
-version = "0.1.0"
-dependencies = [
- "getrandom",
- "interprocess",
- "link",
- "link-codegen",
- "link-live",
- "notify",
- "object",
- "rustix",
- "semver",
- "sha2",
- "syn 2.0.119",
- "tempfile",
- "toml_edit",
-]
-
-[[package]]
-name = "link-catalog"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-codegen"
-version = "0.1.0"
-dependencies = [
- "link",
- "proc-macro2",
- "semver",
- "syn 2.0.119",
- "toml_edit",
-]
-
-[[package]]
-name = "link-common"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "flate2",
- "hex",
- "link",
- "link-catalog",
- "linux-link",
- "percent-encoding",
- "sha2",
-]
-
-[[package]]
-name = "link-demo"
-version = "0.1.0"
-dependencies = [
- "link",
- "link-catalog",
-]
-
-[[package]]
-name = "link-lite"
-version = "0.1.0"
-dependencies = [
- "hmac-sha256",
- "rmp-serde",
- "serde",
- "serde_json 1.0.157",
- "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "link-live"
-version = "0.1.0"
-dependencies = [
- "futures",
- "getrandom",
- "link",
- "link-live-macros",
- "rustix",
- "sha2",
-]
-
-[[package]]
-name = "link-live-example"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "futures",
- "link",
- "link-live",
- "tempfile",
-]
-
-[[package]]
-name = "link-live-macros"
-version = "0.1.0"
-dependencies = [
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "link-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "link-native"
-version = "0.1.0"
-dependencies = [
- "libloading",
- "link",
-]
-
-[[package]]
-name = "link-native-example"
-version = "0.1.0"
-dependencies = [
- "link",
- "link-native",
- "link-typed-example",
-]
-
-[[package]]
-name = "link-portable-example"
-version = "0.1.0"
-dependencies = [
- "link",
- "tempfile",
-]
-
-[[package]]
-name = "link-provider"
-version = "0.1.0"
-dependencies = [
- "link",
- "link-catalog",
- "link-common",
-]
-
-[[package]]
-name = "link-resources"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-typed-example"
-version = "0.1.0"
-dependencies = [
- "link",
- "tempfile",
-]
-
-[[package]]
-name = "link-webview"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "linux-link"
-version = "0.1.0"
-dependencies = [
- "jzon-rs",
- "serde",
- "serde_json 1.0.157",
- "tempfile",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -656,6 +464,198 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[[package]]
+name = "prebind"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "getrandom",
+ "prebind-macros",
+ "rmp-serde",
+ "serde",
+ "serde_json 1.0.157",
+ "sha2",
+ "tempfile",
+ "win-custody",
+]
+
+[[package]]
+name = "prebind-builder"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "interprocess",
+ "notify",
+ "object",
+ "prebind",
+ "prebind-codegen",
+ "prebind-live",
+ "rustix",
+ "semver",
+ "sha2",
+ "syn 2.0.119",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
+name = "prebind-catalog"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-codegen"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "proc-macro2",
+ "semver",
+ "syn 2.0.119",
+ "toml_edit",
+]
+
+[[package]]
+name = "prebind-common"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "flate2",
+ "hex",
+ "percent-encoding",
+ "prebind",
+ "prebind-catalog",
+ "prebind-util",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-demo"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "prebind-catalog",
+]
+
+[[package]]
+name = "prebind-lite"
+version = "0.1.0"
+dependencies = [
+ "hmac-sha256",
+ "rmp-serde",
+ "serde",
+ "serde_json 1.0.157",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "prebind-live"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "getrandom",
+ "prebind",
+ "prebind-live-macros",
+ "rustix",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-live-example"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures",
+ "prebind",
+ "prebind-live",
+ "tempfile",
+]
+
+[[package]]
+name = "prebind-live-macros"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prebind-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prebind-native"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "prebind",
+]
+
+[[package]]
+name = "prebind-native-example"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "prebind-native",
+ "prebind-typed-example",
+]
+
+[[package]]
+name = "prebind-portable-example"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "tempfile",
+]
+
+[[package]]
+name = "prebind-provider"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "prebind-catalog",
+ "prebind-common",
+]
+
+[[package]]
+name = "prebind-resources"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-typed-example"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "tempfile",
+]
+
+[[package]]
+name = "prebind-util"
+version = "0.1.0"
+dependencies = [
+ "jzon-rs",
+ "serde",
+ "serde_json 1.0.157",
+ "tempfile",
+]
+
+[[package]]
+name = "prebind-webview"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
 
 [[package]]
 name = "proc-macro2"

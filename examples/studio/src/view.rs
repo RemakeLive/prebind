@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use link::Result;
+use prebind::Result;
 
 use crate::{
     dashboard::{Dashboard, TOOLS},
@@ -11,7 +11,7 @@ use crate::{
 const BRIDGE_PAGE: &str = include_str!("../../webview/app/index.html");
 const ACTION_BRIDGE: &str = r#"
 const submit = (name, value) => {
-  const revision = document.querySelector('meta[name="link-revision"]')?.content;
+  const revision = document.querySelector('meta[name="prebind-revision"]')?.content;
   if (revision && new TextEncoder().encode(value).length <= 8192)
     window.ipc.postMessage(`action:${revision}:${name}:${value}`);
 };
@@ -69,8 +69,8 @@ pub fn render(d: &Dashboard, live: Option<&LiveSession>, smoke: Option<&str>) ->
         "Pinned IPC"
     };
     let mut html = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Link Studio</title><style>{STYLE}</style><body data-smoke="{}">
-<header><div class="brand"><span class="mark" aria-hidden="true">L</span>Link Studio <span class="chip">{mode}</span></div>
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Prebind Studio</title><style>{STYLE}</style><body data-smoke="{}">
+<header><div class="brand"><span class="mark" aria-hidden="true">L</span>Prebind Studio <span class="chip">{mode}</span></div>
 <div class="toolbar"><span id="status" class="small"><span id="connection">Connecting</span></span><button id="ping" type="button" disabled>Run alternate size</button><button id="close" type="button">Close</button></div></header>
 <div class="layout"><aside><div class="eyebrow">Workspace tools</div><nav aria-label="Studio tools">"#,
         escape(smoke.unwrap_or_default())
@@ -282,7 +282,7 @@ fn contracts(html: &mut String, d: &Dashboard) {
         )
         .unwrap();
         for method in &provider.contract.methods {
-            let signature = link::serde_json::to_string(method).unwrap_or_default();
+            let signature = prebind::serde_json::to_string(method).unwrap_or_default();
             if !signature.to_lowercase().contains(&filter)
                 && !provider.contract.name.contains(&filter)
             {

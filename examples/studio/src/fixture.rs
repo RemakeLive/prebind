@@ -3,7 +3,7 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
 use crate::{backend::Studio, pipeline::Metadata};
 
@@ -12,7 +12,7 @@ pub fn fetch(studio: &mut Studio, metadata: &Metadata) -> Result<Bytes> {
 }
 
 pub fn fetch_details(studio: &mut Studio, metadata: &Metadata) -> Result<(String, Bytes)> {
-    let body = link::serde_json::to_vec(metadata)?;
+    let body = prebind::serde_json::to_vec(metadata)?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let url = format!("http://{}/studio-metadata", listener.local_addr()?);

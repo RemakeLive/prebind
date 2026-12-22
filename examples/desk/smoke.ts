@@ -9,11 +9,11 @@ if (!executable || extra.length) {
   process.exit(2);
 }
 const app = realpathSync(executable);
-const workspace = mkdtempSync(join(realpathSync(tmpdir()), "link-desk-smoke-"));
+const workspace = mkdtempSync(join(realpathSync(tmpdir()), "prebind-desk-smoke-"));
 const png = join(workspace, "Sample with spaces.png");
 const history = join(workspace, "Saved history");
 const untouched = join(workspace, "Should remain empty");
-const database = "link-desk-v1.sqlite3";
+const database = "prebind-desk-v1.sqlite3";
 
 function run(...args: string[]) {
   const result = Bun.spawnSync([app, ...args], { cwd: workspace, timeout: 30_000 });
@@ -25,7 +25,7 @@ function run(...args: string[]) {
 function success(before: number, after: number, ...args: string[]) {
   const result = run(...args);
   assert.equal(result.exit, 0, result.output);
-  assert.match(result.output, /Link Desk smoke passed/);
+  assert.match(result.output, /Prebind Desk smoke passed/);
   assert.match(result.output, new RegExp(`history_before=${before} history_after=${after}\\b`));
 }
 

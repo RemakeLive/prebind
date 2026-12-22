@@ -10,14 +10,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use contract::ToolboxClient;
-use link::{Runtime, Timestamp};
+use prebind::{Runtime, Timestamp};
 use tungstenite::Message;
 
 fn provider() -> io::Result<ToolboxClient> {
-    let exe = Path::new(env!("CARGO_BIN_EXE_link-toolbox-provider"));
+    let exe = Path::new(env!("CARGO_BIN_EXE_prebind-toolbox-provider"));
     ToolboxClient::resolve(Runtime::spawn(
         exe,
-        &link::digest(exe)?,
+        &prebind::digest(exe)?,
         Duration::from_secs(8),
     )?)
 }

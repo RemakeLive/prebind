@@ -4,13 +4,13 @@ use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 use futures::StreamExt;
-use link_live::channel::ChannelService;
-use link_live_example::{counter_server, Control, CounterStream, Run, COUNTER};
+use prebind_live::channel::ChannelService;
+use prebind_live_example::{counter_server, Control, CounterStream, Run, COUNTER};
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
-        [] => link::serve(ChannelService(counter_server()?)),
+        [] => prebind::serve(ChannelService(counter_server()?)),
         [path, pin] => futures::executor::block_on(demo(
             path.into(),
             pin.to_str().ok_or(ErrorKind::InvalidInput)?.into(),
@@ -22,7 +22,7 @@ fn main() -> link::Result<()> {
     }
 }
 
-async fn demo(path: std::path::PathBuf, pin: String) -> link::Result<()> {
+async fn demo(path: std::path::PathBuf, pin: String) -> prebind::Result<()> {
     let mut stream = CounterStream::connect(
         path,
         pin,

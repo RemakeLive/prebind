@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpReply {
     pub status: u16,
@@ -10,7 +10,7 @@ pub struct HttpReply {
     pub body: Bytes,
 }
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SocketId {
     pub session: u64,
@@ -18,7 +18,7 @@ pub struct SocketId {
     pub generation: u64,
 }
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubscriptionId {
     pub session: u64,
@@ -27,7 +27,7 @@ pub struct SubscriptionId {
 }
 
 /// Outbound HTTP, WebSocket, database and cache calls to destinations selected by local policy.
-#[link::library(name = "gateway", version = 1)]
+#[prebind::library(name = "gateway", version = 1)]
 pub trait Gateway {
     fn http_request(
         &mut self,

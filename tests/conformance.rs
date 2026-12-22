@@ -15,10 +15,10 @@ use std::path::PathBuf;
 #[cfg(feature = "json")]
 use jzon::FromJson;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use linux_link::fs;
-use linux_link::path;
+use prebind_util::fs;
+use prebind_util::path;
 #[cfg(feature = "json")]
-use linux_link::{basenames_json, Names};
+use prebind_util::{basenames_json, Names};
 
 #[test]
 fn rust_basename_matches_linux_path_semantics_without_length_or_utf8_limits() {

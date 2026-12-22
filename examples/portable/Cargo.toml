@@ -1,11 +1,11 @@
 [package]
-name = "link-portable-example"
+name = "prebind-portable-example"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
-link = { path = "../../crates/link", features = ["mux"] }
+prebind = { path = "../../crates/prebind", features = ["mux"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

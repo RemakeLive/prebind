@@ -2,8 +2,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
-use link::serde::{Deserialize, Serialize};
-use link::{Bytes, Result};
+use prebind::serde::{Deserialize, Serialize};
+use prebind::{Bytes, Result};
 
 #[cfg(feature = "composed")]
 use crate::backend::bindings::{ImagePipeline, PreviewOutput};
@@ -74,7 +74,7 @@ impl Input {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 pub struct Profile {
     pub width: u32,
     pub height: u32,
@@ -85,14 +85,14 @@ pub fn preset(index: usize) -> Profile {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 pub struct Metadata {
     pub source: String,
     pub profile: Profile,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(crate = "link::serde")]
+#[serde(crate = "prebind::serde")]
 pub struct Report {
     pub name: String,
     pub input_bytes: usize,
@@ -161,21 +161,21 @@ impl Workspace {
             profile,
         };
         let json = fixture::fetch(&mut self.studio, &metadata)?;
-        let metadata: Metadata = link::serde_json::from_slice(&json)?;
+        let metadata: Metadata = prebind::serde_json::from_slice(&json)?;
         if metadata.source != image.name || metadata.profile != profile {
             return Err(data("unexpected loopback metadata"));
         }
-        let request = link::serde_json::to_string(&link::json!({"paths": [&metadata.source]}))?;
+        let request = prebind::serde_json::to_string(&prebind::json!({"paths": [&metadata.source]}))?;
         #[cfg(not(feature = "composed"))]
         let names = self.catalog.json_basenames(request)?;
         #[cfg(feature = "composed")]
         let names = self.studio.json_basenames(request)?;
         #[derive(Deserialize)]
-        #[serde(crate = "link::serde", deny_unknown_fields)]
+        #[serde(crate = "prebind::serde", deny_unknown_fields)]
         struct Names {
             names: Vec<Option<String>>,
         }
-        let names: Names = link::serde_json::from_str(&names)?;
+        let names: Names = prebind::serde_json::from_str(&names)?;
         let [Some(name)] = names.names.as_slice() else {
             return Err(data("expected one catalog filename"));
         };
@@ -239,11 +239,11 @@ impl Workspace {
 
     pub fn http(&mut self, metadata: &Metadata) -> Result<(String, String)> {
         let (url, body) = fixture::fetch_details(&mut self.studio, metadata)?;
-        let parsed: Metadata = link::serde_json::from_slice(&body)?;
+        let parsed: Metadata = prebind::serde_json::from_slice(&body)?;
         if parsed != *metadata {
             return Err(data("unexpected loopback metadata"));
         }
-        Ok((url, link::serde_json::to_string_pretty(&parsed)?))
+        Ok((url, prebind::serde_json::to_string_pretty(&parsed)?))
     }
 
     pub fn inspect(&mut self) -> Vec<backend::ProviderStatus> {
@@ -255,7 +255,7 @@ impl Workspace {
             #[cfg(not(any(feature = "direct", feature = "composed")))]
             backend::status(self.catalog.runtime_mut()),
             #[cfg(all(feature = "direct", not(feature = "composed")))]
-            backend::direct_status(link_catalog::CatalogClient::contract()),
+            backend::direct_status(prebind_catalog::CatalogClient::contract()),
         ]
     }
 

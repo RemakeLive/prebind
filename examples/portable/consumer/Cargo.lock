@@ -85,11 +85,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "link"
+name = "prebind"
 version = "0.1.0"
 dependencies = [
  "base64-simd",
- "link-macros",
+ "prebind-macros",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -97,7 +97,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-macros"
+name = "prebind-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -106,10 +106,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-portable-consumer"
+name = "prebind-portable-consumer"
 version = "0.1.0"
 dependencies = [
- "link",
+ "prebind",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 [package]
-name = "link-resources-provider"
+name = "prebind-resources-provider"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -7,8 +7,8 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-resources = { path = "../../../crates/link-resources" }
+prebind = { path = "../../../crates/prebind" }
+prebind-resources = { path = "../../../crates/prebind-resources" }
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "extra_check", "limits"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 regex = "=1.12.3"

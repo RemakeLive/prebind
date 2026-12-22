@@ -11,7 +11,7 @@ mod websocket;
 use std::io::{self, Write};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use link::{Bytes, Result, Timestamp, Uuid};
+use prebind::{Bytes, Result, Timestamp, Uuid};
 
 use contract::{ByteStep, Toolbox, ToolboxService, UrlParts, XmlSummary};
 
@@ -55,7 +55,7 @@ impl Write for Limited {
     }
 }
 
-struct Adapters(link_common::Direct);
+struct Adapters(prebind_common::Direct);
 
 impl Toolbox for Adapters {
     fn csv_parse(&mut self, text: String) -> Result<Vec<Vec<String>>> {
@@ -235,5 +235,5 @@ fn parsed_url(text: &str) -> Result<url::Url> {
 }
 
 fn main() -> Result<()> {
-    link::serve(ToolboxService(Adapters(link_common::direct())))
+    prebind::serve(ToolboxService(Adapters(prebind_common::direct())))
 }

@@ -1,6 +1,6 @@
-# Link Desk
+# Prebind Desk
 
-Link Desk is a native PNG inspector built from an independent Link Micro
+Prebind Desk is a native PNG inspector built from an independent Prebind Micro
 SDK and a pinned provider catalog. It displays an embedded or local PNG
 (or an opt-in Gateway PNG),
 resizes it through Studio, checks a gzip round trip through Toolbox and a
@@ -19,7 +19,7 @@ With Bun, Rust, and the needed Cargo registry dependencies already cached:
 bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk
 export PATH="/path/to/sdk/bin:$PATH"
 cd /path/to/new/desk
-cargo link run
+cargo prebind run
 ```
 
 The destination must not exist. The script scaffolds a Micro `--lean`
@@ -32,13 +32,13 @@ To inspect a local PNG and keep resize history across launches:
 
 ```sh
 mkdir -p "$HOME/desk-history"
-cargo link run -- --png "/path/to/my photo.png" --history "$HOME/desk-history"
-cargo link package --release
+cargo prebind run -- --png "/path/to/my photo.png" --history "$HOME/desk-history"
+cargo prebind package --release
 ./dist/desk/desk --png "/path/to/my photo.png" --history "$HOME/desk-history"
 ```
 
 Use a trusted, existing history directory. Desk uses only the fixed
-database name `link-desk-v1.sqlite3` and records resize presets, dimensions,
+database name `prebind-desk-v1.sqlite3` and records resize presets, dimensions,
 and byte counts, not paths or pixels. Omit `--history` for an isolated
 session or `--png` for the embedded image. Local PNGs must be regular,
 non-symlink files at most 160 KiB and within the Studio decoder's limits.
@@ -47,14 +47,14 @@ non-symlink files at most 160 KiB and within the Studio decoder's limits.
 
 Add `--gateway` when creating Desk to select the Gateway provider and
 enable `--remote-png ALIAS`. The normal template has no Gateway dependency.
-Set `LINK_GATEWAY_POLICY` to an absolute path to a trusted
+Set `PREBIND_GATEWAY_POLICY` to an absolute path to a trusted
 [Gateway policy](../../docs/catalog.md#gateway-120) with `GET` permission
 for the named HTTP endpoint. Desk never accepts a URL on the command line.
 
 ```sh
 bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk --gateway
 cd /path/to/new/desk
-LINK_GATEWAY_POLICY=/path/to/policy.json cargo link run -- --remote-png widgets
+PREBIND_GATEWAY_POLICY=/path/to/policy.json cargo prebind run -- --remote-png widgets
 # Or pass the same environment and arguments to the packaged executable.
 ```
 
@@ -76,7 +76,7 @@ parent directory of the PNG:
 ```sh
 bun examples/desk/create.ts /path/to/sdk /path/to/catalog INDEX_SHA256 /path/to/new/desk --watch
 cd /path/to/new/desk
-LINK_SERVICES_WATCH_INBOX=/path/to/images cargo link run -- \
+PREBIND_SERVICES_WATCH_INBOX=/path/to/images cargo prebind run -- \
   --png /path/to/images/proof.png --watch inbox
 ```
 
@@ -99,12 +99,12 @@ size (Medium until you choose another). Desk resizes through Studio,
 decodes through Services, and encodes through Media. It checks the resulting PNG against the exact
 transformed RGBA8 before continuing to gzip, echo, and history.
 
-All three effects require the operator's `LINK_MEDIA_FFMPEG` absolute
-executable path and `LINK_MEDIA_FFMPEG_SHA256` pin. Grayscale and Invert
-also require `LINK_COMPUTE_GPU=1`. Edges does not use Compute or require a
+All three effects require the operator's `PREBIND_MEDIA_FFMPEG` absolute
+executable path and `PREBIND_MEDIA_FFMPEG_SHA256` pin. Grayscale and Invert
+also require `PREBIND_COMPUTE_GPU=1`. Edges does not use Compute or require a
 GPU: it runs Canny with thresholds 20 and 100 through the [local OpenCV
 helper](../../docs/catalog.md#media-130), keeping the resized source alpha.
-Set `LINK_MEDIA_OPENCV` and `LINK_MEDIA_OPENCV_SHA256` to the helper's
+Set `PREBIND_MEDIA_OPENCV` and `PREBIND_MEDIA_OPENCV_SHA256` to the helper's
 absolute executable path and independently authorized pin. FFmpeg and the
 helper are not bundled. Desk does not switch engines or fall back to
 Original if an effect fails; it keeps the previous proof and history,
@@ -121,9 +121,9 @@ For a bounded native smoke, including a real button event and checks of the
 resulting PNG dimensions, gzip, echo, and SQL row:
 
 ```sh
-xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 cargo link dev --once -- --smoke
+xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 cargo prebind dev --once -- --smoke
 # Optional strict Forge backend: add --backend forge before --.
-cargo link package --release
+cargo prebind package --release
 # From the template checkout, verify two persistent runs and session isolation:
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/smoke.ts /path/to/packaged/desk
 # For the Gateway build, exercise the single fetch and rejection cases on loopback:
@@ -132,13 +132,13 @@ xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/gatewa
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 bun examples/desk/watch-smoke.ts /path/to/packaged/desk
 # For an effects build on Linux with a Vulkan adapter and a trusted local FFmpeg:
 xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
-  LINK_COMPUTE_GPU=1 LINK_MEDIA_FFMPEG=/usr/bin/ffmpeg \
-  LINK_MEDIA_FFMPEG_SHA256="$(sha256sum /usr/bin/ffmpeg | cut -d' ' -f1)" \
+  PREBIND_COMPUTE_GPU=1 PREBIND_MEDIA_FFMPEG=/usr/bin/ffmpeg \
+  PREBIND_MEDIA_FFMPEG_SHA256="$(sha256sum /usr/bin/ffmpeg | cut -d' ' -f1)" \
   bun examples/desk/effects-smoke.ts /path/to/packaged/desk
 # For Edges, use trusted local paths and independently authorized pins:
-env -u LINK_COMPUTE_GPU xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
-  LINK_MEDIA_FFMPEG=/usr/bin/ffmpeg LINK_MEDIA_FFMPEG_SHA256="$FFMPEG_PIN" \
-  LINK_MEDIA_OPENCV="$OPENCV_HELPER" LINK_MEDIA_OPENCV_SHA256="$OPENCV_PIN" \
+env -u PREBIND_COMPUTE_GPU xvfb-run -a env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+  PREBIND_MEDIA_FFMPEG=/usr/bin/ffmpeg PREBIND_MEDIA_FFMPEG_SHA256="$FFMPEG_PIN" \
+  PREBIND_MEDIA_OPENCV="$OPENCV_HELPER" PREBIND_MEDIA_OPENCV_SHA256="$OPENCV_PIN" \
   bun examples/desk/edges-smoke.ts /path/to/packaged/desk
 ```
 

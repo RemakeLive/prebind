@@ -1,6 +1,6 @@
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
-#[link::library(name = "compute", version = 1)]
+#[prebind::library(name = "compute", version = 1)]
 pub trait Compute {
     fn gpu_adapter(&mut self) -> Result<String>;
     fn gpu_grayscale(&mut self, rgba: Bytes) -> Result<Bytes>;

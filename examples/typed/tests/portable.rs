@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use link::{digest, json, BinaryDispatcher, Runtime};
-use link_typed_example::{
+use prebind::{digest, json, BinaryDispatcher, Runtime};
+use prebind_typed_example::{
     LookupError, Payload, PortableClient, PortableDirect, PortableProvider, PortableService, User,
 };
 
-fn payloads() -> Vec<(Payload, link::Value)> {
+fn payloads() -> Vec<(Payload, prebind::Value)> {
     vec![
         (Payload::Unit, json!("Unit")),
         (Payload::TaggedUnit(()), json!({"TaggedUnit": null})),
@@ -32,7 +32,7 @@ fn payloads() -> Vec<(Payload, link::Value)> {
     ]
 }
 
-fn invalid_json() -> Vec<link::Value> {
+fn invalid_json() -> Vec<prebind::Value> {
     vec![
         json!("Scalar"),
         json!({"Unit": null}),
@@ -51,13 +51,13 @@ fn invalid_json() -> Vec<link::Value> {
     ]
 }
 
-fn check_client(mut api: PortableClient) -> link::Result<()> {
+fn check_client(mut api: PortableClient) -> prebind::Result<()> {
     for (typed, dynamic) in payloads() {
         assert_eq!(
             api.runtime_mut().call("echo", json!({"value": dynamic}))?,
             dynamic
         );
-        assert_eq!(api.echo(link::serde_json::from_value(dynamic)?)?, typed);
+        assert_eq!(api.echo(prebind::serde_json::from_value(dynamic)?)?, typed);
     }
     let count = api.count()?;
     for input in invalid_json() {
@@ -106,11 +106,11 @@ fn check_client(mut api: PortableClient) -> link::Result<()> {
 }
 
 #[test]
-fn round_trips_portable_types_over_local_and_real_stdio() -> link::Result<()> {
+fn round_trips_portable_types_over_local_and_real_stdio() -> prebind::Result<()> {
     check_client(PortableClient::resolve(Runtime::local(PortableService(
         PortableProvider::default(),
     )))?)?;
-    let executable = Path::new(env!("CARGO_BIN_EXE_link-portable"));
+    let executable = Path::new(env!("CARGO_BIN_EXE_prebind-portable"));
     check_client(PortableClient::resolve(Runtime::spawn(
         executable,
         &digest(executable)?,
@@ -119,10 +119,10 @@ fn round_trips_portable_types_over_local_and_real_stdio() -> link::Result<()> {
 }
 
 #[test]
-fn direct_preserves_domain_outcomes_and_rust_values() -> link::Result<()> {
+fn direct_preserves_domain_outcomes_and_rust_values() -> prebind::Result<()> {
     let mut api = PortableDirect(PortableProvider::default());
     for (value, json) in payloads() {
-        assert_eq!(api.echo(link::serde_json::from_value(json)?)?, value);
+        assert_eq!(api.echo(prebind::serde_json::from_value(json)?)?, value);
     }
     assert_eq!(api.lookup(0)?, Err(LookupError::NotFound));
     assert_eq!(api.confirm()?, Ok(()));
@@ -131,7 +131,7 @@ fn direct_preserves_domain_outcomes_and_rust_values() -> link::Result<()> {
 }
 
 #[test]
-fn malformed_messagepack_is_rejected_before_any_effects() -> link::Result<()> {
+fn malformed_messagepack_is_rejected_before_any_effects() -> prebind::Result<()> {
     let mut dispatcher = BinaryDispatcher::new(PortableService(PortableProvider::default()))?;
     let id = |name| {
         let index = dispatcher

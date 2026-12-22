@@ -1,12 +1,12 @@
 [package]
-name = "link-live-example"
+name = "prebind-live-example"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
-link = { path = "../../crates/link" }
-link-live = { path = "../../crates/link-live" }
+prebind = { path = "../../crates/prebind" }
+prebind-live = { path = "../../crates/prebind-live" }
 futures = "=0.3.32"
 flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
 

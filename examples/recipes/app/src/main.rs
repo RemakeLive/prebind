@@ -5,18 +5,18 @@ use std::path::Path;
 use std::time::Duration;
 
 pub mod studio {
-    include!(env!("LINK_STUDIO_BINDINGS"));
+    include!(env!("PREBIND_STUDIO_BINDINGS"));
 }
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [path, pin] = args.as_slice() else {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "usage: link-studio-demo EXE PIN",
+            "usage: prebind-studio-demo EXE PIN",
         ));
     };
-    let mut api = studio::StudioClient::resolve(link::Runtime::spawn(
+    let mut api = studio::StudioClient::resolve(prebind::Runtime::spawn(
         Path::new(path),
         pin.to_str().ok_or(ErrorKind::InvalidInput)?,
         Duration::from_secs(10),
@@ -27,7 +27,7 @@ fn main() -> link::Result<()> {
         studio::Cell::Integer(-8),
         studio::Cell::Real(1.25),
         studio::Cell::Text("Renée 🦀".into()),
-        studio::Cell::Blob(link::Bytes(vec![0, 255])),
+        studio::Cell::Blob(prebind::Bytes(vec![0, 255])),
     ];
     let rows = db.query("SELECT ?1,?2,?3,?4,?5".into(), values.clone(), 1)?;
     assert_eq!(rows, [values]);

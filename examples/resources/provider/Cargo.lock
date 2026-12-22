@@ -373,11 +373,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
+name = "prebind"
 version = "0.1.0"
 dependencies = [
  "base64-simd",
- "link-macros",
+ "prebind-macros",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -385,7 +385,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-macros"
+name = "prebind-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -394,20 +394,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-resources"
+name = "prebind-resources"
 version = "0.1.0"
 dependencies = [
- "link",
+ "prebind",
 ]
 
 [[package]]
-name = "link-resources-provider"
+name = "prebind-resources-provider"
 version = "0.1.0"
 dependencies = [
  "hound",
  "image",
- "link",
- "link-resources",
+ "prebind",
+ "prebind-resources",
  "regex",
  "rusqlite",
  "rustix",

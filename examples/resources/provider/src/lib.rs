@@ -7,8 +7,8 @@ use std::io::{self, ErrorKind, Read};
 use std::time::Duration;
 
 use image::{imageops, RgbaImage};
-use link::{Bytes, Result};
-use link_resources::{
+use prebind::{Bytes, Result};
+use prebind_resources::{
     AudioId, DatabaseId, ImageId, Pool, RegexId, Resources, ResourcesDirect, Row,
 };
 use regex::{Regex, RegexBuilder};

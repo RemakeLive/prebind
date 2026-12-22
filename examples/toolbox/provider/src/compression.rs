@@ -1,7 +1,7 @@
 use std::io::{Cursor, Read};
 
 use brotli_decompressor::BrotliDecoderParameter;
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
 use crate::{bounded, Limited, INPUT, OUTPUT};
 

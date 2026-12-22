@@ -8,7 +8,7 @@ mod tests;
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
 
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
 use contract::{Compute, ComputeService};
 use gpu::{Gpu, Operation, MAX_PIXELS};
@@ -32,7 +32,7 @@ impl Provider {
         if !self.enabled {
             return Err(io::Error::new(
                 ErrorKind::PermissionDenied,
-                "Compute GPU access denied; set LINK_COMPUTE_GPU=1 to opt in",
+                "Compute GPU access denied; set PREBIND_COMPUTE_GPU=1 to opt in",
             ));
         }
         Ok(())
@@ -87,8 +87,8 @@ fn gpu_enabled(value: Option<&OsStr>) -> bool {
 }
 
 fn main() -> Result<()> {
-    let enabled = std::env::var_os("LINK_COMPUTE_GPU");
-    link::serve(ComputeService(Provider::new(gpu_enabled(
+    let enabled = std::env::var_os("PREBIND_COMPUTE_GPU");
+    prebind::serve(ComputeService(Provider::new(gpu_enabled(
         enabled.as_deref(),
     ))))
 }

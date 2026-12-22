@@ -15,12 +15,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use futures::{executor::block_on, FutureExt, StreamExt};
-use link::Result;
-use link_live::{
+use prebind::Result;
+use prebind_live::{
     modules::{EventKind, Modules, Subscription as ModuleEvents},
     Event, Subscription, Worker,
 };
-use link_webview::{Snapshot, WebView};
+use prebind_webview::{Snapshot, WebView};
 
 use backend::{Pinned, WAIT};
 use dashboard::Dashboard;
@@ -49,7 +49,7 @@ struct Options {
     audio: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: link-studio [--smoke|--timing|--window|--window-smoke|--action-smoke|--live|--live-smoke] [--db PATH] [--input PNG] [--export FILE.gz] [--files DIR] [--audio WAV]";
+const USAGE: &str = "usage: prebind-studio [--smoke|--timing|--window|--window-smoke|--action-smoke|--live|--live-smoke] [--db PATH] [--input PNG] [--export FILE.gz] [--files DIR] [--audio WAV]";
 
 impl Options {
     fn parse(args: Vec<OsString>) -> Result<Self> {
@@ -277,7 +277,7 @@ fn run(options: Options) -> Result<()> {
         if let Some(path) = options.export {
             pipeline::export(&path, &preview.gzip)?;
         }
-        println!("{}", link::serde_json::to_string(&preview.report)?);
+        println!("{}", prebind::serde_json::to_string(&preview.report)?);
         return Ok(());
     }
     let files = options.files.as_deref().map(Files::open).transpose()?;
@@ -288,7 +288,7 @@ fn run(options: Options) -> Result<()> {
         .transpose()?;
     let provider = Pinned::env("WEBVIEW")?;
     let mut window = WebView::builder()
-        .title("Link Studio")
+        .title("Prebind Studio")
         .size(1100, 790)
         .build(&provider.path, &provider.pin)?;
     window.runtime().observe();
@@ -433,7 +433,7 @@ fn action_error(dashboard: &mut Dashboard, error: io::Error) {
     dashboard.message = error.to_string().chars().take(300).collect();
 }
 
-fn wait_action(window: &mut WebView) -> Result<link_webview::Action> {
+fn wait_action(window: &mut WebView) -> Result<prebind_webview::Action> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if let Some(action) = window.poll_action()? {

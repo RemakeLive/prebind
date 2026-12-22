@@ -1,5 +1,5 @@
 [package]
-name = "link-installed-example"
+name = "prebind-installed-example"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -7,15 +7,15 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../crates/link" }
+prebind = { path = "../../crates/prebind" }
 
 [build-dependencies]
-link = { path = "../../crates/link" }
+prebind = { path = "../../crates/prebind" }
 
-[package.metadata.link.catalog]
+[package.metadata.prebind.catalog]
 version = 2
 api = "Catalog"
 
-[package.metadata.link.catalog.targets.REPLACE_WITH_HOST_TRIPLE]
+[package.metadata.prebind.catalog.targets.REPLACE_WITH_HOST_TRIPLE]
 path = 'REPLACE_WITH_ARTIFACT_PATH'
 sha256 = "REPLACE_WITH_SHA256"

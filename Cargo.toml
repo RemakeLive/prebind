@@ -1,31 +1,31 @@
 [package]
-name = "linux-link"
+name = "prebind-util"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [workspace]
 members = [
-    "crates/link",
-    "crates/link-lite",
-    "crates/link-macros",
-    "crates/link-native",
-    "crates/link-catalog",
-    "crates/link-common",
-    "crates/link-webview",
-    "crates/link-resources",
-    "crates/link-live",
-    "crates/link-live-macros",
-    "crates/link-builder",
-    "crates/link-codegen",
-    "crates/link-provider",
-    "crates/link-demo",
+    "crates/prebind",
+    "crates/prebind-lite",
+    "crates/prebind-macros",
+    "crates/prebind-native",
+    "crates/prebind-catalog",
+    "crates/prebind-common",
+    "crates/prebind-webview",
+    "crates/prebind-resources",
+    "crates/prebind-live",
+    "crates/prebind-live-macros",
+    "crates/prebind-builder",
+    "crates/prebind-codegen",
+    "crates/prebind-provider",
+    "crates/prebind-demo",
     "examples/typed",
     "examples/native",
     "examples/live",
     "examples/portable",
 ]
-default-members = [".", "crates/link"]
+default-members = [".", "crates/prebind"]
 exclude = [
     "tooling/napi/binding",
     "examples/imported",

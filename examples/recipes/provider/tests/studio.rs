@@ -6,26 +6,26 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use link_studio_provider::{direct, Audio, Cell, Database, Image, Regex, Studio, StudioClient};
+use prebind_studio_provider::{direct, Audio, Cell, Database, Image, Regex, Studio, StudioClient};
 
 const PNG: &[u8] = include_bytes!("../../../resources/fixtures/sample.png");
 
-fn connect() -> link::Result<StudioClient> {
-    let path = Path::new(env!("CARGO_BIN_EXE_link-studio-provider"));
-    StudioClient::resolve(link::Runtime::spawn(
+fn connect() -> prebind::Result<StudioClient> {
+    let path = Path::new(env!("CARGO_BIN_EXE_prebind-studio-provider"));
+    StudioClient::resolve(prebind::Runtime::spawn(
         path,
-        &link::digest(path)?,
+        &prebind::digest(path)?,
         Duration::from_secs(10),
     )?)
 }
 
 #[test]
-fn one_generated_api_runs_all_engines_over_direct_and_pinned_ipc() -> link::Result<()> {
+fn one_generated_api_runs_all_engines_over_direct_and_pinned_ipc() -> prebind::Result<()> {
     exercise(&mut direct())?;
     exercise(&mut connect()?)
 }
 
-fn exercise(api: &mut impl Studio) -> link::Result<()> {
+fn exercise(api: &mut impl Studio) -> prebind::Result<()> {
     let mut db = Database::open(api, ":memory:".into())?;
     db.execute("CREATE TABLE test (a,b,c,d,e)".into(), vec![])?;
     let cells = vec![
@@ -85,7 +85,7 @@ fn exercise(api: &mut impl Studio) -> link::Result<()> {
 }
 
 #[test]
-fn ids_are_rejected_after_close_reuse_and_process_restart() -> link::Result<()> {
+fn ids_are_rejected_after_close_reuse_and_process_restart() -> prebind::Result<()> {
     let mut api = connect()?;
     let closed = api.db_open(":memory:".into())?;
     api.db_close(closed.clone())?;

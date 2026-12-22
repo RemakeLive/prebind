@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::io::Cursor;
 
-use link::Result;
+use prebind::Result;
 
 use crate::{bad, bounded, parse_error, INPUT};
 

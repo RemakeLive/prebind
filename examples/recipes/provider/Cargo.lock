@@ -403,98 +403,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "link-macros",
- "rmp-serde",
- "serde",
- "serde_json 1.0.157",
- "sha2",
-]
-
-[[package]]
-name = "link-catalog"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-codegen"
-version = "0.1.0"
-dependencies = [
- "link",
- "proc-macro2",
- "semver",
- "syn 2.0.119",
- "toml_edit",
-]
-
-[[package]]
-name = "link-common"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "flate2",
- "hex",
- "link",
- "link-catalog",
- "linux-link",
- "percent-encoding",
- "sha2",
-]
-
-[[package]]
-name = "link-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "link-resources"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-resources-provider"
-version = "0.1.0"
-dependencies = [
- "hound",
- "image",
- "link",
- "link-resources",
- "regex",
- "rusqlite",
- "ureq",
-]
-
-[[package]]
-name = "link-studio-provider"
-version = "0.1.0"
-dependencies = [
- "image",
- "link",
- "link-codegen",
- "link-common",
- "link-resources",
- "link-resources-provider",
-]
-
-[[package]]
-name = "linux-link"
-version = "0.1.0"
-dependencies = [
- "jzon-rs",
-]
-
-[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -595,6 +503,98 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661"
 dependencies = [
  "zerovec",
+]
+
+[[package]]
+name = "prebind"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "prebind-macros",
+ "rmp-serde",
+ "serde",
+ "serde_json 1.0.157",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-catalog"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-codegen"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "proc-macro2",
+ "semver",
+ "syn 2.0.119",
+ "toml_edit",
+]
+
+[[package]]
+name = "prebind-common"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "flate2",
+ "hex",
+ "percent-encoding",
+ "prebind",
+ "prebind-catalog",
+ "prebind-util",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prebind-resources"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-resources-provider"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "image",
+ "prebind",
+ "prebind-resources",
+ "regex",
+ "rusqlite",
+ "ureq",
+]
+
+[[package]]
+name = "prebind-studio-provider"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "prebind",
+ "prebind-codegen",
+ "prebind-common",
+ "prebind-resources",
+ "prebind-resources-provider",
+]
+
+[[package]]
+name = "prebind-util"
+version = "0.1.0"
+dependencies = [
+ "jzon-rs",
 ]
 
 [[package]]

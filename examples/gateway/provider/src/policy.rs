@@ -5,8 +5,8 @@ use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Component, Path};
 
-use link::serde::{de, Deserialize, Deserializer};
-use link::Result;
+use prebind::serde::{de, Deserialize, Deserializer};
+use prebind::Result;
 use reqwest::Url;
 
 use crate::{denied, invalid};
@@ -16,7 +16,7 @@ const MAX_ENTRIES: usize = 16;
 pub(crate) const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 
 #[derive(Default, Deserialize)]
-#[serde(crate = "link::serde", default, deny_unknown_fields)]
+#[serde(crate = "prebind::serde", default, deny_unknown_fields)]
 pub(crate) struct Policy {
     #[serde(deserialize_with = "aliases")]
     pub http: BTreeMap<String, HttpEndpoint>,
@@ -31,7 +31,7 @@ pub(crate) struct Policy {
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 pub(crate) struct HttpEndpoint {
     #[serde(deserialize_with = "http_url")]
     pub url: Url,
@@ -39,18 +39,18 @@ pub(crate) struct HttpEndpoint {
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde")]
+#[serde(crate = "prebind::serde")]
 pub(crate) struct WebSocketEndpoint(#[serde(deserialize_with = "ws_url")] pub Url);
 
 #[derive(Clone, Copy, Deserialize)]
-#[serde(crate = "link::serde", rename_all = "lowercase")]
+#[serde(crate = "prebind::serde", rename_all = "lowercase")]
 pub(crate) enum Engine {
     Postgres,
     Mysql,
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 pub(crate) struct Database {
     pub engine: Engine,
     pub url_env: String,
@@ -59,7 +59,7 @@ pub(crate) struct Database {
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 pub(crate) struct RedisCache {
     #[serde(deserialize_with = "redis_address")]
     pub address: SocketAddr,
@@ -69,7 +69,7 @@ pub(crate) struct RedisCache {
 }
 
 #[derive(Deserialize)]
-#[serde(crate = "link::serde", deny_unknown_fields)]
+#[serde(crate = "prebind::serde", deny_unknown_fields)]
 pub(crate) struct RedisChannel {
     #[serde(deserialize_with = "redis_address")]
     pub address: SocketAddr,
@@ -82,7 +82,7 @@ pub(crate) struct RedisChannel {
 
 impl Policy {
     pub(crate) fn load() -> Result<Self> {
-        std::env::var_os("LINK_GATEWAY_POLICY")
+        std::env::var_os("PREBIND_GATEWAY_POLICY")
             .map_or_else(|| Ok(Self::default()), |path| Self::read(Path::new(&path)))
     }
 
@@ -115,7 +115,7 @@ impl Policy {
             return Err(invalid("Gateway policy exceeds 64 KiB"));
         }
         let policy: Self =
-            link::serde_json::from_slice(bytes).map_err(|_| invalid("invalid Gateway policy"))?;
+            prebind::serde_json::from_slice(bytes).map_err(|_| invalid("invalid Gateway policy"))?;
         for entry in policy.http.values() {
             if entry.methods.is_empty()
                 || entry.methods.len() > METHODS.len()
@@ -129,7 +129,7 @@ impl Policy {
         for entry in policy.databases.values() {
             if !entry
                 .url_env
-                .strip_prefix("LINK_GATEWAY_DB_")
+                .strip_prefix("PREBIND_GATEWAY_DB_")
                 .is_some_and(|name| {
                     !name.is_empty()
                         && name.len() <= 64

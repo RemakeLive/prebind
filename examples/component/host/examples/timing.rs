@@ -5,8 +5,8 @@ use std::io;
 use std::path::Path;
 use std::time::Instant;
 
-use link::Bytes;
-use link_typed_example::ProbeClient;
+use prebind::Bytes;
+use prebind_typed_example::ProbeClient;
 
 fn sample<T>(name: &str, mut call: impl FnMut() -> io::Result<T>) -> io::Result<()> {
     for _ in 0..20 {
@@ -31,7 +31,7 @@ fn main() -> io::Result<()> {
     };
     println!("case,round,calls,total_ns");
     let start = Instant::now();
-    let mut api = ProbeClient::resolve(link_component::open(Path::new(path), pin)?)?;
+    let mut api = ProbeClient::resolve(prebind_component::open(Path::new(path), pin)?)?;
     println!("startup,0,1,{}", start.elapsed().as_nanos());
     let start = Instant::now();
     api.noop()?;

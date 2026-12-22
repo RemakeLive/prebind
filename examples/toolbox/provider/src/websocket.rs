@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use link::Result;
+use prebind::Result;
 use tungstenite::{client, protocol::WebSocketConfig, Error, Message};
 
 use crate::{bad, bounded};

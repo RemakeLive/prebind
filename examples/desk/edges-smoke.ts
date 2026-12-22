@@ -11,10 +11,10 @@ if (!executable || extra.length) {
   process.exit(2);
 }
 const app = realpathSync(executable);
-const ffmpeg = process.env.LINK_MEDIA_FFMPEG;
-const ffmpegPin = process.env.LINK_MEDIA_FFMPEG_SHA256;
-const opencv = process.env.LINK_MEDIA_OPENCV;
-const opencvPin = process.env.LINK_MEDIA_OPENCV_SHA256;
+const ffmpeg = process.env.PREBIND_MEDIA_FFMPEG;
+const ffmpegPin = process.env.PREBIND_MEDIA_FFMPEG_SHA256;
+const opencv = process.env.PREBIND_MEDIA_OPENCV;
+const opencvPin = process.env.PREBIND_MEDIA_OPENCV_SHA256;
 assert(ffmpeg && isAbsolute(ffmpeg) && ffmpegPin && /^[0-9a-f]{64}$/i.test(ffmpegPin),
   "supply the absolute FFmpeg path and independently authorized SHA-256 pin");
 assert(opencv && isAbsolute(opencv) && opencvPin && /^[0-9a-f]{64}$/i.test(opencvPin),
@@ -53,14 +53,14 @@ function fixture() {
   ]);
 }
 
-const workspace = mkdtempSync(join(realpathSync(tmpdir()), "link-desk-edges-"));
+const workspace = mkdtempSync(join(realpathSync(tmpdir()), "prebind-desk-edges-"));
 const source = join(workspace, "vertical step.png");
 const history = join(workspace, "history");
-const database = join(history, "link-desk-v1.sqlite3");
+const database = join(history, "prebind-desk-v1.sqlite3");
 const base = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-  !/^LINK_(?:COMPUTE|MEDIA|GATEWAY)_/i.test(name)));
-const encoder = { LINK_MEDIA_FFMPEG: ffmpeg, LINK_MEDIA_FFMPEG_SHA256: ffmpegPin };
-const engines = { ...encoder, LINK_MEDIA_OPENCV: opencv, LINK_MEDIA_OPENCV_SHA256: opencvPin };
+  !/^PREBIND_(?:COMPUTE|MEDIA|GATEWAY)_/i.test(name)));
+const encoder = { PREBIND_MEDIA_FFMPEG: ffmpeg, PREBIND_MEDIA_FFMPEG_SHA256: ffmpegPin };
+const engines = { ...encoder, PREBIND_MEDIA_OPENCV: opencv, PREBIND_MEDIA_OPENCV_SHA256: opencvPin };
 const wrong = (pin: string) => `${pin[0] === "0" ? "1" : "0"}${pin.slice(1)}`;
 
 function run(edges: boolean, overrides: Record<string, string>) {
@@ -75,7 +75,7 @@ function run(edges: boolean, overrides: Record<string, string>) {
 function rows() {
   const db = new Database(database, { readonly: true });
   try {
-    return db.query("SELECT * FROM link_desk_history_v1 ORDER BY id").all();
+    return db.query("SELECT * FROM prebind_desk_history_v1 ORDER BY id").all();
   } finally {
     db.close();
   }
@@ -96,10 +96,10 @@ try {
   const saved = rows();
   assert.equal(saved.length, 1);
 
-  const badEncoder = { ...engines, LINK_MEDIA_FFMPEG_SHA256: wrong(ffmpegPin) };
+  const badEncoder = { ...engines, PREBIND_MEDIA_FFMPEG_SHA256: wrong(ffmpegPin) };
   for (const env of [
-    { ...encoder, LINK_MEDIA_OPENCV: opencv },
-    { ...engines, LINK_MEDIA_OPENCV_SHA256: wrong(opencvPin) },
+    { ...encoder, PREBIND_MEDIA_OPENCV: opencv },
+    { ...engines, PREBIND_MEDIA_OPENCV_SHA256: wrong(opencvPin) },
     badEncoder,
   ]) {
     const denied = run(true, env);
@@ -108,7 +108,7 @@ try {
     assert.doesNotMatch(denied.output, /exact_rgba_verified|edge_mask_hex=/);
     assert.deepEqual(rows(), saved);
   }
-  const original = run(false, { ...badEncoder, LINK_MEDIA_OPENCV_SHA256: wrong(opencvPin) });
+  const original = run(false, { ...badEncoder, PREBIND_MEDIA_OPENCV_SHA256: wrong(opencvPin) });
   assert.equal(original.exit, 0, original.output);
   assert.match(original.output, /history_before=1 history_after=2\b/);
   assert.doesNotMatch(original.output, /exact_rgba_verified|edge_mask_hex=/);

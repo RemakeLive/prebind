@@ -1,7 +1,7 @@
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
@@ -10,7 +10,7 @@ use crate::{denied, failed, invalid};
 
 const MAX_VALUE: usize = 64 * 1024;
 const MAX_HEADER: usize = 32;
-pub(crate) const SUBSCRIPTION_BUDGET: usize = link_resources::MAX_RETAINED_BYTES / 8;
+pub(crate) const SUBSCRIPTION_BUDGET: usize = prebind_resources::MAX_RETAINED_BYTES / 8;
 
 type Stream = BufReader<TcpStream>;
 

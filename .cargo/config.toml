@@ -1,7 +1,7 @@
 [alias]
-link = "run --locked -j2 -p link-builder --"
-link-build = "run --locked -j2 -p link-builder -- build"
-link-verify = "run --locked -j2 -p link-builder -- verify"
-link-inspect = "run --locked -j2 -p link-builder -- inspect"
-link-import = "run --locked -j2 -p link-builder -- import"
-link-demo = "run --locked -j2 -p link-demo --"
+prebind = "run --locked -j2 -p prebind-builder --"
+prebind-build = "run --locked -j2 -p prebind-builder -- build"
+prebind-verify = "run --locked -j2 -p prebind-builder -- verify"
+prebind-inspect = "run --locked -j2 -p prebind-builder -- inspect"
+prebind-import = "run --locked -j2 -p prebind-builder -- import"
+prebind-demo = "run --locked -j2 -p prebind-demo --"

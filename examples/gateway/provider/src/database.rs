@@ -1,7 +1,7 @@
 use std::env;
 
 use futures_util::TryStreamExt;
-use link::Result;
+use prebind::Result;
 use reqwest::Url;
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -47,7 +47,7 @@ impl Connection {
                     .username(&username)
                     .password(&password)
                     .database(&database)
-                    .application_name("link-gateway")
+                    .application_name("prebind-gateway")
                     .options([("statement_timeout", "2000")])
                     .ssl_mode(if plaintext {
                         PgSslMode::Disable

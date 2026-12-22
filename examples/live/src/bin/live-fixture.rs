@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-use link::Result;
-use link_live::{hot, state, view, LiveService, Module};
+use prebind::Result;
+use prebind_live::{hot, state, view, LiveService, Module};
 
 #[state(version = 1)]
 #[derive(Clone)]
@@ -27,7 +27,7 @@ fn render(state: &Fixture) -> Result<String> {
 }
 
 fn main() -> Result<()> {
-    link::serve(LiveService(Module::new(
+    prebind::serve(LiveService(Module::new(
         Fixture { count: 0 },
         apply_hot(),
         render_view(),

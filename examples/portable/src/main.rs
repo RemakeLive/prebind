@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use link_portable_example::{
+use prebind_portable_example::{
     Appointment, LookupError, Product, Selection, User, UserId, Users, UsersService,
 };
 
@@ -11,7 +11,7 @@ impl Users for Provider {
         &mut self,
         requested: UserId,
         fallback: UserId,
-    ) -> link::Result<link::Outcome<User, LookupError>> {
+    ) -> prebind::Result<prebind::Outcome<User, LookupError>> {
         let id = if requested == 0 { fallback } else { requested };
         Ok(match id {
             0 => Err(LookupError::Missing),
@@ -23,22 +23,22 @@ impl Users for Provider {
         })
     }
 
-    fn product(&mut self, id: UserId) -> link::Result<Product> {
+    fn product(&mut self, id: UserId) -> prebind::Result<Product> {
         Ok(Product {
             name: "Table".into(),
             id,
         })
     }
 
-    fn selection(&mut self, selection: Selection) -> link::Result<Selection> {
+    fn selection(&mut self, selection: Selection) -> prebind::Result<Selection> {
         Ok(selection)
     }
 
-    fn appointment(&mut self, value: Appointment) -> link::Result<Appointment> {
+    fn appointment(&mut self, value: Appointment) -> prebind::Result<Appointment> {
         Ok(value)
     }
 }
 
-fn main() -> link::Result<()> {
-    link::serve(UsersService(Provider))
+fn main() -> prebind::Result<()> {
+    prebind::serve(UsersService(Provider))
 }

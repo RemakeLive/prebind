@@ -6,7 +6,7 @@ macro_rules! check {
         assert_eq!($api.lookup(42)?, Ok(math::User { id: 42 }));
         assert_eq!($api.echo_u64(19)?, 19);
         assert_eq!($api.echo_string("Zoë".into())?, "Zoë");
-        let entries = vec![None, Some(link::Uuid([6; 16]))];
+        let entries = vec![None, Some(prebind::Uuid([6; 16]))];
         assert_eq!($api.echo_batch(entries.clone())?, entries);
         assert_eq!(
             $api.pair_names("Zoë".into(), Some("Ana".into()))?,

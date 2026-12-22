@@ -5,7 +5,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{
     Backends, BindGroupDescriptor, BindGroupEntry, BufferDescriptor, BufferUsages,
@@ -67,7 +67,7 @@ impl Gpu {
         device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Release));
         let (grayscale, invert) = scoped(&device, "pipeline setup", || {
             let shader = device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("link fixed RGBA8 transforms"),
+                label: Some("prebind fixed RGBA8 transforms"),
                 source: ShaderSource::Wgsl(include_str!("rgba.wgsl").into()),
             });
             let pipeline = |entry| {

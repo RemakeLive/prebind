@@ -110,7 +110,7 @@ pub fn group_totals(values: Vec<i32>) -> io::Result<i64> {
 
 pub fn notify_roundtrip(data: &[u8]) -> io::Result<bool> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix("link-notify-");
+    builder.prefix("prebind-notify-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

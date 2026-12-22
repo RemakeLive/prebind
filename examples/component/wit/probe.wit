@@ -1,4 +1,4 @@
-package link:probe@1.0.0;
+package prebind:probe@1.0.0;
 
 world probe {
     export noop: func();

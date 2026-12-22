@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
-use link::{Bytes, Runtime};
-use link_live::bulk::{
+use prebind::{Bytes, Runtime};
+use prebind_live::bulk::{
     Buffer, BulkClient, Policy, Session, CHUNK_SIZE, MAX_INLINE_INPUT, MAX_VALUE,
 };
 
@@ -16,12 +16,12 @@ const DEADLINE: Duration = Duration::from_secs(10);
 
 fn session(binary: &str, policy: Policy) -> io::Result<Session> {
     let path = Path::new(binary);
-    Session::spawn(path, &link::digest(path)?, DEADLINE, policy)
+    Session::spawn(path, &prebind::digest(path)?, DEADLINE, policy)
 }
 
 fn raw(binary: &str) -> io::Result<BulkClient> {
     let path = Path::new(binary);
-    BulkClient::resolve(Runtime::spawn(path, &link::digest(path)?, DEADLINE)?)
+    BulkClient::resolve(Runtime::spawn(path, &prebind::digest(path)?, DEADLINE)?)
 }
 
 #[test]

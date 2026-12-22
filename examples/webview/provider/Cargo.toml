@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-webview = { path = "../../../crates/link-webview" }
+prebind = { path = "../../../crates/prebind" }
+prebind-webview = { path = "../../../crates/prebind-webview" }
 tao = "=0.37.3"
 wry = "=0.57.4"

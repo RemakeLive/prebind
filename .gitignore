@@ -1,7 +1,7 @@
 dist/
 target/
 node_modules/
-.link/
-.link-project.lock
-.link-fetch-*/
+.prebind/
+.prebind-project.lock
+.prebind-fetch-*/
 /examples/imported/src/imported.rs

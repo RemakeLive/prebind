@@ -8,7 +8,7 @@ mod tests;
 
 use std::io::{self, ErrorKind};
 
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
 use contract::{Media, MediaService};
 use engine::{Engine, Format, Tool};
@@ -134,7 +134,7 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 fn main() -> Result<()> {
-    link::serve(MediaService(Provider {
+    prebind::serve(MediaService(Provider {
         ffmpeg: Engine::configured(Tool::Ffmpeg),
         gstreamer: Engine::configured(Tool::GStreamer),
         pdfium: pdf::Session::configured(),

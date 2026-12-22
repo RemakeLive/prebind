@@ -1,7 +1,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use linux_link::{basenames_json, path::basenames};
+use prebind_util::{basenames_json, path::basenames};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]

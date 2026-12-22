@@ -10,7 +10,7 @@ publish = false
 dev-host = []
 
 [dependencies]
-link-webview = { path = "../../../crates/link-webview" }
+prebind-webview = { path = "../../../crates/prebind-webview" }
 
 [profile.dev]
 debug = 0

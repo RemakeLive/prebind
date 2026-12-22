@@ -1,6 +1,6 @@
-use link::{Bytes, Result, Timestamp, Uuid};
+use prebind::{Bytes, Result, Timestamp, Uuid};
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XmlSummary {
     pub root: String,
@@ -9,7 +9,7 @@ pub struct XmlSummary {
     pub text_bytes: u32,
 }
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UrlParts {
     pub scheme: String,
@@ -21,7 +21,7 @@ pub struct UrlParts {
 }
 
 /// One operation in a bounded byte pipeline.
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ByteStep {
     Gzip,
@@ -39,7 +39,7 @@ pub enum ByteStep {
 }
 
 /// Bounded parsers, encoders and local protocol adapters.
-#[link::library(name = "toolbox", version = 1)]
+#[prebind::library(name = "toolbox", version = 1)]
 pub trait Toolbox {
     fn csv_parse(&mut self, text: String) -> Result<Vec<Vec<String>>>;
     fn markdown_render(&mut self, text: String) -> Result<String>;

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use link::{data, library, Bytes, LinkType, Result};
+use prebind::{data, library, Bytes, LinkType, Result};
 
 #[data]
 #[derive(Debug, Eq, PartialEq)]
@@ -12,8 +12,10 @@ pub enum State {
     Offline,
 }
 
-#[derive(Debug, Eq, PartialEq, LinkType, link::serde::Serialize, link::serde::Deserialize)]
-#[serde(crate = "::link::serde")]
+#[derive(
+    Debug, Eq, PartialEq, LinkType, prebind::serde::Serialize, prebind::serde::Deserialize,
+)]
+#[serde(crate = "::prebind::serde")]
 pub struct Info {
     pub name: String,
     pub active: bool,
@@ -127,16 +129,16 @@ pub fn check_probe(api: &mut ProbeClient) -> Result<()> {
         "binary batch",
     )?;
     expect(
-        api.echo(Bytes(vec![0; link::MAX_FRAME])).is_err(),
+        api.echo(Bytes(vec![0; prebind::MAX_FRAME])).is_err(),
         "frame size limit",
     )?;
     expect(
-        api.noop_many(vec![(); link::MAX_BATCH + 1]).is_err(),
+        api.noop_many(vec![(); prebind::MAX_BATCH + 1]).is_err(),
         "batch size limit",
     )?;
     expect(
         api.runtime_mut()
-            .call("increment", link::json!({"n": "not an integer"}))
+            .call("increment", prebind::json!({"n": "not an integer"}))
             .is_err(),
         "wrong dynamic argument",
     )?;
@@ -150,7 +152,7 @@ pub struct User {
     pub name: String,
 }
 
-#[link::error]
+#[prebind::error]
 #[derive(Debug, PartialEq)]
 pub enum LookupError {
     NotFound,
@@ -158,8 +160,8 @@ pub enum LookupError {
     Range(f64, f64),
 }
 
-#[derive(Debug, PartialEq, LinkType, link::serde::Serialize, link::serde::Deserialize)]
-#[serde(crate = "::link::serde")]
+#[derive(Debug, PartialEq, LinkType, prebind::serde::Serialize, prebind::serde::Deserialize)]
+#[serde(crate = "::prebind::serde")]
 pub enum Payload {
     Unit,
     TaggedUnit(()),
@@ -177,14 +179,14 @@ pub trait Portable {
     fn lookup(&mut self, id: u64) -> Result<std::result::Result<User, LookupError>>;
     fn echo(&mut self, value: Payload) -> Result<Payload>;
     fn count(&mut self) -> Result<u32>;
-    fn confirm(&mut self) -> Result<link::Outcome<(), LookupError>>;
+    fn confirm(&mut self) -> Result<prebind::Outcome<(), LookupError>>;
 }
 
 #[derive(Default)]
 pub struct PortableProvider(u32);
 
 impl Portable for PortableProvider {
-    fn lookup(&mut self, id: u64) -> Result<link::Outcome<User, LookupError>> {
+    fn lookup(&mut self, id: u64) -> Result<prebind::Outcome<User, LookupError>> {
         match id {
             1 => Ok(Ok(User {
                 id,
@@ -209,7 +211,7 @@ impl Portable for PortableProvider {
         Ok(self.0)
     }
 
-    fn confirm(&mut self) -> Result<link::Outcome<(), LookupError>> {
+    fn confirm(&mut self) -> Result<prebind::Outcome<(), LookupError>> {
         Ok(Ok(()))
     }
 }

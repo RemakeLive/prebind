@@ -13,16 +13,16 @@ const effects = flags.has("--effects");
 const sdk = realpathSync(sdkDir);
 const catalog = realpathSync(catalogDir);
 const app = resolve(newDir);
-const cli = join(sdk, "bin", process.platform === "win32" ? "cargo-link.exe" : "cargo-link");
+const cli = join(sdk, "bin", process.platform === "win32" ? "cargo-prebind.exe" : "cargo-prebind");
 
 function run(cwd: string, ...args: string[]) {
-  const { exitCode } = Bun.spawnSync([cli, "link", ...args], {
+  const { exitCode } = Bun.spawnSync([cli, "prebind", ...args], {
     cwd,
     env: { ...process.env, CARGO_NET_OFFLINE: "true" },
     stdout: "inherit",
     stderr: "inherit",
   });
-  if (exitCode !== 0) throw new Error(`cargo link ${args[0]} failed (${exitCode})`);
+  if (exitCode !== 0) throw new Error(`cargo prebind ${args[0]} failed (${exitCode})`);
 }
 
 run(dirname(app), "new", app, "--profile", "micro", "--lean");

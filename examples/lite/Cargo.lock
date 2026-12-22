@@ -75,7 +75,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "link-lite"
+name = "prebind-lite"
 version = "0.1.0"
 dependencies = [
  "hmac-sha256",
@@ -85,10 +85,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-lite-example"
+name = "prebind-lite-example"
 version = "0.1.0"
 dependencies = [
- "link-lite",
+ "prebind-lite",
 ]
 
 [[package]]

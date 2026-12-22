@@ -42,8 +42,8 @@ fn serve_once(response: Vec<u8>) -> io::Result<(String, thread::JoinHandle<io::R
 
 #[test]
 fn pinned_child_gets_only_the_loopback_response_and_enforces_limits() -> io::Result<()> {
-    let path = Path::new(env!("CARGO_BIN_EXE_link-resources-provider"));
-    let mut client = link_resources::connect(path, &link::digest(path)?)?;
+    let path = Path::new(env!("CARGO_BIN_EXE_prebind-resources-provider"));
+    let mut client = prebind_resources::connect(path, &prebind::digest(path)?)?;
     let (url, server) = serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
     )?;

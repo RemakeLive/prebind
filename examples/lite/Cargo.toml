@@ -1,20 +1,20 @@
 [package]
-name = "link-lite-example"
+name = "prebind-lite-example"
 version = "0.1.0"
 edition = "2021"
 publish = false
-default-run = "link-lite-example"
+default-run = "prebind-lite-example"
 
 [workspace]
 
 [features]
 default = ["standard-hello"]
-standard-hello = ["link/standard-hello"]
-micro = ["link/micro"]
+standard-hello = ["prebind/standard-hello"]
+micro = ["prebind/micro"]
 composed = []
 
 [dependencies]
-link = { package = "link-lite", path = "../../crates/link-lite", default-features = false }
+prebind = { package = "prebind-lite", path = "../../crates/prebind-lite", default-features = false }
 
 [[bin]]
 name = "lite-fixture"

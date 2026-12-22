@@ -1,5 +1,5 @@
 [package]
-name = "link-inference-provider"
+name = "prebind-inference-provider"
 version = "1.2.0"
 edition = "2021"
 publish = false
@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 candle-core = { version = "=0.11.1", default-features = false }
-link = { path = "../../../crates/link" }
+prebind = { path = "../../../crates/prebind" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-20"] }
 safetensors = "=0.8.0"
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }

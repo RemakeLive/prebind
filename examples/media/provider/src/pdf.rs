@@ -4,8 +4,8 @@ use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
-use link::distribution::valid_pin;
-use link::Result;
+use prebind::distribution::valid_pin;
+use prebind::Result;
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, PdfSecurityHandlerRevision, Pdfium};
 
 use crate::{engine::symlink_or_reparse, invalid, MAX_INPUT};
@@ -68,7 +68,7 @@ impl Config {
             }
         }
         let digest =
-            link::digest(path).map_err(|_| denied("Could not verify the Media PDFium library"))?;
+            prebind::digest(path).map_err(|_| denied("Could not verify the Media PDFium library"))?;
         if !digest.eq_ignore_ascii_case(pin) {
             return Err(denied("Media PDFium library pin mismatch"));
         }
@@ -102,8 +102,8 @@ impl Default for Session {
 impl Session {
     pub(super) fn configured() -> Self {
         Self::Pending(Config {
-            path: env::var_os("LINK_MEDIA_PDFIUM").map(PathBuf::from),
-            pin: env::var("LINK_MEDIA_PDFIUM_SHA256").ok(),
+            path: env::var_os("PREBIND_MEDIA_PDFIUM").map(PathBuf::from),
+            pin: env::var("PREBIND_MEDIA_PDFIUM_SHA256").ok(),
         })
     }
 

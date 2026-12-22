@@ -12,7 +12,7 @@ fn main() -> io::Result<()> {
     let [input, output] = args.as_slice() else {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "usage: link-component-pack CORE.wasm COMPONENT.wasm",
+            "usage: prebind-component-pack CORE.wasm COMPONENT.wasm",
         ));
     };
     let mut core = Vec::new();

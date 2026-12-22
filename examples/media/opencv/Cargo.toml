@@ -1,5 +1,5 @@
 [package]
-name = "link-opencv-engine"
+name = "prebind-opencv-engine"
 version = "1.0.0"
 edition = "2021"
 publish = false

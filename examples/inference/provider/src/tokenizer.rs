@@ -3,8 +3,8 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 
-use link::distribution::{hash, valid_pin};
-use link::Result;
+use prebind::distribution::{hash, valid_pin};
+use prebind::Result;
 use tokenizers::Tokenizer;
 
 use crate::engine;
@@ -22,8 +22,8 @@ pub(super) struct Config {
 impl Config {
     pub(super) fn from_env() -> Self {
         Self {
-            path: env::var_os("LINK_INFERENCE_TOKENIZER").map(PathBuf::from),
-            pin: env::var("LINK_INFERENCE_TOKENIZER_SHA256").ok(),
+            path: env::var_os("PREBIND_INFERENCE_TOKENIZER").map(PathBuf::from),
+            pin: env::var("PREBIND_INFERENCE_TOKENIZER_SHA256").ok(),
         }
     }
 

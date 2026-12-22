@@ -11,7 +11,7 @@ fn main() -> io::Result<()> {
         "../../../recipes/studio.toml"
     };
     println!("cargo:rerun-if-changed={recipe_path}");
-    let recipe = link_codegen::recipe(&fs::read_to_string(recipe_path)?)?;
+    let recipe = prebind_codegen::recipe(&fs::read_to_string(recipe_path)?)?;
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     fs::write(out.join("studio.rs"), recipe.artifact.generate()?)?;
     fs::write(out.join("adapter.rs"), recipe.provider)

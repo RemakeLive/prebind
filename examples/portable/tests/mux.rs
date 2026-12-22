@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 #[allow(dead_code)]
-#[path = "../src/bin/link-mux-fixture.rs"]
+#[path = "../src/bin/prebind-mux-fixture.rs"]
 mod fixture;
 
 use std::fs;
@@ -14,9 +14,9 @@ use std::task::{Context, Poll, Wake};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use link::mux::{CallOptions, Config, Pending, Pool, Priority};
+use prebind::mux::{CallOptions, Config, Pending, Pool, Priority};
 
-const FIXTURE: &str = env!("CARGO_BIN_EXE_link-mux-fixture");
+const FIXTURE: &str = env!("CARGO_BIN_EXE_prebind-mux-fixture");
 
 struct Sandbox {
     dir: tempfile::TempDir,
@@ -32,7 +32,7 @@ impl Sandbox {
     fn spawn(&self, name: &str, config: Config) -> io::Result<Pool> {
         let provider = self.path(&format!("{name}{}", std::env::consts::EXE_SUFFIX));
         fs::copy(FIXTURE, &provider)?;
-        Pool::spawn(&provider, &link::digest(&provider)?, config)
+        Pool::spawn(&provider, &prebind::digest(&provider)?, config)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -310,7 +310,8 @@ fn rejects_legacy_and_bad_negotiation_and_poisons_bad_ids_and_frames() -> io::Re
         );
     }
     let legacy = sandbox.path(&format!("legacy{}", std::env::consts::EXE_SUFFIX));
-    let runtime = link::Runtime::spawn(&legacy, &link::digest(&legacy)?, Duration::from_secs(4))?;
+    let runtime =
+        prebind::Runtime::spawn(&legacy, &prebind::digest(&legacy)?, Duration::from_secs(4))?;
     assert_eq!(fixture::math::MathClient::resolve(runtime)?.add(2, 3)?, 5);
     Ok(())
 }

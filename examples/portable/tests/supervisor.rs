@@ -5,12 +5,12 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use link::{json, Contract, Field, Method, RestartPolicy, Supervisor, Type};
+use prebind::{json, Contract, Field, Method, RestartPolicy, Supervisor, Type};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn fixture() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_link-supervisor-fixture"))
+    Path::new(env!("CARGO_BIN_EXE_prebind-supervisor-fixture"))
 }
 
 fn contract() -> Contract {
@@ -46,7 +46,7 @@ fn copy(dir: &Path) -> io::Result<PathBuf> {
 fn limited_sessions_keep_the_same_soft_and_hard_limits_after_restart() -> io::Result<()> {
     const LIMIT: u64 = 536_870_912;
     let source = fixture();
-    let pin = link::digest(source)?;
+    let pin = prebind::digest(source)?;
     let policy = RestartPolicy {
         max_restarts: 1,
         cooldown: Duration::from_secs(60),
@@ -65,7 +65,7 @@ fn limited_sessions_keep_the_same_soft_and_hard_limits_after_restart() -> io::Re
         ErrorKind::PermissionDenied
     );
     let mut supervisor = spawn(&pin, LIMIT)?;
-    let assert_limits = |runtime: &mut link::Runtime| -> io::Result<()> {
+    let assert_limits = |runtime: &mut prebind::Runtime| -> io::Result<()> {
         let pid = runtime.provider_pid().expect("fixture is running");
         let limits = fs::read_to_string(format!("/proc/{pid}/limits"))?;
         let limits = limits
@@ -100,7 +100,7 @@ fn loss_is_never_replayed_and_a_new_generation_has_no_old_session_state() -> io:
     let source = fixture();
     let mut supervisor = Supervisor::spawn(
         source,
-        &link::digest(source)?,
+        &prebind::digest(source)?,
         contract(),
         TIMEOUT,
         RestartPolicy {
@@ -170,7 +170,7 @@ fn loss_is_never_replayed_and_a_new_generation_has_no_old_session_state() -> io:
 fn failed_pin_check_consumes_budget_and_explicit_restart_rechecks_contract() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = copy(tmp.path())?;
-    let pin = link::digest(&path)?;
+    let pin = prebind::digest(&path)?;
     let mut invalid_contract = contract();
     invalid_contract.name = "different_provider".into();
     assert!(Supervisor::spawn(
@@ -202,7 +202,7 @@ fn failed_pin_check_consumes_budget_and_explicit_restart_rechecks_contract() -> 
         .open(&path)?
         .write_all(b"changed")?;
     let unexpected =
-        |_: &mut link::Runtime, _| -> io::Result<()> { panic!("pin failure invoked operation") };
+        |_: &mut prebind::Runtime, _| -> io::Result<()> { panic!("pin failure invoked operation") };
     assert_eq!(
         supervisor
             .with_idempotent_retry(unexpected)
@@ -237,7 +237,7 @@ fn heartbeat_validates_the_method_and_never_restarts_after_timeout() -> io::Resu
     let source = fixture();
     let mut supervisor = Supervisor::spawn(
         source,
-        &link::digest(source)?,
+        &prebind::digest(source)?,
         contract(),
         Duration::from_millis(900),
         RestartPolicy {
@@ -279,7 +279,7 @@ fn idempotent_retry_recovers_one_lost_call_but_not_a_live_provider_error() -> io
     let source = fixture();
     let mut supervisor = Supervisor::spawn(
         source,
-        &link::digest(source)?,
+        &prebind::digest(source)?,
         contract(),
         TIMEOUT,
         RestartPolicy {
@@ -322,7 +322,7 @@ fn idempotent_retry_is_bounded_and_cannot_bypass_the_breaker() -> io::Result<()>
     let source = fixture();
     let mut supervisor = Supervisor::spawn(
         source,
-        &link::digest(source)?,
+        &prebind::digest(source)?,
         contract(),
         TIMEOUT,
         RestartPolicy {
@@ -331,7 +331,7 @@ fn idempotent_retry_is_bounded_and_cannot_bypass_the_breaker() -> io::Result<()>
         },
     )?;
     let mut generations = Vec::new();
-    let mut terminate = |runtime: &mut link::Runtime, generation| {
+    let mut terminate = |runtime: &mut prebind::Runtime, generation| {
         generations.push(generation);
         runtime.call("terminate", json!({}))
     };
@@ -365,7 +365,7 @@ fn idempotent_retry_is_bounded_and_cannot_bypass_the_breaker() -> io::Result<()>
 #[test]
 fn disabled_automatic_restart_and_zero_cooldown_have_distinct_behavior() -> io::Result<()> {
     let source = fixture();
-    let pin = link::digest(source)?;
+    let pin = prebind::digest(source)?;
     for max_restarts in [0, 1] {
         let mut supervisor = Supervisor::spawn(
             source,
@@ -406,7 +406,7 @@ fn bounded_session_churn_resets_state_and_reaps_each_child() -> io::Result<()> {
     let source = fixture();
     let mut supervisor = Supervisor::spawn(
         source,
-        &link::digest(source)?,
+        &prebind::digest(source)?,
         contract(),
         TIMEOUT,
         RestartPolicy {

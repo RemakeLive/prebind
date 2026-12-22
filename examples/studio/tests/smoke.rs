@@ -5,32 +5,32 @@ use std::io;
 use std::process::{Command, Output};
 
 fn app() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_link-studio"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_prebind-studio"));
     if cfg!(feature = "direct") {
         command
-            .env_remove("LINK_STUDIO_PROVIDER")
-            .env_remove("LINK_STUDIO_PIN");
+            .env_remove("PREBIND_STUDIO_PROVIDER")
+            .env_remove("PREBIND_STUDIO_PIN");
     }
     if cfg!(any(feature = "direct", feature = "composed")) {
         command
-            .env_remove("LINK_CATALOG_PROVIDER")
-            .env_remove("LINK_CATALOG_PIN");
+            .env_remove("PREBIND_CATALOG_PROVIDER")
+            .env_remove("PREBIND_CATALOG_PIN");
     }
     command
-        .env_remove("LINK_WEBVIEW_PROVIDER")
-        .env_remove("LINK_WEBVIEW_PIN")
-        .env_remove("LINK_LIVE_V1_PROVIDER")
-        .env_remove("LINK_LIVE_V2_PROVIDER");
+        .env_remove("PREBIND_WEBVIEW_PROVIDER")
+        .env_remove("PREBIND_WEBVIEW_PIN")
+        .env_remove("PREBIND_LIVE_V1_PROVIDER")
+        .env_remove("PREBIND_LIVE_V2_PROVIDER");
     command
 }
 
-fn report(output: Output) -> link::Value {
+fn report(output: Output) -> prebind::Value {
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    link::serde_json::from_slice(&output.stdout).unwrap()
+    prebind::serde_json::from_slice(&output.stdout).unwrap()
 }
 
 #[test]

@@ -1,13 +1,13 @@
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WatchId {
     pub session: u64,
     pub serial: u64,
 }
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileChange {
     pub kind: String,
@@ -15,7 +15,7 @@ pub struct FileChange {
 }
 
 /// Bounded local service operations; no external destinations or user paths.
-#[link::library(name = "services", version = 1)]
+#[prebind::library(name = "services", version = 1)]
 pub trait Services {
     /// Echo the body through a disposable loopback-only HTTP endpoint.
     fn http_local_echo(&mut self, body: Bytes) -> Result<Bytes>;

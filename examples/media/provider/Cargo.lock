@@ -222,11 +222,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
+name = "prebind"
 version = "0.1.0"
 dependencies = [
  "base64-simd",
- "link-macros",
+ "prebind-macros",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -234,7 +234,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-macros"
+name = "prebind-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -243,10 +243,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-media-provider"
+name = "prebind-media-provider"
 version = "1.3.0"
 dependencies = [
- "link",
+ "prebind",
  "pdfium-render",
  "tempfile",
 ]

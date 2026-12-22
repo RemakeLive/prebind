@@ -1,12 +1,12 @@
-# Link Studio
+# Prebind Studio
 
-Link Studio is a local Rust desktop workbench with the same smoke pipeline in two builds:
+Prebind Studio is a local Rust desktop workbench with the same smoke pipeline in two builds:
 the default uses generated bindings and pinned resource/catalog processes;
 `--features direct` links the same engines into the app. Both use a pinned
 WebView process for the window. The terminal smoke mode needs no display or
 live module.
 
-![Link Studio image editor with workspace tools, preview and settings](../../results/studio/workbench.png)
+![Prebind Studio image editor with workspace tools, preview and settings](../../results/studio/workbench.png)
 
 ## Build and run
 
@@ -15,15 +15,15 @@ From the repository root, with Cargo dependencies cached:
 ```sh
 export CARGO_NET_OFFLINE=true
 mkdir -p target
-cargo link recipe recipes/studio.toml client > target/studio-bindings.rs
-export LINK_STUDIO_BINDINGS="$PWD/target/studio-bindings.rs"
-cargo link build --manifest-path examples/recipes/provider/Cargo.toml --bin link-studio-provider
-cargo link build --manifest-path crates/link-provider/Cargo.toml --bin link-provider
+cargo prebind recipe recipes/studio.toml client > target/studio-bindings.rs
+export PREBIND_STUDIO_BINDINGS="$PWD/target/studio-bindings.rs"
+cargo prebind build --manifest-path examples/recipes/provider/Cargo.toml --bin prebind-studio-provider
+cargo prebind build --manifest-path crates/prebind-provider/Cargo.toml --bin prebind-provider
 ```
 
 Use each reviewed `artifact=` and independently authorized `sha256=` pair.
-Set `LINK_STUDIO_PROVIDER` and `LINK_STUDIO_PIN` for the recipe provider,
-and `LINK_CATALOG_PROVIDER` and `LINK_CATALOG_PIN` for `link-provider`.
+Set `PREBIND_STUDIO_PROVIDER` and `PREBIND_STUDIO_PIN` for the recipe provider,
+and `PREBIND_CATALOG_PROVIDER` and `PREBIND_CATALOG_PIN` for `prebind-provider`.
 No executable or pin is discovered automatically.
 
 ```sh
@@ -61,8 +61,8 @@ PNG encode, and verified gzip round trip as a single typed preview call.
 The smoke report is unchanged.
 
 Follow the [Workbench build and pin instructions](../../docs/recipes.md#compose-a-media-or-workbench-provider).
-Set `LINK_STUDIO_BINDINGS` to the generated Workbench client and
-`LINK_STUDIO_PROVIDER`/`LINK_STUDIO_PIN` to the Workbench executable and pin.
+Set `PREBIND_STUDIO_BINDINGS` to the generated Workbench client and
+`PREBIND_STUDIO_PROVIDER`/`PREBIND_STUDIO_PIN` to the Workbench executable and pin.
 Run with `--features composed` for IPC or `--features direct,composed` for
 in-process engines. Neither needs the Catalog environment variables. The
 default features and `--features direct` still select the legacy path.
@@ -72,14 +72,14 @@ default features and `--features direct` still select the legacy path.
 Build the WebView and live providers the same way:
 
 ```sh
-cargo link build --manifest-path examples/webview/provider/Cargo.toml --bin webview-provider
-cargo link build --manifest-path examples/live/Cargo.toml --bin live-v1
-cargo link build --manifest-path examples/live/Cargo.toml --bin live-v2
+cargo prebind build --manifest-path examples/webview/provider/Cargo.toml --bin webview-provider
+cargo prebind build --manifest-path examples/live/Cargo.toml --bin live-v1
+cargo prebind build --manifest-path examples/live/Cargo.toml --bin live-v2
 ```
 
-Set `LINK_WEBVIEW_PROVIDER`/`LINK_WEBVIEW_PIN` for the window and
-`LINK_LIVE_V1_PROVIDER`/`LINK_LIVE_V1_PIN` and
-`LINK_LIVE_V2_PROVIDER`/`LINK_LIVE_V2_PIN` for live mode.
+Set `PREBIND_WEBVIEW_PROVIDER`/`PREBIND_WEBVIEW_PIN` for the window and
+`PREBIND_LIVE_V1_PROVIDER`/`PREBIND_LIVE_V1_PIN` and
+`PREBIND_LIVE_V2_PROVIDER`/`PREBIND_LIVE_V2_PIN` for live mode.
 
 ```sh
 cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml -- \

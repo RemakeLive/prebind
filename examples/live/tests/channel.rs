@@ -7,10 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use futures::{executor::block_on, StreamExt};
-use link_live::channel::{
+use prebind_live::channel::{
     request, schema, ChannelClient, Frame, RemoteStream, StreamId, MAX_PAYLOAD, MAX_STREAMS,
 };
-use link_live_example::{Control, CounterStream, Event, Run, COUNTER};
+use prebind_live_example::{Control, CounterStream, Event, Run, COUNTER};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -18,16 +18,20 @@ fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_live-stream"))
 }
 
-fn raw() -> link::Result<ChannelClient> {
+fn raw() -> prebind::Result<ChannelClient> {
     let path = executable();
-    ChannelClient::resolve(link::Runtime::spawn(path, &link::digest(path)?, TIMEOUT)?)
+    ChannelClient::resolve(prebind::Runtime::spawn(
+        path,
+        &prebind::digest(path)?,
+        TIMEOUT,
+    )?)
 }
 
-async fn remote(run: Run, capacity: u16) -> link::Result<CounterStream> {
+async fn remote(run: Run, capacity: u16) -> prebind::Result<CounterStream> {
     let path = executable();
     CounterStream::connect(
         path.into(),
-        link::digest(path)?,
+        prebind::digest(path)?,
         TIMEOUT,
         COUNTER,
         run,
@@ -36,16 +40,16 @@ async fn remote(run: Run, capacity: u16) -> link::Result<CounterStream> {
     .await
 }
 
-fn encode<T: link::LinkType>(value: &T) -> link::Result<link::Bytes> {
-    link::binary::encode_value(value, MAX_PAYLOAD).map(link::Bytes)
+fn encode<T: prebind::LinkType>(value: &T) -> prebind::Result<prebind::Bytes> {
+    prebind::binary::encode_value(value, MAX_PAYLOAD).map(prebind::Bytes)
 }
 
-fn open(client: &mut ChannelClient, run: Run, capacity: u16) -> link::Result<StreamId> {
+fn open(client: &mut ChannelClient, run: Run, capacity: u16) -> prebind::Result<StreamId> {
     let descriptor = client.schema()?;
     client.open(request(&descriptor, &run)?, capacity)
 }
 
-fn frame(client: &mut ChannelClient, id: &StreamId) -> link::Result<Frame> {
+fn frame(client: &mut ChannelClient, id: &StreamId) -> prebind::Result<Frame> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let frame = client.poll(id.clone(), 25)?;
@@ -56,7 +60,7 @@ fn frame(client: &mut ChannelClient, id: &StreamId) -> link::Result<Frame> {
     }
 }
 
-fn stats(client: &mut ChannelClient) -> link::Result<(u64, u64)> {
+fn stats(client: &mut ChannelClient) -> prebind::Result<(u64, u64)> {
     let id = open(client, Run::Inspect, 1)?;
     let Frame::Event(event) = frame(client, &id)? else {
         return Err(io::Error::other("missing stats event"));
@@ -64,7 +68,7 @@ fn stats(client: &mut ChannelClient) -> link::Result<(u64, u64)> {
     let Event::Stats {
         attempted,
         cancelled,
-    } = link::binary::decode_value(event.as_ref(), MAX_PAYLOAD)?
+    } = prebind::binary::decode_value(event.as_ref(), MAX_PAYLOAD)?
     else {
         return Err(io::Error::other("unexpected event"));
     };
@@ -73,7 +77,7 @@ fn stats(client: &mut ChannelClient) -> link::Result<(u64, u64)> {
 }
 
 #[test]
-fn ipc_items_are_incremental_and_controls_run_while_next_is_pending() -> link::Result<()> {
+fn ipc_items_are_incremental_and_controls_run_while_next_is_pending() -> prebind::Result<()> {
     block_on(async {
         let mut stream = remote(Run::Controlled, 16).await?;
         let controls = stream.controls();
@@ -117,7 +121,7 @@ fn ipc_items_are_incremental_and_controls_run_while_next_is_pending() -> link::R
 }
 
 #[test]
-fn ipc_backpressure_stalls_producer_and_cancel_wakes_it_for_reuse() -> link::Result<()> {
+fn ipc_backpressure_stalls_producer_and_cancel_wakes_it_for_reuse() -> prebind::Result<()> {
     let mut client = raw()?;
     let eager = open(&mut client, Run::Eager, 1)?;
     let deadline = Instant::now() + TIMEOUT;
@@ -168,7 +172,7 @@ fn ipc_backpressure_stalls_producer_and_cancel_wakes_it_for_reuse() -> link::Res
 }
 
 #[test]
-fn raw_rejects_invalid_envelopes_controls_limits_and_foreign_ids() -> link::Result<()> {
+fn raw_rejects_invalid_envelopes_controls_limits_and_foreign_ids() -> prebind::Result<()> {
     let mut client = raw()?;
     let descriptor = client.schema()?;
     let wrong = schema::<Run, u32, Event, Control>(COUNTER.0, COUNTER.1)?;
@@ -196,7 +200,7 @@ fn raw_rejects_invalid_envelopes_controls_limits_and_foreign_ids() -> link::Resu
     other.cancel(foreign)?;
     let active = (0..MAX_STREAMS)
         .map(|_| open(&mut client, Run::Eager, 1))
-        .collect::<link::Result<Vec<_>>>()?;
+        .collect::<prebind::Result<Vec<_>>>()?;
     assert!(open(&mut client, Run::Controlled, 1).is_err());
     let id = active[0].clone();
     assert!(client.poll(id.clone(), 101).is_err());
@@ -213,12 +217,12 @@ fn raw_rejects_invalid_envelopes_controls_limits_and_foreign_ids() -> link::Resu
 }
 
 #[test]
-fn async_schema_and_event_limits_fail_closed_and_drop_closes_child() -> link::Result<()> {
+fn async_schema_and_event_limits_fail_closed_and_drop_closes_child() -> prebind::Result<()> {
     block_on(async {
         let path = executable();
         let mismatch = RemoteStream::<u32, Event, Control>::connect(
             path.into(),
-            link::digest(path)?,
+            prebind::digest(path)?,
             TIMEOUT,
             COUNTER,
             Run::Controlled,

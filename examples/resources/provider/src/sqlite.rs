@@ -1,8 +1,8 @@
 use std::io;
 use std::time::Duration;
 
-use link::{Bytes, Result};
-use link_resources::Row;
+use prebind::{Bytes, Result};
+use prebind_resources::Row;
 use rusqlite::{
     limits::Limit,
     params_from_iter,
@@ -18,7 +18,7 @@ const MAX_SQL: i32 = 64 * 1024;
 const MAX_COLUMNS: i32 = 64;
 pub const MAX_SQLITE_PARAMS: usize = 128;
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cell {
     Null,

@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-local-console'; style-src 'nonce-local-console'; base-uri 'none'; form-action 'none'">
-<title>Link Console</title>
+<title>Prebind Console</title>
 <style nonce="local-console">
   :root {
     color-scheme: dark;
@@ -67,7 +67,7 @@
       <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path d="M3 3h18v18H3zM6 12h3l2-5 3 10 2-5h2" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
       </svg>
-      Link Console
+      Prebind Console
     </div>
     <div class="status" id="status" role="status"><span class="lamp"></span><span id="connection">Waiting for Rust</span></div>
   </header>
@@ -98,7 +98,7 @@
 <script nonce="local-console">
   const byId = (id) => document.getElementById(id);
   const send = (message) => {
-    const revision = document.querySelector('meta[name="link-revision"]')?.content;
+    const revision = document.querySelector('meta[name="prebind-revision"]')?.content;
     if (revision) window.ipc.postMessage(`${message}:${revision}`);
   };
   window.linkConsole = {

@@ -10,25 +10,25 @@ if (!executable || extra.length) {
   process.exit(2);
 }
 const app = realpathSync(executable);
-const engine = process.env.LINK_MEDIA_FFMPEG;
-const pin = process.env.LINK_MEDIA_FFMPEG_SHA256;
+const engine = process.env.PREBIND_MEDIA_FFMPEG;
+const pin = process.env.PREBIND_MEDIA_FFMPEG_SHA256;
 assert.equal(process.platform, "linux", "this smoke uses the Linux FFmpeg fixture");
-assert.equal(process.env.LINK_COMPUTE_GPU, "1", "explicit GPU opt-in is required");
+assert.equal(process.env.PREBIND_COMPUTE_GPU, "1", "explicit GPU opt-in is required");
 assert(engine === "/usr/bin/ffmpeg", "use the local /usr/bin/ffmpeg fixture");
 assert(pin && /^[0-9a-f]{64}$/i.test(pin), "supply the fixture SHA-256 pin");
 
-const workspace = mkdtempSync(join(realpathSync(tmpdir()), "link-desk-effects-"));
+const workspace = mkdtempSync(join(realpathSync(tmpdir()), "prebind-desk-effects-"));
 const source = join(workspace, "RGBA fixture.png");
 const history = join(workspace, "history");
-const database = join(history, "link-desk-v1.sqlite3");
+const database = join(history, "prebind-desk-v1.sqlite3");
 const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => {
   const key = name.toUpperCase();
-  return !["LINK_COMPUTE_", "LINK_MEDIA_", "LINK_GATEWAY_"].some(prefix => key.startsWith(prefix));
+  return !["PREBIND_COMPUTE_", "PREBIND_MEDIA_", "PREBIND_GATEWAY_"].some(prefix => key.startsWith(prefix));
 }));
-const media = { LINK_MEDIA_FFMPEG: engine, LINK_MEDIA_FFMPEG_SHA256: pin };
-const enabled = { ...media, LINK_COMPUTE_GPU: "1" };
+const media = { PREBIND_MEDIA_FFMPEG: engine, PREBIND_MEDIA_FFMPEG_SHA256: pin };
+const enabled = { ...media, PREBIND_COMPUTE_GPU: "1" };
 const wrongPin = `${pin[0] === "0" ? "1" : "0"}${pin.slice(1)}`;
-const wrong = { ...enabled, LINK_MEDIA_FFMPEG_SHA256: wrongPin };
+const wrong = { ...enabled, PREBIND_MEDIA_FFMPEG_SHA256: wrongPin };
 
 function run(mode: string | null, overrides: Record<string, string>) {
   const args = ["--png", source, "--history", history, "--smoke", ...(mode ? ["--smoke-effect", mode] : [])];
@@ -41,7 +41,7 @@ function run(mode: string | null, overrides: Record<string, string>) {
 function rows() {
   const db = new Database(database, { readonly: true });
   try {
-    return db.query("SELECT * FROM link_desk_history_v1 ORDER BY id").all();
+    return db.query("SELECT * FROM prebind_desk_history_v1 ORDER BY id").all();
   } finally {
     db.close();
   }
@@ -65,7 +65,7 @@ try {
     assert.doesNotMatch(denied.output, /exact_rgba_verified/);
     assert.deepEqual(rows(), saved);
   }
-  const original = run(null, { ...wrong, LINK_COMPUTE_GPU: "0" });
+  const original = run(null, { ...wrong, PREBIND_COMPUTE_GPU: "0" });
   assert.equal(original.exit, 0, original.output);
   assert.match(original.output, /history_before=2 history_after=3\b/);
   assert.doesNotMatch(original.output, /exact_rgba_verified/);

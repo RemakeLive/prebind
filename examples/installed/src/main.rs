@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-link::import!(catalog);
+prebind::import!(catalog);
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let providers = catalog::installed(root)?;
     let mut api = providers.resolve::<catalog::CatalogClient>(Duration::from_secs(5))?;

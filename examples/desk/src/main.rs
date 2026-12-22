@@ -6,11 +6,11 @@ use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-include!("../.link/modules.rs");
+include!("../.prebind/modules.rs");
 
 const SOURCE: &[u8] = include_bytes!("sample.png");
 const MAX_PNG: usize = 160 * 1024;
-const HISTORY_FILE: &str = "link-desk-v1.sqlite3";
+const HISTORY_FILE: &str = "prebind-desk-v1.sqlite3";
 const SIZES: [(&str, u32, u32); 3] = [("Small", 16, 12), ("Medium", 96, 72), ("Large", 192, 144)];
 #[allow(unexpected_cfgs)]
 const EFFECTS: bool = cfg!(feature = "effects");
@@ -66,7 +66,7 @@ struct Options {
 }
 
 impl Options {
-    fn parse() -> link::Result<Self> {
+    fn parse() -> prebind::Result<Self> {
         let usage = || {
             input("usage: desk [--png FILE [--watch ALIAS] | --remote-png ALIAS] [--history DIRECTORY] [--smoke [--smoke-effect gray|invert|edges] [--smoke-watch]]")
         };
@@ -165,7 +165,7 @@ fn is_link(info: &Metadata) -> bool {
     info.file_type().is_symlink()
 }
 
-fn checked_metadata(path: &Path) -> link::Result<Metadata> {
+fn checked_metadata(path: &Path) -> prebind::Result<Metadata> {
     let normalized: PathBuf = path.components().collect();
     let info = fs::symlink_metadata(&normalized)?;
     if is_link(&info) {
@@ -183,7 +183,7 @@ fn checked_metadata(path: &Path) -> link::Result<Metadata> {
     Ok(info)
 }
 
-fn read_png(path: &Path) -> link::Result<Vec<u8>> {
+fn read_png(path: &Path) -> prebind::Result<Vec<u8>> {
     if !checked_metadata(path)?.is_file() {
         return Err(input("expected a regular PNG file"));
     }
@@ -208,10 +208,10 @@ struct WatchSource {
 
 impl WatchSource {
     #[allow(unexpected_cfgs)]
-    fn new(alias: String, path: &Path) -> link::Result<Self> {
+    fn new(alias: String, path: &Path) -> prebind::Result<Self> {
         let denied = || input("local PNG is not authorized by the watch directory policy");
         let root = std::env::var_os(format!(
-            "LINK_SERVICES_WATCH_{}",
+            "PREBIND_SERVICES_WATCH_{}",
             alias.to_ascii_uppercase()
         ))
         .map(PathBuf::from)
@@ -253,7 +253,7 @@ impl WatchSource {
         })
     }
 
-    fn read(&self) -> link::Result<Vec<u8>> {
+    fn read(&self) -> prebind::Result<Vec<u8>> {
         let parent = self
             .path
             .parent()
@@ -269,7 +269,7 @@ fn has_parent_step(path: &Path) -> bool {
     path.components().any(|part| part == Component::ParentDir)
 }
 
-fn validate_png(source: &[u8]) -> link::Result<()> {
+fn validate_png(source: &[u8]) -> prebind::Result<()> {
     image::with(|api| {
         image::Image::load(api, source.to_vec().into())
             .map_err(|error| {
@@ -280,7 +280,7 @@ fn validate_png(source: &[u8]) -> link::Result<()> {
 }
 
 #[allow(unexpected_cfgs)]
-fn fetch_png(alias: &str) -> link::Result<(Vec<u8>, u128)> {
+fn fetch_png(alias: &str) -> prebind::Result<(Vec<u8>, u128)> {
     #[cfg(feature = "gateway")]
     {
         let started = Instant::now();
@@ -322,7 +322,7 @@ fn fetch_png(alias: &str) -> link::Result<(Vec<u8>, u128)> {
     }
 }
 
-fn database_path(history: Option<&Path>, png: Option<&Path>) -> link::Result<String> {
+fn database_path(history: Option<&Path>, png: Option<&Path>) -> prebind::Result<String> {
     let Some(directory) = history else {
         return Ok(":memory:".into());
     };
@@ -363,7 +363,7 @@ struct Preview {
     base64: String,
 }
 
-fn preview(png: &[u8], gzip: Option<usize>) -> link::Result<Preview> {
+fn preview(png: &[u8], gzip: Option<usize>) -> prebind::Result<Preview> {
     if !png.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") || png.len() < 24 {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
@@ -380,7 +380,7 @@ fn preview(png: &[u8], gzip: Option<usize>) -> link::Result<Preview> {
     })
 }
 
-fn resize(source: &[u8], preset: usize) -> link::Result<link::Bytes> {
+fn resize(source: &[u8], preset: usize) -> prebind::Result<prebind::Bytes> {
     let (_, width, height) = SIZES[preset];
     image::with(|api| {
         let mut image = image::Image::load(api, source.to_vec().into())?;
@@ -397,7 +397,7 @@ fn apply_effect(
     preset: usize,
     effect: Effect,
     check_reference: bool,
-) -> link::Result<link::Bytes> {
+) -> prebind::Result<prebind::Bytes> {
     #[cfg(feature = "effects")]
     {
         let (_, width, height) = SIZES[preset];
@@ -477,7 +477,7 @@ fn apply_effect(
     }
 }
 
-fn record(png: link::Bytes, preset: usize, db: &sqlite::DatabaseId) -> link::Result<Preview> {
+fn record(png: prebind::Bytes, preset: usize, db: &sqlite::DatabaseId) -> prebind::Result<Preview> {
     let (_, width, height) = SIZES[preset];
     let gzip = pipeline::with(|api| {
         let gzip = api.pipeline_bytes(png.clone(), vec![pipeline::ByteStep::Gzip])?;
@@ -497,7 +497,7 @@ fn record(png: link::Bytes, preset: usize, db: &sqlite::DatabaseId) -> link::Res
     let count = sqlite::with(|api| {
         api.db_execute(
             db.clone(),
-            "INSERT INTO link_desk_history_v1(preset, width, height, png, gzip) VALUES (?, ?, ?, ?, ?)".into(),
+            "INSERT INTO prebind_desk_history_v1(preset, width, height, png, gzip) VALUES (?, ?, ?, ?, ?)".into(),
             [
                 preset as i64,
                 i64::from(width),
@@ -516,10 +516,10 @@ fn record(png: link::Bytes, preset: usize, db: &sqlite::DatabaseId) -> link::Res
     Ok(next)
 }
 
-fn history(db: &sqlite::DatabaseId) -> link::Result<Vec<[i64; 6]>> {
+fn history(db: &sqlite::DatabaseId) -> prebind::Result<Vec<[i64; 6]>> {
     sqlite::with(|api| api.db_query(
         db.clone(),
-        "SELECT id, preset, width, height, png, gzip FROM link_desk_history_v1 ORDER BY id DESC LIMIT ?".into(),
+        "SELECT id, preset, width, height, png, gzip FROM prebind_desk_history_v1 ORDER BY id DESC LIMIT ?".into(),
         vec![sqlite::Cell::Integer(6)],
         6,
     ))?.into_iter().map(|row| {
@@ -670,8 +670,8 @@ fn page(
         )
     };
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link Desk</title><style>{STYLE}</style></head>
-<body data-smoke="{smoke}" data-smoke-effect="{smoke_effect}" data-preset="{preset}" data-mode="{mode}"><header><span>LINK DESK</span><span class="meta">CONTACT SHEET &nbsp;/&nbsp; 01</span></header>
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Prebind Desk</title><style>{STYLE}</style></head>
+<body data-smoke="{smoke}" data-smoke-effect="{smoke_effect}" data-preset="{preset}" data-mode="{mode}"><header><span>PREBIND DESK</span><span class="meta">CONTACT SHEET &nbsp;/&nbsp; 01</span></header>
 <main><p class="meta accent">FIELD NOTES / IMAGE TOOLS</p><h1>PNG Inspector<span>.</span></h1>
 <p class="intro">One PNG, three print sizes. Follow the proof from pixels to bytes.</p>
 <div class="layout"><section aria-label="Current image"><div class="frame"><div class="stage"><img src="data:image/png;base64,{pixels}" alt="PNG under inspection, {w} by {h} pixels"></div><div class="caption"><strong>{source_name}</strong><span class="meta">{w} × {h} PX</span></div></div>
@@ -694,7 +694,7 @@ const BRIDGE: &str = r#"
 const buttons = [...document.querySelectorAll('button[data-size]')];
 const effects = [...document.querySelectorAll('button[data-effect]')];
 function resize(size, mode) {
-  const revision = document.querySelector('meta[name=link-revision]')?.content;
+  const revision = document.querySelector('meta[name=prebind-revision]')?.content;
   if (revision && ['0','1','2'].includes(size) && ['original','gray','invert','edges'].includes(mode))
     window.ipc.postMessage(`action:${revision}:resize:${size}-${mode}`);
 }
@@ -735,7 +735,7 @@ fn render(
     id: &webview::WindowId,
     revision: &mut u64,
     html: String,
-) -> link::Result<()> {
+) -> prebind::Result<()> {
     *revision = revision
         .checked_add(1)
         .ok_or_else(|| io::Error::other("WebView revision overflow"))?;
@@ -759,8 +759,8 @@ fn inspect(
     opts: &Options,
     mut source: Vec<u8>,
     mut original: Preview,
-    poll: &mut dyn FnMut() -> link::Result<bool>,
-) -> link::Result<()> {
+    poll: &mut dyn FnMut() -> prebind::Result<bool>,
+) -> prebind::Result<()> {
     let mut rows = history(db)?;
     let initial_history = rows.clone();
     let smoke = opts.smoke;
@@ -775,7 +775,7 @@ fn inspect(
     };
     let mut view = webview::connect()?;
     let id = view.open(webview::WindowOptions {
-        title: "Link Desk — PNG Inspector".into(),
+        title: "Prebind Desk — PNG Inspector".into(),
         width: 1080,
         height: 760,
     })?;
@@ -961,7 +961,7 @@ fn inspect(
                 println!("effect={} exact_rgba_verified=true", effect.key());
             }
             println!(
-                "Link Desk smoke passed: WebView resize, 96x72 PNG, gzip, loopback, SQLite history; history_before={} history_after={count}",
+                "Prebind Desk smoke passed: WebView resize, 96x72 PNG, gzip, loopback, SQLite history; history_before={} history_after={count}",
                 initial_history.len()
             );
             Ok(())
@@ -973,7 +973,7 @@ fn inspect(
     }
 }
 
-fn run(opts: &Options, poll: &mut dyn FnMut() -> link::Result<bool>) -> link::Result<()> {
+fn run(opts: &Options, poll: &mut dyn FnMut() -> prebind::Result<bool>) -> prebind::Result<()> {
     let (source, fetch_ms) = if let Some(watch) = &opts.watch {
         (watch.read()?, None)
     } else if let Some(path) = &opts.png {
@@ -991,7 +991,7 @@ fn run(opts: &Options, poll: &mut dyn FnMut() -> link::Result<bool>) -> link::Re
     let db = sqlite::with(|api| api.db_open(path))?;
     let result = (|| {
         sqlite::with(|api| {
-            api.db_execute(db.clone(), "CREATE TABLE IF NOT EXISTS link_desk_history_v1(id INTEGER PRIMARY KEY, preset INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])
+            api.db_execute(db.clone(), "CREATE TABLE IF NOT EXISTS prebind_desk_history_v1(id INTEGER PRIMARY KEY, preset INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, png INTEGER NOT NULL, gzip INTEGER NOT NULL)".into(), vec![])
         })?;
         inspect(&db, opts, source, original, poll)
     })();
@@ -1000,7 +1000,7 @@ fn run(opts: &Options, poll: &mut dyn FnMut() -> link::Result<bool>) -> link::Re
 }
 
 #[allow(unexpected_cfgs)]
-fn run_watched(opts: &Options, source: &WatchSource) -> link::Result<()> {
+fn run_watched(opts: &Options, source: &WatchSource) -> prebind::Result<()> {
     #[cfg(feature = "watch")]
     {
         let mut client = notify::connect()?;
@@ -1036,7 +1036,7 @@ fn run_watched(opts: &Options, source: &WatchSource) -> link::Result<()> {
     }
 }
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let opts = Options::parse()?;
     if let Some(source) = &opts.watch {
         run_watched(&opts, source)

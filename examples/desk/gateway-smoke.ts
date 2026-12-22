@@ -10,12 +10,12 @@ if (!executable || extra.length) {
 }
 const app = realpathSync(executable);
 const png = readFileSync(join(import.meta.dir, "../resources/fixtures/sample.png"));
-const workspace = mkdtempSync(join(realpathSync(tmpdir()), "link-desk-gateway-"));
+const workspace = mkdtempSync(join(realpathSync(tmpdir()), "prebind-desk-gateway-"));
 const policy = join(workspace, "gateway.json");
 const history = join(workspace, "history");
-const database = join(history, "link-desk-v1.sqlite3");
+const database = join(history, "prebind-desk-v1.sqlite3");
 const seen: string[] = [];
-const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("LINK_GATEWAY_")));
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("PREBIND_GATEWAY_")));
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -41,7 +41,7 @@ async function run(args: string[], allowed: boolean, requests: string[]) {
   seen.length = 0;
   const child = Bun.spawn([app, "--smoke", ...args], {
     cwd: workspace,
-    env: allowed ? { ...env, LINK_GATEWAY_POLICY: policy } : env,
+    env: allowed ? { ...env, PREBIND_GATEWAY_POLICY: policy } : env,
     stdout: "pipe",
     stderr: "pipe",
     timeout: 30_000,
@@ -64,7 +64,7 @@ try {
   }));
   const local = await run([], true, []);
   assert.equal(local.exit, 0, local.output);
-  assert.match(local.output, /Link Desk smoke passed/);
+  assert.match(local.output, /Prebind Desk smoke passed/);
   assert.doesNotMatch(local.output, /fetch_ms=/);
 
   for (const [alias, configured, reason, requests] of [
@@ -91,7 +91,7 @@ try {
   const good = await run(["--remote-png", "good", "--history", history], true, ["GET /good"]);
   assert.equal(good.exit, 0, good.output);
   assert.match(good.output, new RegExp(`fetch_ms=\\d+ fetch_bytes=${png.length}\\b`));
-  assert.match(good.output, /Link Desk smoke passed.*history_before=0 history_after=1/);
+  assert.match(good.output, /Prebind Desk smoke passed.*history_before=0 history_after=1/);
   assert(existsSync(database));
   console.log("Desk Gateway smoke passed: one explicit fetch, zero default fetches, redirect/denial/error cases left no database");
 } finally {

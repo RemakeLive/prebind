@@ -4,11 +4,11 @@ use std::io::{self, ErrorKind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use link_live::channel::{ChannelServer, Producer, RemoteStream};
+use prebind_live::channel::{ChannelServer, Producer, RemoteStream};
 
 pub const COUNTER: (&str, u32) = ("counter-stream", 1);
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run {
     Controlled,
@@ -17,7 +17,7 @@ pub enum Run {
     Fail,
 }
 
-#[link::data]
+#[prebind::data]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Control {
     Next,
@@ -28,7 +28,7 @@ pub enum Control {
     Finish,
 }
 
-#[link::data]
+#[prebind::data]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     Ready(u32),
@@ -39,13 +39,13 @@ pub enum Event {
 pub type CounterStream = RemoteStream<u64, Event, Control>;
 pub type CounterServer = ChannelServer<Run, u64, Event, Control>;
 
-#[link::library(name = "ledger", version = 1)]
+#[prebind::library(name = "ledger", version = 1)]
 pub trait Ledger {
-    fn deposit(&mut self, amount: u64) -> link::Result<u64>;
-    fn balance(&mut self) -> link::Result<u64>;
+    fn deposit(&mut self, amount: u64) -> prebind::Result<u64>;
+    fn balance(&mut self) -> prebind::Result<u64>;
 }
 
-pub fn counter_server() -> link::Result<CounterServer> {
+pub fn counter_server() -> prebind::Result<CounterServer> {
     let attempted = AtomicU64::new(0);
     let cancelled = AtomicU64::new(0);
     ChannelServer::new(COUNTER.0, COUNTER.1, move |run, out| {
@@ -69,7 +69,7 @@ pub fn counter_server() -> link::Result<CounterServer> {
     })
 }
 
-fn controlled(out: &mut Producer<u64, Event, Control>) -> link::Result<()> {
+fn controlled(out: &mut Producer<u64, Event, Control>) -> prebind::Result<()> {
     let mut count = 0_u64;
     let mut step = 1;
     let mut paused = false;

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures::executor::block_on;
 use futures::StreamExt;
-use link_live::{Event, LiveClient, LiveHost, Worker};
+use prebind_live::{Event, LiveClient, LiveHost, Worker};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -18,7 +18,7 @@ fn artifact(name: &str) -> io::Result<(PathBuf, String)> {
         "crash" => env!("CARGO_BIN_EXE_live-fixture"),
         _ => unreachable!(),
     });
-    let pin = link::digest(&path)?;
+    let pin = prebind::digest(&path)?;
     Ok((path, pin))
 }
 
@@ -108,7 +108,7 @@ fn streams_incremental_generated_calls_and_emits_reload_events() -> io::Result<(
     let mut stream_proof = Vec::new();
     let client_worker = Worker::start(2, {
         let (path, pin) = (path.clone(), pin.clone());
-        move || LiveClient::resolve(link::Runtime::spawn(Path::new(&path), &pin, WAIT)?)
+        move || LiveClient::resolve(prebind::Runtime::spawn(Path::new(&path), &pin, WAIT)?)
     })?;
     let (ack, released) = mpsc::sync_channel(1);
     let mut stream = client_worker.stream(1, move |client, emit| {

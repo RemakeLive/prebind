@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use link::json;
+use prebind::json;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::contract::Gateway;
@@ -17,8 +17,8 @@ mod redis_local;
 
 const TEST_IO: Duration = Duration::from_secs(5);
 
-fn policy(value: link::Value) -> Policy {
-    Policy::parse(&link::serde_json::to_vec(&value).unwrap()).unwrap()
+fn policy(value: prebind::Value) -> Policy {
+    Policy::parse(&prebind::serde_json::to_vec(&value).unwrap()).unwrap()
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn policy_is_deny_by_default_and_refuses_untrusted_shapes() -> io::Result<()> {
         r#"{"http":{"api":{"url":"https://example.org/","methods":["TRACE"]}}}"#,
         r#"{"websockets":{"api":"ws://localhost/a"}}"#,
         r#"{"websockets":{"api":"wss://example.org/feed","api":"ws://127.0.0.1/feed"}}"#,
-        r#"{"databases":{"data":{"engine":"sqlite","url_env":"LINK_GATEWAY_DB_TEST","queries":{}}}}"#,
+        r#"{"databases":{"data":{"engine":"sqlite","url_env":"PREBIND_GATEWAY_DB_TEST","queries":{}}}}"#,
         r#"{"databases":{"data":{"engine":"postgres","url_env":"PASSWORD","queries":{}}}}"#,
     ] {
         assert!(Policy::parse(raw.as_bytes()).is_err());
@@ -57,7 +57,7 @@ fn policy_is_deny_by_default_and_refuses_untrusted_shapes() -> io::Result<()> {
     let endpoints: BTreeMap<_, _> = (0..17)
         .map(|i| (format!("feed{i}"), "wss://example.org/feed"))
         .collect();
-    assert!(Policy::parse(&link::serde_json::to_vec(
+    assert!(Policy::parse(&prebind::serde_json::to_vec(
         &json!({"websockets": endpoints})
     )?)
     .is_err());
@@ -108,7 +108,7 @@ fn database_uri_modes_and_missing_secret_are_fail_closed() -> io::Result<()> {
     ] {
         assert!(Destination::parse(engine, url).is_err());
     }
-    let secret = format!("LINK_GATEWAY_DB_MISSING_{}", std::process::id());
+    let secret = format!("PREBIND_GATEWAY_DB_MISSING_{}", std::process::id());
     assert!(std::env::var_os(&secret).is_none());
     for engine in ["postgres", "mysql"] {
         let mut api = Adapter::new(policy(json!({
@@ -133,7 +133,7 @@ fn database_uri_modes_and_missing_secret_are_fail_closed() -> io::Result<()> {
 #[test]
 #[ignore = "requires the disposable loopback MySQL 8.4 fixture (bun tooling/test-mysql.ts)"]
 fn mysql_loopback_named_queries() -> io::Result<()> {
-    let variable = "LINK_GATEWAY_DB_MYSQL_FIXTURE";
+    let variable = "PREBIND_GATEWAY_DB_MYSQL_FIXTURE";
     let uri = std::env::var(variable).map_err(|_| io::Error::other("missing MySQL fixture URI"))?;
     let endpoint = uri
         .strip_prefix("mysql://fixture:")
@@ -243,7 +243,7 @@ fn redis_policy_rejects_untrusted_targets_and_invalid_requests_before_connect() 
         "redis://127.0.0.1:6379",
     ] {
         assert!(
-            Policy::parse(&link::serde_json::to_vec(&json!({"redis": {
+            Policy::parse(&prebind::serde_json::to_vec(&json!({"redis": {
                 "data": {"address": address, "prefix": "data"}
             }}))?)
             .is_err(),
@@ -252,7 +252,7 @@ fn redis_policy_rejects_untrusted_targets_and_invalid_requests_before_connect() 
     }
     for prefix in ["", "a:b", "é", "a b", "a\r\nb", &"x".repeat(33)] {
         assert!(
-            Policy::parse(&link::serde_json::to_vec(&json!({"redis": {
+            Policy::parse(&prebind::serde_json::to_vec(&json!({"redis": {
                 "data": {"address": "127.0.0.1:6379", "prefix": prefix}
             }}))?)
             .is_err(),
@@ -447,7 +447,7 @@ fn redis_event_permissions_are_separate_and_fail_before_connect() -> io::Result<
         json!({"address":"127.0.0.1:6379","channel":"x".repeat(129),"subscribe":true}),
         json!({"address":"127.0.0.1:6379","channel":"events","publish":true,"patterns":[]}),
     ] {
-        assert!(Policy::parse(&link::serde_json::to_vec(
+        assert!(Policy::parse(&prebind::serde_json::to_vec(
             &json!({"redis_channels":{"data":entry}})
         )?)
         .is_err());

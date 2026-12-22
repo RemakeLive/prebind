@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
-use link_live_example::{Ledger, LedgerService};
+use prebind_live_example::{Ledger, LedgerService};
 
 #[derive(Default)]
 struct Balance(u64);
 
 impl Ledger for Balance {
-    fn deposit(&mut self, amount: u64) -> link::Result<u64> {
+    fn deposit(&mut self, amount: u64) -> prebind::Result<u64> {
         self.0 = self
             .0
             .checked_add(amount)
@@ -14,11 +14,11 @@ impl Ledger for Balance {
         Ok(self.0)
     }
 
-    fn balance(&mut self) -> link::Result<u64> {
+    fn balance(&mut self) -> prebind::Result<u64> {
         Ok(self.0)
     }
 }
 
-fn main() -> link::Result<()> {
-    link::serve(LedgerService(Balance::default()))
+fn main() -> prebind::Result<()> {
+    prebind::serve(LedgerService(Balance::default()))
 }

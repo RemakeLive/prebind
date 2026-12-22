@@ -8,8 +8,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use link::distribution::{hash, valid_pin};
-use link::json;
+use prebind::distribution::{hash, valid_pin};
+use prebind::json;
 
 use super::{policy, Adapter, Gateway};
 use crate::policy::symlink;
@@ -25,7 +25,7 @@ fn verified_server<'a>(
 ) -> io::Result<VerifiedServer<'a>> {
     let (Some(path), Some(pin)) = (path, pin) else {
         return Err(denied(
-            "set LINK_TEST_REDIS_SERVER and LINK_TEST_REDIS_SERVER_SHA256",
+            "set PREBIND_TEST_REDIS_SERVER and PREBIND_TEST_REDIS_SERVER_SHA256",
         ));
     };
     if !valid_pin(pin) {
@@ -70,7 +70,7 @@ fn verified_server<'a>(
         }
     }
     let digest =
-        link::digest(path).map_err(|_| denied("could not verify Redis fixture executable"))?;
+        prebind::digest(path).map_err(|_| denied("could not verify Redis fixture executable"))?;
     if !digest.eq_ignore_ascii_case(pin) {
         return Err(denied("Redis fixture executable pin mismatch"));
     }
@@ -264,8 +264,8 @@ fn redis_fixture_requires_an_exact_child_readiness_line() {
 #[test]
 #[ignore = "requires independently pinned local redis-server"]
 fn pinned_local_redis_cache_and_events() -> io::Result<()> {
-    let path = env::var_os("LINK_TEST_REDIS_SERVER");
-    let pin = env::var("LINK_TEST_REDIS_SERVER_SHA256").ok();
+    let path = env::var_os("PREBIND_TEST_REDIS_SERVER");
+    let pin = env::var("PREBIND_TEST_REDIS_SERVER_SHA256").ok();
     let executable = verified_server(path.as_deref().map(Path::new), pin.as_deref())?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -274,7 +274,7 @@ fn pinned_local_redis_cache_and_events() -> io::Result<()> {
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
     let work = builder
-        .prefix("link-redis-")
+        .prefix("prebind-redis-")
         .tempdir_in(env::temp_dir().canonicalize()?)?;
     let tag = hash(work.path().as_os_str().as_encoded_bytes());
     let (mut server, port) = Server::start(executable, work.path())?;

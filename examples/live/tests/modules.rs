@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use futures::{executor::block_on, StreamExt};
-use link_live::modules::{EventKind, Modules, Operation};
-use link_live_example::LedgerClient;
+use prebind_live::modules::{EventKind, Modules, Operation};
+use prebind_live_example::LedgerClient;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -16,17 +16,17 @@ fn replacement_keeps_an_independent_module_subscription_and_pinned_resource() ->
     let next = Path::new(env!("CARGO_BIN_EXE_live-v2"));
     let ledger = Path::new(env!("CARGO_BIN_EXE_live-ledger"));
     let stable = Path::new(env!("CARGO_BIN_EXE_live-fixture"));
-    let mut modules = Modules::new(LedgerClient::resolve(link::Runtime::spawn(
+    let mut modules = Modules::new(LedgerClient::resolve(prebind::Runtime::spawn(
         ledger,
-        &link::digest(ledger)?,
+        &prebind::digest(ledger)?,
         TIMEOUT,
     )?)?);
     modules.resources_mut().deposit(19)?;
     let mut events = modules.subscribe(16)?;
-    modules.start("counter", first, &link::digest(first)?, TIMEOUT)?;
-    modules.start("stable", stable, &link::digest(stable)?, TIMEOUT)?;
+    modules.start("counter", first, &prebind::digest(first)?, TIMEOUT)?;
+    modules.start("stable", stable, &prebind::digest(stable)?, TIMEOUT)?;
     assert!(modules
-        .start("counter", next, &link::digest(next)?, TIMEOUT)
+        .start("counter", next, &prebind::digest(next)?, TIMEOUT)
         .is_err());
     let before = modules.session("counter")?;
     let independent = modules.session("stable")?;
@@ -36,7 +36,7 @@ fn replacement_keeps_an_independent_module_subscription_and_pinned_resource() ->
     modules.command("counter", "label ".into())?;
     modules.command("counter", "increment".into())?;
     let confirmed = modules.snapshot("counter")?.clone();
-    let valid_pin = link::digest(next)?;
+    let valid_pin = prebind::digest(next)?;
     assert_eq!(
         modules
             .reload("counter", next, &"0".repeat(64))
@@ -111,7 +111,7 @@ fn module_backlog_overflow_does_not_close_other_subscribers() -> io::Result<()> 
     let mut modules = Modules::new(());
     let mut slow = modules.subscribe(1)?;
     let mut ready = modules.subscribe(4)?;
-    modules.start("counter", path, &link::digest(path)?, TIMEOUT)?;
+    modules.start("counter", path, &prebind::digest(path)?, TIMEOUT)?;
     modules.command("counter", "increment".into())?;
     block_on(async {
         assert!(

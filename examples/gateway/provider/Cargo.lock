@@ -753,48 +753,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "link-macros",
- "rmp-serde",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "link-gateway-provider"
-version = "1.2.0"
-dependencies = [
- "futures-util",
- "link",
- "link-resources",
- "reqwest",
- "sqlx",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
-]
-
-[[package]]
-name = "link-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "link-resources"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1004,6 +962,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "prebind"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "prebind-macros",
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-gateway-provider"
+version = "1.2.0"
+dependencies = [
+ "futures-util",
+ "prebind",
+ "prebind-resources",
+ "reqwest",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "prebind-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prebind-resources"
+version = "0.1.0"
+dependencies = [
+ "prebind",
 ]
 
 [[package]]

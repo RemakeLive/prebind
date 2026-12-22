@@ -10,8 +10,8 @@ use std::time::Duration;
 
 #[test]
 fn pinned_services_calls_can_share_one_session_after_errors() -> io::Result<()> {
-    let exe = Path::new(env!("CARGO_BIN_EXE_link-services-provider"));
-    let runtime = link::Runtime::spawn(exe, &link::digest(exe)?, Duration::from_secs(5))?;
+    let exe = Path::new(env!("CARGO_BIN_EXE_prebind-services-provider"));
+    let runtime = prebind::Runtime::spawn(exe, &prebind::digest(exe)?, Duration::from_secs(5))?;
     let mut api = contract::ServicesClient::resolve(runtime)?;
     assert_eq!(
         api.http_local_echo_ref(b"local echo")?.as_ref(),

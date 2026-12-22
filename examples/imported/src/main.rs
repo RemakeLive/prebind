@@ -5,16 +5,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use imported::ImportedClient;
-use link::Registry;
+use prebind::Registry;
 
 pub mod imported;
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [path, pin] = args.as_slice() else {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "usage: link-imported-example PATH SHA256",
+            "usage: prebind-imported-example PATH SHA256",
         ));
     };
     let pin = pin.to_str().ok_or(ErrorKind::InvalidInput)?;
@@ -23,7 +23,7 @@ fn main() -> link::Result<()> {
     let mut api = registry.resolve::<ImportedClient>(Duration::from_secs(5))?;
     let upper = api.text_upper("Straße".into())?;
     let architecture = api.system_info()?.architecture;
-    let bytes: link::Bytes = api.bytes_reverse(vec![0, 255].into())?;
+    let bytes: prebind::Bytes = api.bytes_reverse(vec![0, 255].into())?;
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let prefix = api.fs_read(
         1,

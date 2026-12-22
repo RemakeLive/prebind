@@ -10,7 +10,7 @@ use std::os::windows::fs::FileExt;
 use std::path::Path;
 use std::time::Instant;
 
-use linux_link::{fs, path};
+use prebind_util::{fs, path};
 
 fn elapsed<T>(n: usize, mut call: impl FnMut() -> T) -> u128 {
     let start = Instant::now();

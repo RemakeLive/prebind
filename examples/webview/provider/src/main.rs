@@ -6,8 +6,8 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 
-use link::Result;
-use link_webview::{
+use prebind::Result;
+use prebind_webview::{
     validate_html, Action, Desktop, DesktopService, Snapshot, WindowId, WindowOptions,
 };
 
@@ -100,7 +100,7 @@ impl Desktop for Provider {
 fn main() -> Result<()> {
     let (start, requests) = mpsc::sync_channel(1);
     let worker = thread::spawn(move || {
-        link::serve(DesktopService(Provider {
+        prebind::serve(DesktopService(Provider {
             start: Some(start),
             gui: None,
         }))

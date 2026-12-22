@@ -1,17 +1,17 @@
 #![forbid(unsafe_code)]
 
 /// A stateless math service authored as ordinary Rust functions.
-#[link::exports(name = "math", version = 1, api = Math)]
+#[prebind::exports(name = "math", version = 1, api = Math)]
 pub mod math {
     pub type Ticket = u64;
 
-    #[link::data]
+    #[prebind::data]
     #[derive(Debug, PartialEq)]
     pub struct User {
         pub id: Ticket,
     }
 
-    #[link::error]
+    #[prebind::error]
     #[derive(Debug, PartialEq)]
     pub enum LookupError {
         Missing,
@@ -22,12 +22,12 @@ pub mod math {
     }
 
     /// Add two numbers without overflowing.
-    #[link::export]
+    #[prebind::export]
     pub fn add(a: u64, b: u64) -> u64 {
         add_values(a, b)
     }
 
-    #[link::export]
+    #[prebind::export]
     pub fn lookup(id: Ticket) -> Result<User, LookupError> {
         match id {
             0 => Err(LookupError::Missing),
@@ -35,23 +35,23 @@ pub mod math {
         }
     }
 
-    #[link::export(name = echo_u64, ty = u64)]
-    #[link::export(name = echo_string, ty = String)]
-    #[link::export(name = echo_batch, ty = Vec<Option<link::Uuid>>)]
+    #[prebind::export(name = echo_u64, ty = u64)]
+    #[prebind::export(name = echo_string, ty = String)]
+    #[prebind::export(name = echo_batch, ty = Vec<Option<prebind::Uuid>>)]
     pub fn echo<T>(value: T) -> T {
         value
     }
 
-    #[link::export(name = pair_names, ty = String)]
+    #[prebind::export(name = pair_names, ty = String)]
     pub fn pair<T>(given: T, previous: Option<T>) -> (T, Option<T>) {
         (given, previous)
     }
 
-    #[link::export]
+    #[prebind::export]
     pub fn noop() {}
 
-    #[link::export]
-    pub fn checked(dividend: u64, divisor: u64) -> link::Result<u64> {
+    #[prebind::export]
+    pub fn checked(dividend: u64, divisor: u64) -> prebind::Result<u64> {
         dividend
             .checked_div(divisor)
             .ok_or_else(|| std::io::Error::other("zero divisor"))

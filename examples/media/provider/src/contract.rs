@@ -1,6 +1,6 @@
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
-#[link::library(name = "media", version = 1)]
+#[prebind::library(name = "media", version = 1)]
 pub trait Media {
     fn media_pcm_to_flac(&mut self, pcm: Bytes, rate: u32, channels: u8) -> Result<Bytes>;
     fn media_gst_pcm_to_flac(&mut self, pcm: Bytes, rate: u32, channels: u8) -> Result<Bytes>;

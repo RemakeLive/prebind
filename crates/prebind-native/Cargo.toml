@@ -1,0 +1,9 @@
+[package]
+name = "prebind-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+prebind = { path = "../prebind" }
+libloading = "=0.8.9"

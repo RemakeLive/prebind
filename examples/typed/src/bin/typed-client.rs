@@ -4,8 +4,8 @@ use std::io::{Error, ErrorKind};
 use std::path::Path;
 use std::time::Duration;
 
-use link::{json, Result, Runtime};
-use link_typed_example::{Example, SampleClient, SampleService};
+use prebind::{json, Result, Runtime};
+use prebind_typed_example::{Example, SampleClient, SampleService};
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();

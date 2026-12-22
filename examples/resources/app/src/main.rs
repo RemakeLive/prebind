@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-use link_resources::{connect, Audio, Database, Image, Regex, Row};
+use prebind_resources::{connect, Audio, Database, Image, Regex, Row};
 
 const PNG: &[u8] = include_bytes!("../../fixtures/sample.png");
 
@@ -76,7 +76,7 @@ fn main() -> io::Result<()> {
 fn usage() -> io::Error {
     io::Error::new(
         ErrorKind::InvalidInput,
-        "usage: link-resources-demo PATH PIN",
+        "usage: prebind-resources-demo PATH PIN",
     )
 }
 

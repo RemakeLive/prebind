@@ -2,7 +2,7 @@ use std::fs::{self, File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use link::Result;
+use prebind::Result;
 
 use crate::pipeline::input;
 
@@ -21,7 +21,7 @@ impl Files {
         let root = std::env::current_dir()?.join(path);
         for parent in root.ancestors().filter(|p| !p.as_os_str().is_empty()) {
             let info = fs::symlink_metadata(parent)?;
-            if !info.is_dir() || link_like(&info) {
+            if !info.is_dir() || prebind_like(&info) {
                 return Err(input("expected a directory without symlinks"));
             }
         }
@@ -35,7 +35,7 @@ impl Files {
             }
             let item = item?;
             let info = fs::symlink_metadata(item.path())?;
-            if !info.is_file() || link_like(&info) || info.len() > FILE_LIMIT {
+            if !info.is_file() || prebind_like(&info) || info.len() > FILE_LIMIT {
                 continue;
             }
             if let Some(name) = item.file_name().to_str().filter(|name| {
@@ -66,7 +66,7 @@ impl Files {
             .ok_or_else(|| input("unknown file selection"))?;
         let path = self.root.join(name);
         let metadata = fs::symlink_metadata(&path)?;
-        if link_like(&metadata) || !metadata.is_file() || metadata.len() > FILE_LIMIT {
+        if prebind_like(&metadata) || !metadata.is_file() || metadata.len() > FILE_LIMIT {
             return Err(input("preview requires a bounded regular file"));
         }
         #[cfg(target_os = "linux")]
@@ -129,7 +129,7 @@ fn kind(name: &str) -> Option<&'static str> {
     }
 }
 
-fn link_like(info: &Metadata) -> bool {
+fn prebind_like(info: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -165,7 +165,7 @@ impl Audio {
     pub fn open(path: Option<&Path>) -> Result<Self> {
         let bytes = if let Some(path) = path {
             let info = fs::symlink_metadata(path)?;
-            if link_like(&info) || !info.is_file() {
+            if prebind_like(&info) || !info.is_file() {
                 return Err(input("expected a regular WAV file"));
             }
             read(File::open(path)?, AUDIO_LIMIT)?

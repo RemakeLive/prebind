@@ -20,7 +20,7 @@ const UI_TIMEOUT: Duration = Duration::from_secs(9);
 const PAGE_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'";
 const INITIALIZE: &str = r#"
 const linkReady = () => {
-    const revision = document.querySelector('meta[name="link-revision"]')?.content;
+    const revision = document.querySelector('meta[name="prebind-revision"]')?.content;
     if (window === window.top && revision) window.ipc.postMessage(`ready:${revision}`);
 };
 if (document.readyState === 'loading') {
@@ -182,7 +182,7 @@ fn page(revision: u64, html: &str) -> String {
     format!(
         "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"{PAGE_POLICY}\">\
          <meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\
-         <meta name=\"link-revision\" content=\"{revision}\">{html}"
+         <meta name=\"prebind-revision\" content=\"{revision}\">{html}"
     )
 }
 
@@ -218,7 +218,7 @@ impl Surface {
                 pending.awaiting_ack = true;
                 let replies = self.state.replies;
                 view.evaluate_script(&format!(
-                    "if (document.querySelector('meta[name=\"link-revision\"]')?.content === '{revision}') {{\
+                    "if (document.querySelector('meta[name=\"prebind-revision\"]')?.content === '{revision}') {{\
                        window.linkConsole?.connected?.({replies});\
                        window.ipc.postMessage('ack:{revision}');\
                      }}"
@@ -250,7 +250,7 @@ pub fn run_process(
 
 pub fn run_source(html: String, smoke: bool) -> io::Result<State> {
     run(
-        "Link Console".into(),
+        "Prebind Console".into(),
         820,
         540,
         |_| Ok(()),

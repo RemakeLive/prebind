@@ -13,8 +13,8 @@ use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::time::Duration;
 
-use link::{Bytes, Result};
-use link_resources::{Pool, PoolKey};
+use prebind::{Bytes, Result};
+use prebind_resources::{Pool, PoolKey};
 use tokio::runtime::Runtime;
 
 use contract::{Gateway, GatewayService, HttpReply, SocketId, SubscriptionId};
@@ -250,5 +250,5 @@ fn failed(operation: &'static str) -> io::Error {
 }
 
 fn main() -> Result<()> {
-    link::serve(GatewayService(Adapter::new(Policy::load()?)?))
+    prebind::serve(GatewayService(Adapter::new(Policy::load()?)?))
 }

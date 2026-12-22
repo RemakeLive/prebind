@@ -4,15 +4,15 @@ use std::io::{self, BufRead, Read};
 use std::path::Path;
 use std::time::Duration;
 
-use link::{serde, serde_json, Result};
-use link_live::LiveHost;
+use prebind::{serde, serde_json, Result};
+use prebind_live::LiveHost;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LINE: usize = 8192;
 
 #[derive(serde::Deserialize)]
 #[serde(
-    crate = "link::serde",
+    crate = "prebind::serde",
     tag = "op",
     rename_all = "snake_case",
     deny_unknown_fields

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-use link::Result;
-use link_live::{hot, state, view, LiveService, Module};
+use prebind::Result;
+use prebind_live::{hot, state, view, LiveService, Module};
 
 #[state(version = 1)]
 #[derive(Clone)]
@@ -39,5 +39,5 @@ fn main() -> Result<()> {
         apply_hot(),
         render_view(),
     )?;
-    link::serve(LiveService(module))
+    prebind::serve(LiveService(module))
 }

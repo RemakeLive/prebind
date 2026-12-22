@@ -1,7 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use link::{Bytes, Result};
-use link_typed_example::{Probe, ProbeService};
+use prebind::{Bytes, Result};
+use prebind_typed_example::{Probe, ProbeService};
 
 struct AbortOnCall;
 
@@ -19,4 +19,4 @@ impl Probe for AbortOnCall {
     }
 }
 
-link_native::export!(ProbeService(AbortOnCall));
+prebind_native::export!(ProbeService(AbortOnCall));

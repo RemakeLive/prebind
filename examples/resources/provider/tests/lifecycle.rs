@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use link::{Bytes, Result};
-use link_resources::{connect, Image, ResourcesClient, MAX_RESOURCES};
+use prebind::{Bytes, Result};
+use prebind_resources::{connect, Image, ResourcesClient, MAX_RESOURCES};
 
 const PNG: &[u8] = include_bytes!("../../fixtures/sample.png");
 
@@ -36,8 +36,8 @@ fn check_slot_reuse(client: &mut ResourcesClient) -> Result<()> {
 
 #[test]
 fn pinned_resource_slots_are_reclaimed_after_close_drop_and_restart() -> Result<()> {
-    let path = Path::new(env!("CARGO_BIN_EXE_link-resources-provider"));
-    let pin = link::digest(path)?;
+    let path = Path::new(env!("CARGO_BIN_EXE_prebind-resources-provider"));
+    let pin = prebind::digest(path)?;
     let mut client = connect(path, &pin)?;
     check_slot_reuse(&mut client)?;
     let stale = client.image_load(png())?;

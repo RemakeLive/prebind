@@ -45,12 +45,12 @@ fn invalid_dimensions_fail_before_adapter_discovery() {
 }
 
 #[test]
-#[ignore = "requires LINK_COMPUTE_GPU=1 and a working local Vulkan or DX12 adapter"]
+#[ignore = "requires PREBIND_COMPUTE_GPU=1 and a working local Vulkan or DX12 adapter"]
 fn real_gpu_matches_exact_rgba_reference() -> Result<()> {
-    let enabled = std::env::var_os("LINK_COMPUTE_GPU");
+    let enabled = std::env::var_os("PREBIND_COMPUTE_GPU");
     assert!(
         gpu_enabled(enabled.as_deref()),
-        "set LINK_COMPUTE_GPU=1 to run the GPU test"
+        "set PREBIND_COMPUTE_GPU=1 to run the GPU test"
     );
     let mut provider = Provider::new(true);
     reject_bad_input(&mut provider);

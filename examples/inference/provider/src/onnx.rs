@@ -1,6 +1,6 @@
 use std::io::{self, ErrorKind};
 
-use link::Result;
+use prebind::Result;
 
 #[derive(Clone, Copy)]
 enum Message {

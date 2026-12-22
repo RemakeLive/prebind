@@ -1,9 +1,0 @@
-[package]
-name = "link-native"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-link = { path = "../link" }
-libloading = "=0.8.9"

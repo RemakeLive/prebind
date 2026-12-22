@@ -10,7 +10,7 @@ mod tokenizer;
 
 use std::io::{self, ErrorKind};
 
-use link::Result;
+use prebind::Result;
 
 use contract::{Inference, InferenceService};
 use engine::{Config, Model, MAX_ELEMENTS};
@@ -105,7 +105,7 @@ impl Inference for Provider {
 }
 
 fn main() -> Result<()> {
-    link::serve(InferenceService(Provider {
+    prebind::serve(InferenceService(Provider {
         model: ModelProvider::Pending(Config::from_env()),
         tokenizer: tokenizer::Session::new(tokenizer::Config::from_env()),
         candle: candle::Session::new(candle::Config::from_env()),

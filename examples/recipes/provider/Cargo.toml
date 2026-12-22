@@ -1,5 +1,5 @@
 [package]
-name = "link-studio-provider"
+name = "prebind-studio-provider"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -7,16 +7,16 @@ publish = false
 [workspace]
 
 [features]
-composed = ["dep:link-common"]
+composed = ["dep:prebind-common"]
 
 [dependencies]
-link = { path = "../../../crates/link", default-features = false, features = ["macros"] }
-link-common = { path = "../../../crates/link-common", optional = true }
-link-resources = { path = "../../../crates/link-resources" }
-link-resources-provider = { path = "../../resources/provider" }
+prebind = { path = "../../../crates/prebind", default-features = false, features = ["macros"] }
+prebind-common = { path = "../../../crates/prebind-common", optional = true }
+prebind-resources = { path = "../../../crates/prebind-resources" }
+prebind-resources-provider = { path = "../../resources/provider" }
 
 [build-dependencies]
-link-codegen = { path = "../../../crates/link-codegen" }
+prebind-codegen = { path = "../../../crates/prebind-codegen" }
 
 [dev-dependencies]
 image = { version = "=0.25.10", default-features = false, features = ["png"] }

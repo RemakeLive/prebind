@@ -10,23 +10,23 @@ if (!executable || extra.length) {
   process.exit(2);
 }
 const app = realpathSync(executable);
-const workspace = mkdtempSync(join(realpathSync(tmpdir()), "link-desk-watch-"));
+const workspace = mkdtempSync(join(realpathSync(tmpdir()), "prebind-desk-watch-"));
 const watched = join(workspace, "watched");
 const history = join(workspace, "history");
-const database = join(history, "link-desk-v1.sqlite3");
+const database = join(history, "prebind-desk-v1.sqlite3");
 const source = join(watched, "Local proof.png");
 const next = join(watched, "replacement.png");
 const fixture = readFileSync(join(import.meta.dir, "../resources/fixtures/sample.png"));
 const replacement = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGklEQVR4nGNgZGJOUZ329z/DScFYh28Z/RMBNJIHF5R88CEAAAAASUVORK5CYII=", "base64");
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-  !["LINK_SERVICES_WATCH_", "LINK_GATEWAY_", "LINK_COMPUTE_", "LINK_MEDIA_"].some(prefix => name.toUpperCase().startsWith(prefix))));
-const authorized = { ...env, LINK_SERVICES_WATCH_FIXTURE: watched };
+  !["PREBIND_SERVICES_WATCH_", "PREBIND_GATEWAY_", "PREBIND_COMPUTE_", "PREBIND_MEDIA_"].some(prefix => name.toUpperCase().startsWith(prefix))));
+const authorized = { ...env, PREBIND_SERVICES_WATCH_FIXTURE: watched };
 const flags = ["--png", source, "--watch", "fixture", "--smoke", "--smoke-watch"];
 
 function count() {
   const db = new Database(database, { readonly: true });
   try {
-    return db.query<{ count: number }, []>("SELECT count(*) AS count FROM link_desk_history_v1").get()?.count;
+    return db.query<{ count: number }, []>("SELECT count(*) AS count FROM prebind_desk_history_v1").get()?.count;
   } finally {
     db.close();
   }
@@ -97,10 +97,10 @@ async function live() {
     while (!finished) await read(deadline);
     assert.equal(await child.exited, 0, output + await stderr);
     assert.equal(child.signalCode, null);
-    assert.match(output, /Link Desk smoke passed: WebView resize, 96x72 PNG.*history_before=0 history_after=1/);
+    assert.match(output, /Prebind Desk smoke passed: WebView resize, 96x72 PNG.*history_before=0 history_after=1/);
     const db = new Database(database, { readonly: true });
     try {
-      const rows = db.query("SELECT preset, width, height, png, gzip FROM link_desk_history_v1").all();
+      const rows = db.query("SELECT preset, width, height, png, gzip FROM prebind_desk_history_v1").all();
       assert.equal(rows.length, 1);
       const row = rows[0] as { preset: number; width: number; height: number; png: number; gzip: number };
       assert.deepEqual([row.preset, row.width, row.height], [1, 96, 72]);
@@ -123,7 +123,7 @@ try {
   mkdirSync(join(watched, "nested"));
   writeFileSync(source, fixture);
   rejected(flags, env, /not authorized by the watch directory policy/);
-  rejected(flags, { ...env, LINK_SERVICES_WATCH_FIXTURE: workspace }, /not authorized by the watch directory policy/);
+  rejected(flags, { ...env, PREBIND_SERVICES_WATCH_FIXTURE: workspace }, /not authorized by the watch directory policy/);
   rejected(["--png", `${watched}${sep}nested${sep}..${sep}Local proof.png`, "--watch", "fixture"], authorized, /not authorized by the watch directory policy/);
   rejected(["--png", source, "--watch", "FIXTURE"], authorized, /expected a lowercase Services watch alias/);
   rejected(["--watch", "fixture"], authorized, /requires a local --png FILE/);

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-compile_error!("linux-link supports Linux and Windows");
+compile_error!("prebind supports Linux and Windows");
 
 pub mod path {
     use std::ffi::OsStr;
@@ -10,7 +10,7 @@ pub mod path {
     /// Returns a filename borrowed from the input path.
     ///
     /// ```compile_fail
-    /// use linux_link::path::basename;
+    /// use prebind_util::path::basename;
     /// use std::path::PathBuf;
     ///
     /// let name = {
@@ -54,7 +54,7 @@ pub mod fs {
     /// Linux, but does change it on Windows.
     ///
     /// ```compile_fail
-    /// use linux_link::fs::read_at;
+    /// use prebind_util::fs::read_at;
     /// use std::{fs::File, io};
     ///
     /// fn reuse(file: &File) -> io::Result<()> {

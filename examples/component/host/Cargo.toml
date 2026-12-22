@@ -1,5 +1,5 @@
 [package]
-name = "link-component"
+name = "prebind-component"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -10,8 +10,8 @@ publish = false
 debug = 0
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-typed-example = { path = "../../typed" }
+prebind = { path = "../../../crates/prebind" }
+prebind-typed-example = { path = "../../typed" }
 sha2 = "=0.10.9"
 wasmtime = { version = "=50.0.1", default-features = false, features = ["cranelift", "runtime", "component-model", "std"] }
 

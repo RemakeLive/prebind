@@ -1,5 +1,5 @@
 [package]
-name = "link-media-provider"
+name = "prebind-media-provider"
 version = "1.3.0"
 edition = "2021"
 publish = false
@@ -7,6 +7,6 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
+prebind = { path = "../../../crates/prebind" }
 pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 tempfile = "=3.27.0"

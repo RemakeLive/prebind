@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use link::{serde_json, Result};
+use prebind::{serde_json, Result};
 use pulldown_cmark::{Event, Parser};
 use quick_xml::{events::Event as Xml, Reader};
 
@@ -233,7 +233,7 @@ fn check_node(depth: u32, budget: &mut usize) -> Result<()> {
     Ok(())
 }
 
-fn json_output(value: &impl link::serde::Serialize) -> Result<String> {
+fn json_output(value: &impl prebind::serde::Serialize) -> Result<String> {
     let mut output = Limited::default();
     serde_json::to_writer(&mut output, value).map_err(parse_error)?;
     debug_assert!(output.0.len() <= OUTPUT);

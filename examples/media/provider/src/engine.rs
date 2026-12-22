@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use link::{Bytes, Result};
+use prebind::{Bytes, Result};
 
 const MAX_OUTPUT: usize = 512 * 1024;
 const DEADLINE: Duration = Duration::from_secs(3);
@@ -186,9 +186,9 @@ pub(super) struct Engine {
 impl Engine {
     pub(super) fn configured(tool: Tool) -> Self {
         let (path, pin) = match tool {
-            Tool::Ffmpeg => ("LINK_MEDIA_FFMPEG", "LINK_MEDIA_FFMPEG_SHA256"),
-            Tool::GStreamer => ("LINK_MEDIA_GST_LAUNCH", "LINK_MEDIA_GST_LAUNCH_SHA256"),
-            Tool::OpenCv => ("LINK_MEDIA_OPENCV", "LINK_MEDIA_OPENCV_SHA256"),
+            Tool::Ffmpeg => ("PREBIND_MEDIA_FFMPEG", "PREBIND_MEDIA_FFMPEG_SHA256"),
+            Tool::GStreamer => ("PREBIND_MEDIA_GST_LAUNCH", "PREBIND_MEDIA_GST_LAUNCH_SHA256"),
+            Tool::OpenCv => ("PREBIND_MEDIA_OPENCV", "PREBIND_MEDIA_OPENCV_SHA256"),
         };
         Self {
             path: env::var_os(path).map(PathBuf::from),
@@ -205,7 +205,7 @@ impl Engine {
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
         let dir = builder
-            .prefix("link-media-")
+            .prefix("prebind-media-")
             .tempdir()
             .map_err(|_| failed("create a private work directory"))?;
         let work = dir
@@ -295,7 +295,7 @@ impl Engine {
                 )));
             }
         }
-        let digest = link::digest(path)
+        let digest = prebind::digest(path)
             .map_err(|_| denied(format!("could not verify the Media {name} executable")))?;
         if !digest.eq_ignore_ascii_case(pin) {
             return Err(denied(format!("Media {name} executable pin mismatch")));
@@ -365,7 +365,7 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
     let (send, events) = mpsc::sync_channel(2);
     let done = send.clone();
     thread::Builder::new()
-        .name("link-media-input".into())
+        .name("prebind-media-input".into())
         .spawn(move || {
             let result = stdin
                 .write_all(&input)
@@ -375,7 +375,7 @@ pub(super) fn run(command: &mut Command, input: Vec<u8>, timeout: Duration) -> R
         })
         .map_err(|_| failed("start the encoder input worker"))?;
     thread::Builder::new()
-        .name("link-media-output".into())
+        .name("prebind-media-output".into())
         .spawn(move || {
             let mut output = Vec::new();
             let result = stdout

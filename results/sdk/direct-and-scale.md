@@ -74,7 +74,7 @@ the pinned Math provider and verifying the sum. Execution is not timed.
 | 50 | 5298 | 732.5 | 1745864 |
 | 100 | 8643 | 1747.6 | 2186376 |
 
-All six builds compiled only the app, `link-lite`, and `hmac-sha256`.
+All six builds compiled only the app, `prebind-lite`, and `hmac-sha256`.
 The dependency count stayed flat, but generated code did not. The edit
 changes the argument at every call site. This tests generated Rust code
 volume, **not** 100 distinct installed libraries; a single project still

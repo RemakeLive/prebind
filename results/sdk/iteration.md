@@ -9,7 +9,7 @@ an empty OS page cache or registry. The Rust compiler wrapper was disabled.
 
 For the Micro Math client, yes in this capture. For the desktop workload,
 **no measurable edit advantage**. Keep Cargo as the default. Compare your own
-project before adopting `cargo link dev --forge`. The strict Forge flag
+project before adopting `cargo prebind dev --forge`. The strict Forge flag
 disallows automatic fallback; release builds here use normal Cargo.
 
 | Math client, median ms | Fresh target | No change | Source edit |
@@ -77,13 +77,13 @@ The experiment does not change the stable toolchain or `auto` policy.
 With the nightly Cranelift preview component installed, run:
 
 ```sh
-bun tooling/bench/iteration.ts target/release/link-builder "$MATH_EXE" "$MATH_PIN" --codegen
+bun tooling/bench/iteration.ts target/release/prebind-builder "$MATH_EXE" "$MATH_PIN" --codegen
 ```
 
 [Raw samples and compiler identity](codegen-nightly.json).
 
 The strict Forge Micro unit-test run also passed all 11 tests:
-`forge test --offline --locked --no-llvm-fallback -p link-lite --no-default-features --features micro -j2`.
+`forge test --offline --locked --no-llvm-fallback -p prebind-lite --no-default-features --features micro -j2`.
 
 ### End-to-end development loop
 
@@ -194,9 +194,9 @@ is a local experiment, not an alternative distribution format.
 ## Reproduce from the checkout
 
 ```sh
-cargo build --offline --locked -p link-builder
-cli="$PWD/target/debug/link-builder"
-"$cli" build --manifest-path examples/portable/Cargo.toml --bin link-exported-math
+cargo build --offline --locked -p prebind-builder
+cli="$PWD/target/debug/prebind-builder"
+"$cli" build --manifest-path examples/portable/Cargo.toml --bin prebind-exported-math
 # Set MATH_EXE and PIN from your own reviewed build output.
 bun tooling/bench/iteration.ts "$cli" "$MATH_EXE" "$PIN"
 # Use the newly generated target/iteration-XXXXXX project, not an external tree.

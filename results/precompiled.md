@@ -50,9 +50,9 @@ Only use a trusted local build in a private directory. Supply its explicit
 path and independently authorized digest. The output directory must be new.
 
 ```sh
-cargo run --locked -j2 -p link-builder -- build
+cargo run --locked -j2 -p prebind-builder -- build
 cargo build --locked --release -j2 --example direct
-cargo build --locked --release -j2 -p link-demo --bin benchmark
+cargo build --locked --release -j2 -p prebind-demo --bin benchmark
 bun tooling/napi/build.ts
 bun tooling/bench/precompiled.ts results/new-capture PATH SHA256
 ```
@@ -73,8 +73,8 @@ bun tooling/bench/precompiled.ts
 | x86_64-pc-windows-msvc | Compile check, not linked or run locally. |
 | x86_64-unknown-linux-musl | Dynamic-CRT compile check, not run. |
 
-An isolated, empty-target, offline Linux build of `link-demo` with only
-`link-abi`, `link-macros`, and `link-consumer` as local dependencies passed
+An isolated, empty-target, offline Linux build of `prebind-demo` with only
+`link-abi`, `prebind-macros`, and `link-consumer` as local dependencies passed
 conformance against the separately staged provider. This establishes that
 the client can omit the implementation sources; it does not measure hosted
 CI savings. Other CPU/OS combinations have not been validated for v1.

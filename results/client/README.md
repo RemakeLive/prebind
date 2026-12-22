@@ -17,14 +17,14 @@ allocations and one reallocation, the 64 KiB string used four and three.
 
 ```sh
 mkdir -p target
-cargo link export examples/portable/src/math.rs Math 1.0.0 > target/math.json
-cargo link generate target/math.json > target/math.rs
-export LINK_MATH_RS="$PWD/target/math.rs"
+cargo prebind export examples/portable/src/math.rs Math 1.0.0 > target/math.json
+cargo prebind generate target/math.json > target/math.rs
+export PREBIND_MATH_RS="$PWD/target/math.rs"
 export RUSTC_WRAPPER='' CARGO_TARGET_DIR="$PWD/target/profile-before"
 cargo build --offline --locked --timings -j2 --release --manifest-path tooling/bench/client/Cargo.toml
 # Use the reviewed executable and pin from the Math example.
 for i in 1 2 3; do
-  "$CARGO_TARGET_DIR/release/link-client-profile" "$EXE" "$PIN" > "target/before-$i.csv"
+  "$CARGO_TARGET_DIR/release/prebind-client-profile" "$EXE" "$PIN" > "target/before-$i.csv"
 done
 ```
 
@@ -46,5 +46,5 @@ Each still allocates the input and output vectors.
 
 Use the commands above for standard, or substitute `generate target/math.json
 --lite`, `tooling/bench/client-lite/Cargo.toml`, a fresh target directory,
-and `link-client-profile-lite` for the optimized client. Use the benchmark
+and `prebind-client-profile-lite` for the optimized client. Use the benchmark
 from `e511733` for the original baseline (no `*_into`).

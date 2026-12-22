@@ -27,9 +27,9 @@ Micro SDK itself was `hmac-sha256`; the benchmark adds `stats_alloc`.
 See [raw builds](micro-build.json) and [runtime](micro-runtime.json).
 
 ```sh
-cargo link bench compile micro > target/micro-build.json
-cargo link bench runtime "$MATH_EXE" "$MATH_PIN" --micro > target/micro-runtime.json
-cargo link bench gate target/micro-build.json target/micro-runtime.json
+cargo prebind bench compile micro > target/micro-build.json
+cargo prebind bench runtime "$MATH_EXE" "$MATH_PIN" --micro > target/micro-runtime.json
+cargo prebind bench gate target/micro-build.json target/micro-runtime.json
 ```
 
 This gate checks the same allocation rules, a four-entry Micro build,
@@ -69,9 +69,9 @@ provider served both captures (SHA-256 for identification, not authorization:
 `319d8cb139acc22cb0be4a3d63480557ce4ff6a336997d6924cc170b6faa9c47`).
 
 ```sh
-cargo link bench compile > target/build-cost.json
-cargo link bench runtime "$MATH_EXE" "$MATH_PIN" > target/runtime-cost.json
-cargo link bench gate target/build-cost.json target/runtime-cost.json
+cargo prebind bench compile > target/build-cost.json
+cargo prebind bench runtime "$MATH_EXE" "$MATH_PIN" > target/runtime-cost.json
+cargo prebind bench gate target/build-cost.json target/runtime-cost.json
 ```
 
 The Linux CI gate checks counts and recomputes percentiles from raw

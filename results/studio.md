@@ -27,8 +27,8 @@ The last IPC pair was noisy; no samples were discarded. Edit times sum
 build and `--help` invocation, excluding a separate smoke check; this is
 not frame latency. [Process](studio/1-process-cold.txt) and
 [direct](studio/1-direct-cold.txt) compiler logs retain package names, not
-unique dependency counts. All three process logs omit `link-codegen`,
-`link-resources-provider`, `rusqlite`, `ureq`, `image` and `zlib-rs`.
+unique dependency counts. All three process logs omit `prebind-codegen`,
+`prebind-resources-provider`, `rusqlite`, `ureq`, `image` and `zlib-rs`.
 Warm logs contain no compilations and edit logs only `link-studio`.
 
 ## Optimized runtime
@@ -63,7 +63,7 @@ Build the provider once per trusted release, not on every consumer edit.
 
 ## Reproduce
 
-Prepare `LINK_STUDIO_BINDINGS` and both provider path/pin pairs as in the
+Prepare `PREBIND_STUDIO_BINDINGS` and both provider path/pin pairs as in the
 [app guide](../examples/studio/README.md). Captured Linux pins (identities,
 not authorization):
 

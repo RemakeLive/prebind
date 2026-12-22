@@ -114,7 +114,7 @@ another implementation and date, not another arm of these paired runs.
 bun tooling/bench/typed.ts
 
 # Collect a new capture from the repo root using the default Cargo target directory
-cargo link-build
+cargo prebind-build
 bun run napi:build
 cargo build --release --locked -j2 --manifest-path tooling/bench/typed/Cargo.toml --target-dir tooling/bench/typed/target
 bun tooling/bench/typed.ts results/new-typed PATH TRUSTED_SHA256

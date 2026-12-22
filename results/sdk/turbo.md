@@ -82,7 +82,7 @@ bun tooling/bench/watch.ts "$OLD_SDK/bin/cargo-link" "$CATALOG" "$PIN" --lean-co
 ## Single-pass buffered staging
 
 Replacing the separate source-hash pass and 8 KiB `std::io::copy` in
-`crates/link-builder/src/build.rs` with a 64 KiB `copy_and_hash` loop
+`crates/prebind-builder/src/build.rs` with a 64 KiB `copy_and_hash` loop
 (while retaining the post-flush on-disk verification pass) cut staging
 dramatically across four fresh Cargo Turbo watchers per CLI and five
 verified SQLite edits per watcher (ABBA BAAB order, nightly `080cc2714`,

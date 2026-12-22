@@ -15,7 +15,7 @@ AMD BC-250, Rust 1.100.1 release, one machine, no CPU pinning.
 The generated direct client has a lower median in 15/21 cases, winning all
 four pairs in 13. The independently built provider wins 2/21 cases, both in
 all four pairs. These counts include six batch workloads. They do not mean
-that an arbitrary library is faster. Direct callers compile `link-common`;
+that an arbitrary library is faster. Direct callers compile `prebind-common`;
 IPC users need only the SDK and interface but pay transport costs.
 
 Microseconds per complete operation or batch, lower is better. Input size
@@ -80,7 +80,7 @@ bun tooling/bench/common.ts results/common
 bun tooling/bench/common.ts results/common-decimal
 
 # Fresh run of today's implementation, not a reproduction of the old transport.
-cargo link-build
+cargo prebind-build
 cargo build --locked --release -j2 --manifest-path tooling/bench/common/Cargo.toml --target-dir tooling/bench/common/target
 bun tooling/bench/common.ts results/common-new PATH SHA256
 ```

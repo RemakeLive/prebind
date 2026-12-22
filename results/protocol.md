@@ -127,16 +127,16 @@ bun tooling/bench/resources.ts
 bun tooling/bench/common.ts results/common-binary
 
 cargo build --release --locked -j2 -p link-typed-example --bin link-probe
-cargo build --release --locked -j2 -p link-native-example
-cargo build --release --locked -j2 --manifest-path tooling/bench/probe/Cargo.toml --target-dir tooling/bench/probe/target --features link-native
+cargo build --release --locked -j2 -p prebind-native-example
+cargo build --release --locked -j2 --manifest-path tooling/bench/probe/Cargo.toml --target-dir tooling/bench/probe/target --features prebind-native
 bun tooling/bench/probe.ts results/new-probe EXE PIN --trust-native-probe LIBRARY LIBRARY_PIN
 # Omit the last three arguments for a run without native loading.
 cargo run --release --locked -j2 --manifest-path tooling/bench/codecs/Cargo.toml
 
-cargo link-build
+cargo prebind-build
 cargo build --release --locked -j2 --manifest-path tooling/bench/common/Cargo.toml --target-dir tooling/bench/common/target
 bun tooling/bench/common.ts results/new-common CATALOG_PATH CATALOG_PIN
-cargo link-build --manifest-path examples/resources/provider/Cargo.toml
+cargo prebind-build --manifest-path examples/resources/provider/Cargo.toml
 cargo build --release --locked -j2 --manifest-path tooling/bench/resources/Cargo.toml --target-dir tooling/bench/resources/target
 bun tooling/bench/resources.ts results/new-resources RESOURCE_PATH RESOURCE_PIN
 ```

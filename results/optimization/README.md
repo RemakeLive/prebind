@@ -13,7 +13,7 @@ standard, then Lite first. Two jobs, cached registry, offline, locked,
 distinct empty target directories. The generated source is prepared
 before timing. Warm is an unchanged Cargo invocation; edit adds a public
 constant to a temporary binding file and requires Cargo to compile the
-consumer again. No link-builder or provider compilation in these numbers.
+consumer again. No prebind-builder or provider compilation in these numbers.
 The harness includes `stats_alloc`. Medians, standard / Lite:
 
 | Configuration | Fresh target (s) | Warm (ms) | Edit (ms) |
@@ -95,20 +95,20 @@ builds in `target/` and use no network. Run serially:
 
 ```sh
 mkdir -p target
-cargo link bench --help
-cargo link bench compile > target/compile.json
-cargo link bench compile lean > target/lean.json
+cargo prebind bench --help
+cargo prebind bench compile > target/compile.json
+cargo prebind bench compile lean > target/lean.json
 # Other compile choices: mold, lld, kache, sccache, cranelift.
-cargo link bench runtime "$MATH_EXE" "$MATH_PIN" > target/runtime.json
+cargo prebind bench runtime "$MATH_EXE" "$MATH_PIN" > target/runtime.json
 # memory and transport are filtered runs of the same Math benchmark.
-cargo link bench memory "$MATH_EXE" "$MATH_PIN" > target/memory.json
-cargo link bench transport "$MATH_EXE" "$MATH_PIN" > target/transport.json
-cargo link bench image "$LINK_STUDIO_PROVIDER" "$LINK_STUDIO_PIN" > target/image.json
-cargo link bench pipeline "$LINK_STUDIO_PROVIDER" "$LINK_STUDIO_PIN" > target/pipeline.json
-# Export LINK_STUDIO_{PROVIDER,PIN} and LINK_CATALOG_{PROVIDER,PIN} for split Studio.
-cargo link bench studio > target/studio.json
-cargo link bench reload "$V1" "$PIN1" "$V2" "$PIN2" > target/reload.json
-cargo link bench compare results/optimization/default.json target/compile.json 15
+cargo prebind bench memory "$MATH_EXE" "$MATH_PIN" > target/memory.json
+cargo prebind bench transport "$MATH_EXE" "$MATH_PIN" > target/transport.json
+cargo prebind bench image "$PREBIND_STUDIO_PROVIDER" "$PREBIND_STUDIO_PIN" > target/image.json
+cargo prebind bench pipeline "$PREBIND_STUDIO_PROVIDER" "$PREBIND_STUDIO_PIN" > target/pipeline.json
+# Export PREBIND_STUDIO_{PROVIDER,PIN} and PREBIND_CATALOG_{PROVIDER,PIN} for split Studio.
+cargo prebind bench studio > target/studio.json
+cargo prebind bench reload "$V1" "$PIN1" "$V2" "$PIN2" > target/reload.json
+cargo prebind bench compare results/optimization/default.json target/compile.json 15
 ```
 
 `compare` fails on missing metrics, incompatible suite/target/profile,

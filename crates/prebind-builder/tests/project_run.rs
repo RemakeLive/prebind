@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
+use common::consumer_target;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -122,7 +125,7 @@ fn micro_lean_scaffold_changes_only_dev_settings_and_runs() -> io::Result<()> {
         Command::new(env!("CARGO_BIN_EXE_prebind-builder"))
             .current_dir(at)
             .env("CARGO_NET_OFFLINE", "true")
-            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_TARGET_DIR", consumer_target())
             .env("PREBIND_CACHE_DIR", root.join("cache"))
             .args(args)
             .output()

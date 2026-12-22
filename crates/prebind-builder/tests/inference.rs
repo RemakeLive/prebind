@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
+use common::consumer_target;
 use std::fs;
 use std::io;
 use std::process::Command;
@@ -13,7 +16,7 @@ mod tokenizer_fixture;
 fn prepared_inference_uses_independently_pinned_tokenizer_and_candle_in_micro() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let app = root.join("client");
+    let app = root.join("inference-client");
     let tokenizer = root.join("tokenizer.json");
     let bytes = prebind::serde_json::to_vec(&tokenizer_fixture::wordlevel())?;
     let pin = prebind::distribution::hash(&bytes);
@@ -28,7 +31,7 @@ fn prepared_inference_uses_independently_pinned_tokenizer_and_candle_in_micro() 
             .current_dir(if args[0] == "new" { &root } else { &app })
             .env("CARGO_NET_OFFLINE", "true")
             .env("PREBIND_CACHE_DIR", root.join("cache"))
-            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_TARGET_DIR", consumer_target())
             .env_remove("PREBIND_INFERENCE_RUNTIME")
             .env_remove("PREBIND_INFERENCE_RUNTIME_SHA256")
             .env_remove("PREBIND_INFERENCE_MODEL")
@@ -57,7 +60,11 @@ fn prepared_inference_uses_independently_pinned_tokenizer_and_candle_in_micro() 
         );
         Ok::<_, io::Error>(String::from_utf8(result.stdout).unwrap())
     };
-    cli(&["new", "client", "--profile", "micro"], None, None)?;
+    cli(
+        &["new", "inference-client", "--profile", "micro"],
+        None,
+        None,
+    )?;
     assert!(cli(&["prepare", "inference"], None, None)?.contains("provider=inference"));
     cli(&["add", "inference"], None, None)?;
     cli(&["install"], None, None)?;

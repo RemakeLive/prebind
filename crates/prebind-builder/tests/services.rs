@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
+use common::consumer_target;
 use std::fs;
 use std::io;
 use std::process::Command;
@@ -8,7 +11,7 @@ use std::process::Command;
 fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let app = root.join("client");
+    let app = root.join("services-client");
     let watched = root.join("watched");
     fs::create_dir(&watched)?;
     let command = |args: &[&str], configured: bool| {
@@ -21,7 +24,7 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
             })
             .env("CARGO_NET_OFFLINE", "true")
             .env("PREBIND_CACHE_DIR", root.join("cache"))
-            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_TARGET_DIR", consumer_target())
             .env_remove("PREBIND_SERVICES_AUDIO_PLAYBACK")
             .env_remove("PREBIND_SERVICES_AUDIO_CAPTURE")
             .args(args);
@@ -49,7 +52,7 @@ fn prepared_services_aliases_run_from_a_micro_project() -> io::Result<()> {
         );
         Ok::<_, io::Error>(String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    cli(&["new", "client", "--profile", "micro"], false)?;
+    cli(&["new", "services-client", "--profile", "micro"], false)?;
     for alias in ["photo", "localnet", "sqlx", "zipfile", "audio", "notify"] {
         let prepare = cli(&["prepare", alias], false)?;
         assert!(prepare.contains("provider=services"));

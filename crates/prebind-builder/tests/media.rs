@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
+use common::consumer_target;
 use std::fs;
 use std::io;
 use std::process::Command;
@@ -8,13 +11,13 @@ use std::process::Command;
 fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let app = root.join("client");
+    let app = root.join("media-client");
     let cli = |args: &[&str]| {
         let result = Command::new(env!("CARGO_BIN_EXE_prebind-builder"))
             .current_dir(if args[0] == "new" { &root } else { &app })
             .env("CARGO_NET_OFFLINE", "true")
             .env("PREBIND_CACHE_DIR", root.join("cache"))
-            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_TARGET_DIR", consumer_target())
             .env_remove("PREBIND_MEDIA_FFMPEG")
             .env_remove("PREBIND_MEDIA_FFMPEG_SHA256")
             .env_remove("PREBIND_MEDIA_GST_LAUNCH")
@@ -33,7 +36,7 @@ fn prepared_media_requires_explicit_engine_authorization_in_a_micro_project() ->
         );
         Ok::<_, io::Error>(String::from_utf8(result.stdout).unwrap())
     };
-    cli(&["new", "client", "--profile", "micro"])?;
+    cli(&["new", "media-client", "--profile", "micro"])?;
     assert!(cli(&["prepare", "media"])?.contains("provider=media"));
     cli(&["add", "media"])?;
     cli(&["install"])?;

@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
+use common::consumer_target;
 use std::fs;
 use std::io;
 use std::process::{Command, Output};
@@ -18,17 +21,17 @@ fn success(output: Output) -> String {
 fn prepared_toolbox_aliases_use_one_pin_and_thread_local_session() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let project = root.join("app");
+    let project = root.join("toolbox-app");
     let cli = |args: &[&str], in_app| {
         Command::new(env!("CARGO_BIN_EXE_prebind-builder"))
             .current_dir(if in_app { &project } else { &root })
             .env("PREBIND_CACHE_DIR", root.join("cache"))
-            .env("CARGO_TARGET_DIR", root.join("app-target"))
+            .env("CARGO_TARGET_DIR", consumer_target())
             .env("CARGO_NET_OFFLINE", "true")
             .args(args)
             .output()
     };
-    success(cli(&["new", "app"], false)?);
+    success(cli(&["new", "toolbox-app"], false)?);
     let prepared = success(cli(&["prepare", "csv"], true)?);
     assert!(prepared.contains("provider=toolbox"));
     success(cli(&["add", "csv"], true)?);

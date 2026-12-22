@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod common;
+use common::consumer_target;
+
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -28,14 +31,14 @@ fn accept(listener: &TcpListener, end: Instant) -> io::Result<TcpStream> {
 fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let app = root.join("client");
+    let app = root.join("gateway-client");
     let policy = root.join("gateway policy.json");
     let command = |args: &[&str], configured: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_prebind-builder"));
         cmd.current_dir(if args[0] == "new" { &root } else { &app })
             .env("CARGO_NET_OFFLINE", "true")
             .env("PREBIND_CACHE_DIR", root.join("cache"))
-            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_TARGET_DIR", consumer_target())
             .env_remove("PREBIND_GATEWAY_POLICY")
             .args(args);
         if configured {
@@ -53,7 +56,7 @@ fn prepared_gateway_is_policy_gated_in_a_micro_project() -> io::Result<()> {
         );
         Ok::<_, io::Error>(String::from_utf8(result.stdout).unwrap())
     };
-    cli(&["new", "client", "--profile", "micro"], false)?;
+    cli(&["new", "gateway-client", "--profile", "micro"], false)?;
     assert!(cli(&["prepare", "gateway"], false)?.contains("provider=gateway"));
     cli(&["add", "gateway"], false)?;
     cli(&["install"], false)?;

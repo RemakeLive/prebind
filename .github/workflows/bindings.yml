@@ -25,7 +25,93 @@ env:
   FORGE_EXPERIMENTAL_WINDOWS: "1"
 
 jobs:
+  warm:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Forge (Windows, experimental)
+        shell: pwsh
+        run: |
+          $env:FORGE_VERSION = 'v0.2.3'
+          irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
+          "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+      - name: Restore the shared build caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.forge/store
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/providers
+            target/test-consumers
+          key: prebind-ci-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: prebind-ci-${{ runner.os }}-v0.2.3-
+      - name: Prepare isolated dependency graphs for offline builds
+        shell: bash
+        run: |
+          set -eu
+          cargo fetch --locked
+          for project in resources toolbox services gateway compute media inference recipes; do
+            cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
+          done
+          cargo fetch --locked --manifest-path examples/lite/Cargo.toml
+      - name: Build the workspace into the Forge store
+        run: forge build --workspace --all-targets --locked --power max
+      - name: Pre-build the checkout-prepared providers
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -eu
+          triple=$(rustc -vV | sed -n 's/^host: //p')
+          prewarm() {
+            local bin="$1" manifest="$2"
+            local dir="target/providers/${bin//-/_}"
+            mkdir -p "$dir"
+            CARGO_TARGET_DIR="$dir" cargo build --locked --release -j2 \
+              --target "$triple" --bin "$bin" --manifest-path "$manifest" \
+              > "target/prewarm-$bin.log" 2>&1 &
+          }
+          prewarm prebind-inference-provider examples/inference/provider/Cargo.toml
+          prewarm prebind-toolbox-provider examples/toolbox/provider/Cargo.toml
+          prewarm prebind-media-provider examples/media/provider/Cargo.toml
+          prewarm prebind-compute-provider examples/compute/provider/Cargo.toml
+          prewarm prebind-services-provider examples/services/provider/Cargo.toml
+          prewarm prebind-gateway-provider examples/gateway/provider/Cargo.toml
+          prewarm prebind-resources-provider examples/resources/provider/Cargo.toml
+          prewarm prebind-studio-provider examples/recipes/provider/Cargo.toml
+          failures=0
+          for job in $(jobs -p); do
+            wait "$job" || failures=$((failures + 1))
+          done
+          if [ "$failures" -ne 0 ]; then
+            for log in target/prewarm-*.log; do
+              echo "--- $log"
+              tail -30 "$log"
+            done
+            exit 1
+          fi
+      - name: Pre-build the shared consumer dependencies
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/consumer-warm"
+          mkdir -p "$work"
+          target/debug/prebind-builder.exe new "$work/app" --profile micro --lean
+          cd "$work/app"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/test-consumers" \
+            cargo build --locked --offline
+      - name: Bound the store before it is cached
+        if: always()
+        run: forge store gc --max-size 4G
+
   quality:
+    needs: warm
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -41,30 +127,25 @@ jobs:
           $env:FORGE_VERSION = 'v0.2.3'
           irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
           "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
-      - name: Restore the shared Forge store
-        uses: actions/cache@v4
-        with:
-          path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-
-      - name: Restore the Cargo caches
-        uses: actions/cache@v4
+      - name: Restore the shared build caches
+        uses: actions/cache/restore@v4
         with:
           path: |
+            ~/.forge/store
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+            target/providers
+            target/test-consumers
+          key: prebind-ci-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: prebind-ci-${{ runner.os }}-v0.2.3-
       - run: forge clippy --workspace --all-targets --locked --power max -- -D warnings
       - name: Check public SDK documentation
         run: forge doc --workspace --locked --no-deps --power max
         env:
           RUSTDOCFLAGS: -D warnings
-      - name: Bound the store before it is cached
-        if: always()
-        run: forge store gc --max-size 4G
 
   tests:
+    needs: warm
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -79,26 +160,23 @@ jobs:
           $env:FORGE_VERSION = 'v0.2.3'
           irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
           "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
-      - name: Restore the shared Forge store
-        uses: actions/cache@v4
-        with:
-          path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-
-      - name: Restore the Cargo caches
-        uses: actions/cache@v4
+      - name: Restore the shared build caches
+        uses: actions/cache/restore@v4
         with:
           path: |
+            ~/.forge/store
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
-      - name: Restore compiled provider trees
-        uses: actions/cache@v4
-        with:
-          path: target/providers
-          key: providers-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.job }}
-          restore-keys: providers-${{ runner.os }}-
+            target/providers
+            target/test-consumers
+          key: prebind-ci-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: prebind-ci-${{ runner.os }}-v0.2.3-
+      - name: Freshen restored artifact timestamps
+        shell: bash
+        run: |
+          for tree in target/providers target/test-consumers; do
+            if [ -d "$tree" ]; then find "$tree" -exec touch {} +; fi
+          done
       - name: Prepare isolated dependency graphs for offline integration tests
         shell: pwsh
         run: |
@@ -118,11 +196,9 @@ jobs:
           name: junit-tests
           path: target/junit.xml
           if-no-files-found: ignore
-      - name: Bound the store before it is cached
-        if: always()
-        run: forge store gc --max-size 4G
 
   examples:
+    needs: warm
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -135,26 +211,23 @@ jobs:
           $env:FORGE_VERSION = 'v0.2.3'
           irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
           "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
-      - name: Restore the shared Forge store
-        uses: actions/cache@v4
-        with:
-          path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-
-      - name: Restore the Cargo caches
-        uses: actions/cache@v4
+      - name: Restore the shared build caches
+        uses: actions/cache/restore@v4
         with:
           path: |
+            ~/.forge/store
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
-      - name: Restore compiled provider trees
-        uses: actions/cache@v4
-        with:
-          path: target/providers
-          key: providers-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.job }}
-          restore-keys: providers-${{ runner.os }}-
+            target/providers
+            target/test-consumers
+          key: prebind-ci-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: prebind-ci-${{ runner.os }}-v0.2.3-
+      - name: Freshen restored artifact timestamps
+        shell: bash
+        run: |
+          for tree in target/providers target/test-consumers; do
+            if [ -d "$tree" ]; then find "$tree" -exec touch {} +; fi
+          done
       - name: Prepare isolated dependency graphs for offline integration tests
         shell: pwsh
         run: |
@@ -228,9 +301,6 @@ jobs:
           $digest = $pin[0].Substring(7)
           forge run --locked --power max --manifest-path examples/resources/app/Cargo.toml -- $path $digest
           exit $LASTEXITCODE
-      - name: Bound the store before it is cached
-        if: always()
-        run: forge store gc --max-size 4G
 
   sdk-compat:
     runs-on: ubuntu-latest

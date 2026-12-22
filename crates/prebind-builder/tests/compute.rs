@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
+use common::consumer_target;
 use std::fs;
 use std::io;
 use std::process::Command;
@@ -8,13 +11,13 @@ use std::process::Command;
 fn prepared_compute_denies_gpu_access_by_default_in_a_micro_project() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let app = root.join("client");
+    let app = root.join("compute-client");
     let cli = |args: &[&str]| {
         let result = Command::new(env!("CARGO_BIN_EXE_prebind-builder"))
             .current_dir(if args[0] == "new" { &root } else { &app })
             .env("CARGO_NET_OFFLINE", "true")
             .env("PREBIND_CACHE_DIR", root.join("cache"))
-            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_TARGET_DIR", consumer_target())
             .env_remove("PREBIND_COMPUTE_GPU")
             .args(args)
             .output()?;
@@ -26,7 +29,7 @@ fn prepared_compute_denies_gpu_access_by_default_in_a_micro_project() -> io::Res
         );
         Ok::<_, io::Error>(String::from_utf8(result.stdout).unwrap())
     };
-    cli(&["new", "client", "--profile", "micro"])?;
+    cli(&["new", "compute-client", "--profile", "micro"])?;
     assert!(cli(&["prepare", "compute"])?.contains("provider=compute"));
     cli(&["add", "compute"])?;
     cli(&["install"])?;

@@ -2,9 +2,11 @@
 
 **Status: four plugins migrated and validated end-to-end through IPC
 (textintel, moderation, audio-process, vad); moderation additionally validated
-with the real 405 MB model on WebGPU. tts and sonicboom are assessed with
-evidence but not migrated (time-boxed); event-gateway is assessed as
-not-worth-it. Every unmeasured or incomplete item is labeled as such.**
+with the real 405 MB model on WebGPU. CI green on Linux AND Windows
+(providers build, pins verify, consumer tests pass through IPC on both).
+tts and sonicboom are assessed with evidence but not migrated (time-boxed);
+event-gateway is assessed as not-worth-it. Every unmeasured or incomplete
+item is labeled as such.**
 
 ## Environment
 
@@ -203,8 +205,29 @@ check for textintel, installs providers into the consumer plugins, verifies
 pins, and runs every consumer plugin test suite plus the provider test
 suites through IPC. Never a release; artifacts retained 3 days.
 
-Windows run evidence: see workflow runs on the branch; results are recorded
-in the final report revision (in flight at writing time).
+Windows run evidence (run 51186225167, matrix green: ubuntu 8m35s,
+windows 16m6s): the vendored SDK verifies verbatim against the rc.3 pin on
+both platforms; all four providers build, install and pin-verify; the
+consumer plugin suites pass through IPC on Windows exactly as on Linux
+(textintel 25+4, moderation 12+4 with the model-gated test ignored, vad and
+audio wire smokes green). CI fixes that were required, all diagnostic of
+real consumer-facing frictions: git dependencies must be fetched before
+offline builds (runners start with empty cargo caches), the ALSA headers
+are a system dependency of the rodio providers on Linux (same as the
+plugins' own CI), `cargo-prebind` must be installed into a directory
+already on the native PATH (a unix /tmp path in GITHUB_PATH is
+unresolvable on Windows), and the checkout must force LF endings or the
+vendored-SDK pin verification fails on Windows (CRLF conversion) — the
+last two are the kind of sharp edge a setup-prebind-style action absorbs
+in production.
+
+**Reproducibility result, measured in CI**: textintel-engine is
+bit-reproducible across fully clean rebuilds on Linux (`reproducible=yes`)
+but NOT on Windows (`reproducible=no` — MSVC-linker artifacts embed
+non-deterministic content). The pin policy "producing CI records,
+consumers verify" is therefore not optional but mandatory for mixed
+fleets: a pin is per-target-triple by construction, and even same-triple
+rebuilds do not self-verify on Windows.
 
 ## Incidental prebind-core fixes this pass required
 
@@ -293,15 +316,14 @@ in-process. Blocking conditions before production adoption:
    tiktools-plugin-runtime/TikTools-app (small, well-scoped).
 3. Companion-library pinning/story decided (either prebind artifact
    directories or packager-side hashing).
-4. tts migrated or explicitly deferred; Windows matrix green in the
-   providers workflow.
+4. tts migrated or explicitly deferred. ~~Windows matrix green~~ — done:
+   run 51186225167 is green on ubuntu-24.04 and windows-latest.
 
 ## Open items (not done in this pass)
 
 - tts migration (design constraints documented above).
-- Windows workflow results (in flight at writing time — recorded in the
-  final revision).
-- Cross-machine reproducibility of provider pins.
+- Cross-machine reproducibility of provider pins (same-machine measured:
+  reproducible on Linux, not on Windows).
 - RSS of provider under sustained load; the mmap/VRAM accounting question.
 - In-process control for the audio/vad paths (playback/capture are
   hardware-gated on this machine).

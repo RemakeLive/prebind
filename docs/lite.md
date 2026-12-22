@@ -1,24 +1,24 @@
 # Ahead-of-time Rust bindings and the Lite SDK
 
-`link-lite` runs **typed, pinned process clients** for existing Link protocol 2
+`prebind-lite` runs **typed, pinned process clients** for existing Prebind protocol 2
 providers. A separate, offline generation step emits final Rust structs,
 enums, codecs, clients and resource wrappers. The application compiles that
-source with no Link macros, Serde derives, code generator or provider engines.
+source with no Prebind macros, Serde derives, code generator or provider engines.
 The Lite runtime writes the supported MessagePack shapes directly. It does
 not depend on `rmp` or `rmp-serde`; the latter is only a test reference.
-Use `link = { package = "link-lite", path = "path/to/crates/link-lite" }` so the
-generated `::link` references resolve.
+Use `prebind = { package = "prebind-lite", path = "path/to/crates/prebind-lite" }` so the
+generated `::prebind` references resolve.
 
-## Optional Link Micro configuration
+## Optional Prebind Micro configuration
 
 For a generated Rust consumer that needs only typed, pinned process calls:
 
 ```toml
 [dependencies]
-link = { package = "link-lite", path = "path/to/crates/link-lite", default-features = false, features = ["micro"] }
+prebind = { package = "prebind-lite", path = "path/to/crates/prebind-lite", default-features = false, features = ["micro"] }
 ```
 
-Micro is an opt-in configuration of `link-lite`, not a new binding format
+Micro is an opt-in configuration of `prebind-lite`, not a new binding format
 or wire protocol. Its sole normal dependency is `hmac-sha256` 1.1.15, used
 only for streaming SHA-256 executable pins, not HMAC. No Serde, serde_json,
 or rmp code is compiled into this configuration. It checks the same protocol
@@ -44,18 +44,18 @@ From the repository root:
 
 ```sh
 mkdir -p target
-cargo link export examples/portable/src/math.rs Math 1.0.0 > target/lite-math.json
-cargo link generate target/lite-math.json --lite > target/lite-math.rs
-cargo link generate examples/portable/users.golden.json --lite > target/lite-users.rs
-cargo link recipe recipes/studio.toml client --lite > target/lite-studio.rs
+cargo prebind export examples/portable/src/math.rs Math 1.0.0 > target/lite-math.json
+cargo prebind generate target/lite-math.json --lite > target/lite-math.rs
+cargo prebind generate examples/portable/users.golden.json --lite > target/lite-users.rs
+cargo prebind recipe recipes/studio.toml client --lite > target/lite-studio.rs
 
-cargo link build --manifest-path examples/portable/Cargo.toml --bin link-exported-math
-cargo link build --manifest-path examples/portable/Cargo.toml --bin link-portable-example
-cargo link build --manifest-path examples/recipes/provider/Cargo.toml --bin link-studio-provider
+cargo prebind build --manifest-path examples/portable/Cargo.toml --bin prebind-exported-math
+cargo prebind build --manifest-path examples/portable/Cargo.toml --bin prebind-portable-example
+cargo prebind build --manifest-path examples/recipes/provider/Cargo.toml --bin prebind-studio-provider
 
-export LINK_LITE_MATH="$PWD/target/lite-math.rs"
-export LINK_LITE_USERS="$PWD/target/lite-users.rs"
-export LINK_LITE_STUDIO="$PWD/target/lite-studio.rs"
+export PREBIND_LITE_MATH="$PWD/target/lite-math.rs"
+export PREBIND_LITE_USERS="$PWD/target/lite-users.rs"
+export PREBIND_LITE_STUDIO="$PWD/target/lite-studio.rs"
 cargo tree --locked --offline --manifest-path examples/lite/Cargo.toml -e normal,build
 cargo run --locked --offline -j2 --manifest-path examples/lite/Cargo.toml -- \
 "$MATH_EXE" "$MATH_PIN" "$USERS_EXE" "$USERS_PIN" "$STUDIO_EXE" "$STUDIO_PIN"
@@ -75,16 +75,16 @@ and the generated sources. It exercises the Math domain-error and batch
 paths, named Users DTOs and semantic scalars, and the Studio recipe's typed
 SQLite rows, PNG resizing, and resource closing.
 
-To exercise the image pipeline with Lite, generate `LINK_LITE_STUDIO` with
-`cargo link recipe recipes/workbench.toml client --lite`, pass the pinned
+To exercise the image pipeline with Lite, generate `PREBIND_LITE_STUDIO` with
+`cargo prebind recipe recipes/workbench.toml client --lite`, pass the pinned
 [composed provider](recipes.md#compose-a-media-or-workbench-provider) instead
 of the default Studio executable, and add `--features composed` to `cargo run`.
 
 ## Generate only the methods you need
 
 ```sh
-cargo link generate target/lite-math.json --lite --methods add,lookup > target/math-small.rs
-cargo link recipe recipes/workbench.toml client --lite --methods db_query,image_pipeline > target/workbench-small.rs
+cargo prebind generate target/lite-math.json --lite --methods add,lookup > target/math-small.rs
+cargo prebind recipe recipes/workbench.toml client --lite --methods db_query,image_pipeline > target/workbench-small.rs
 ```
 
 Selection removes unused methods and types from the generated client before
@@ -100,7 +100,7 @@ Omit `--lite` for standard Rust bindings with the same selection.
 
 ## Client API and limits
 
-- Resolve an AOT client with `ApiClient::resolve(link::Runtime::spawn(path,
+- Resolve an AOT client with `ApiClient::resolve(prebind::Runtime::spawn(path,
   pin, timeout)?)?`. The runtime verifies the whole hello and matches all
   required structural signatures, allowing additional provider methods.
   Method IDs are cached for that process session.

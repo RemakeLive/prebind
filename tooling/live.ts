@@ -33,7 +33,7 @@ async function main() {
   let host: ReturnType<typeof launch> | undefined;
 
   async function buildProvider(): Promise<Artifact> {
-    const builder = Bun.spawn([cargo, "link-build", "--manifest-path", manifest, "--bin", "live-v1"], {
+    const builder = Bun.spawn([cargo, "prebind-build", "--manifest-path", manifest, "--bin", "live-v1"], {
       cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "inherit",
     });
     const [status, report] = await Promise.all([builder.exited, new Response(builder.stdout).text()]);
@@ -96,7 +96,7 @@ async function main() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   try {
-    const build = Bun.spawn([cargo, "build", "--locked", "-j2", "-p", "link-live-example", "--bin", "live-host"], {
+    const build = Bun.spawn([cargo, "build", "--locked", "-j2", "-p", "prebind-live-example", "--bin", "live-host"], {
       cwd: root, env: { ...env, CARGO_TARGET_DIR: target }, stdin: "ignore", stdout: "inherit", stderr: "inherit",
     });
     if (await build.exited !== 0) throw new Error("host build failed");

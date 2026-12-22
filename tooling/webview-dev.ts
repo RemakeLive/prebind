@@ -105,7 +105,7 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
     try {
       writeFileSync(stopFile, "");
     } catch (error) {
-      console.error(`link-dev: could not request graceful close: ${error}`);
+      console.error(`prebind-dev: could not request graceful close: ${error}`);
       host.child.kill();
     }
   }
@@ -180,7 +180,7 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
         candidate = undefined;
       }
     } catch (error) {
-      console.error(`link-dev: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`prebind-dev: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (candidate) rmSync(candidate, { force: true });
     }
@@ -217,7 +217,7 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
     task = undefined;
     if (exitCode !== undefined) return;
     if (status !== 0) {
-      console.error("link-dev: host build failed; keeping the last window");
+      console.error("prebind-dev: host build failed; keeping the last window");
       return;
     }
     if (state().host !== snapshot.host) return;
@@ -225,7 +225,7 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
     try {
       copyFileSync(join(hostTarget, "debug", `webview-app${suffix}`), executable);
     } catch (error) {
-      console.error(`link-dev: could not stage the new host; keeping the last window: ${error}`);
+      console.error(`prebind-dev: could not stage the new host; keeping the last window: ${error}`);
       return;
     }
     await closeHost();
@@ -258,7 +258,7 @@ export async function dev({ root, cargo, env, authorization }: Options): Promise
         const currentNative = nativeKey();
         if (lastNative !== currentNative) {
           lastNative = currentNative;
-          console.error("link-dev: native source changed; rerun `bun run webview:prepare` and restart dev to load it");
+          console.error("prebind-dev: native source changed; rerun `bun run webview:prepare` and restart dev to load it");
         }
       }
       const snapshot = state();

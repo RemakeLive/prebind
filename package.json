@@ -1,5 +1,5 @@
 {
-  "name": "linux-link-tooling",
+  "name": "prebind-tooling",
   "private": true,
   "scripts": {
     "dev": "bun tooling/webview.ts dev",

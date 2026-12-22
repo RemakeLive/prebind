@@ -24,7 +24,7 @@ const build = [cargo, "build", "--locked", "--offline", "--message-format=json"]
 const initial = run(build);
 const libs = initial.out.split("\n").flatMap(line => JSON.parse(line).filenames ?? [])
   .filter((name: string) => name.endsWith(".rlib"));
-const link = libs.find(path => path.endsWith(".rlib") && path.includes("/liblink_lite-"));
+const link = libs.find(path => path.endsWith(".rlib") && path.includes("/libprebind_lite-"));
 if (!link || libs.length !== 2) throw Error("expected Micro dependency closure");
 const source = readFileSync(`${cwd}/src/main.rs`, "utf8");
 const times = { cargo: [] as number[], rustc: [] as number[] };
@@ -33,7 +33,7 @@ for (let i = 0; i < 6; i++) {
   for (const direct of [i % 2 === 0, i % 2 !== 0]) {
     const exe = direct ? "./direct" : "./target/debug/iteration";
     const cmd = direct ? [rustc, "--edition=2021", "--crate-name=iteration", "-Cdebuginfo=2",
-      "-Cincremental=inc", "--extern", `link=${link}`, ...libs.map(path => `-Ldependency=${dirname(path)}`),
+      "-Cincremental=inc", "--extern", `prebind=${link}`, ...libs.map(path => `-Ldependency=${dirname(path)}`),
       "src/main.rs", "-o", exe] : build;
     const { ms } = run(cmd);
     if (run([exe, resolve(provider), pin]).out !== String(i + 31)) throw Error("incorrect result");

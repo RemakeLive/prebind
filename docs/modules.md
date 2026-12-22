@@ -1,6 +1,6 @@
 # Modular Rust reload
 
-[`link_live::modules::Modules<R>`](../crates/link-live/src/modules.rs) owns a
+[`prebind_live::modules::Modules<R>`](../crates/prebind-live/src/modules.rs) owns a
 named set of pinned `LiveHost`s and one application-owned `R`. Use `start`
 to add a module, `command` and `view` to interact with it, and `snapshot`
 to read its last confirmed state. `reload` validates a candidate and
@@ -24,8 +24,8 @@ process to the new one.
 From the checkout root, with Cargo dependencies cached:
 
 ```sh
-cargo link dev modules examples/live/modules.toml --once
-cargo link dev modules examples/live/modules.toml
+cargo prebind dev modules examples/live/modules.toml --once
+cargo prebind dev modules examples/live/modules.toml
 ```
 
 `--once` builds, stages, checks and starts every configured module, prints
@@ -52,27 +52,27 @@ Builds run one at a time on a background worker. `status`, `view`, and
 `command` keep using the active generation while Cargo builds its replacement.
 `quit` and stdin EOF close the live children and wait for any active Cargo
 job to finish and be reaped; its result is discarded. They do not terminate
-arbitrary build scripts. The existing `cargo link dev live` remains separate.
+arbitrary build scripts. The existing `cargo prebind dev live` remains separate.
 
 ## Keep a Lite or Micro host running
 
-`link_lite::dev::Modules` runs the existing watcher as a pinned child over
+`prebind_lite::dev::Modules` runs the existing watcher as a pinned child over
 private stdio (`dev modules SPEC.toml --stdio`). Build the watcher from
-a trusted checkout with `cargo build --offline --locked -p link-builder`,
+a trusted checkout with `cargo build --offline --locked -p prebind-builder`,
 and use its independently verified executable SHA-256 when starting it.
 For a runnable example, add this dependency to a Rust binary crate,
 adjusting the path to your checkout:
 
 ```toml
 [dependencies]
-link-lite = { path = "/path/to/linux-link/crates/link-lite", default-features = false, features = ["micro"] }
+prebind-lite = { path = "/path/to/prebind/crates/prebind-lite", default-features = false, features = ["micro"] }
 ```
 
 Use this `main.rs` and run the host with the builder path, its SHA-256 pin,
 and the checkout root as arguments:
 
 ```rust
-use link_lite::dev::Modules;
+use prebind_lite::dev::Modules;
 use std::{io, path::Path, time::Duration};
 
 fn main() -> io::Result<()> {
@@ -167,9 +167,9 @@ it; dropping the session also closes stdin without waiting.
 ## Opt in to reuse local builds across sessions
 
 ```sh
-export LINK_CACHE_DIR="$HOME/.cache/link"
-cargo link dev modules examples/live/modules.toml --persistent --once
-cargo link dev modules examples/live/modules.toml --persistent
+export PREBIND_CACHE_DIR="$HOME/.cache/prebind"
+cargo prebind dev modules examples/live/modules.toml --persistent --once
+cargo prebind dev modules examples/live/modules.toml --persistent
 ```
 
 The optional cache uses the [per-user cache location](distribution.md#reuse-a-pinned-provider-offline)

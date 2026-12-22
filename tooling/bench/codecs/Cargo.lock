@@ -185,7 +185,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-codec-timing"
+name = "prebind-codec-timing"
 version = "0.1.0"
 dependencies = [
  "bincode",

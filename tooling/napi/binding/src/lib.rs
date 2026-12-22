@@ -11,17 +11,17 @@ use napi_derive::napi;
 
 #[napi]
 pub fn basename(path: String) -> Option<String> {
-    linux_link::path::basename(Path::new(&path)).map(|name| name.to_str().unwrap().to_owned())
+    prebind_util::path::basename(Path::new(&path)).map(|name| name.to_str().unwrap().to_owned())
 }
 
 #[napi]
 pub fn basenames(paths: Vec<String>) -> Vec<Option<String>> {
-    linux_link::path::basenames(&paths)
+    prebind_util::path::basenames(&paths)
 }
 
 #[napi]
 pub fn basenames_json(input: String) -> Result<String> {
-    linux_link::basenames_json(&input)
+    prebind_util::basenames_json(&input)
         .map_err(|error| Error::new(Status::InvalidArg, error.to_string()))
 }
 
@@ -84,7 +84,7 @@ impl Reader {
         let file = file
             .as_ref()
             .ok_or_else(|| Error::new(Status::GenericFailure, "Reader is closed"))?;
-        let count = linux_link::fs::read_at(file, &mut buffer, offset).map_err(io_error)?;
+        let count = prebind_util::fs::read_at(file, &mut buffer, offset).map_err(io_error)?;
         u32::try_from(count)
             .map_err(|_| Error::new(Status::GenericFailure, "Read count exceeds u32"))
     }

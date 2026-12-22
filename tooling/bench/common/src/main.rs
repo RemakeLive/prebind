@@ -5,10 +5,10 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use link::{Bytes, Result, Runtime};
-use link_catalog::CatalogClient;
+use prebind::{Bytes, Result, Runtime};
+use prebind_catalog::CatalogClient;
 
-#[link::library(name = "catalog", version = 1)]
+#[prebind::library(name = "catalog", version = 1)]
 pub trait Decimal {
     fn sha256(&mut self, bytes: Vec<u8>) -> Result<Vec<u8>>;
     fn base64_encode(&mut self, bytes: Vec<u8>) -> Result<String>;
@@ -110,7 +110,7 @@ fn main() -> Result<()> {
     match mode.as_str() {
         "legacy" => measure_decimal(dir, DecimalClient::resolve(runtime()?)?),
         "ipc" => measure!(dir, CatalogClient::resolve(runtime()?)?, false),
-        "direct" => measure!(dir, link_common::direct(), true),
+        "direct" => measure!(dir, prebind_common::direct(), true),
         _ => Err(io::Error::other("invalid mode")),
     }
 }

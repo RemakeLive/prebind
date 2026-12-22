@@ -178,17 +178,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91d3c7928816ab9ebef4682f0ade7e64c74f0ecd50428cef4eeaa5aa62155307"
 
 [[package]]
-name = "linux-link"
+name = "prebind-util"
 version = "0.1.0"
 dependencies = [
  "jzon-rs",
 ]
 
 [[package]]
-name = "linux-link-bun"
+name = "prebind-bun"
 version = "0.1.0"
 dependencies = [
- "linux-link",
+ "prebind-util",
  "napi",
  "napi-build",
  "napi-derive",

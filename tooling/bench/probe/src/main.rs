@@ -1,12 +1,12 @@
-#![cfg_attr(not(feature = "link-native"), forbid(unsafe_code))]
+#![cfg_attr(not(feature = "prebind-native"), forbid(unsafe_code))]
 
 use std::hint::black_box;
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use link::{Bytes, Result, Runtime};
-use link_typed_example::{Identity, ProbeClient, ProbeDirect, ProbeService};
+use prebind::{Bytes, Result, Runtime};
+use prebind_typed_example::{Identity, ProbeClient, ProbeDirect, ProbeService};
 
 fn sample<T>(name: &str, calls: u32, mut f: impl FnMut() -> Result<T>) -> Result<()> {
     for _ in 0..20 {
@@ -71,11 +71,11 @@ fn main() -> io::Result<()> {
             println!("startup,0,1,{}", start.elapsed().as_nanos());
             probe!(api, 1u32);
         }
-        #[cfg(feature = "link-native")]
+        #[cfg(feature = "prebind-native")]
         [mode, path, pin] if mode == "--trust-native-probe" => {
             // SAFETY: Opt in only with the locally audited, immutable probe built
             // from examples/native, not a library discovered by the runner.
-            let rt = unsafe { link_native::load(Path::new(path), pin)? };
+            let rt = unsafe { prebind_native::load(Path::new(path), pin)? };
             let api = ProbeClient::resolve(rt)?;
             println!("startup,0,1,{}", start.elapsed().as_nanos());
             probe!(api, 1u32);

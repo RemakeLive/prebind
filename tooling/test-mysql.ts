@@ -63,7 +63,7 @@ try {
     cwd: root,
     env: {
       ...process.env,
-      LINK_GATEWAY_DB_MYSQL_FIXTURE: `mysql://fixture:${password}@127.0.0.1:${port}/linkfixture`,
+      PREBIND_GATEWAY_DB_MYSQL_FIXTURE: `mysql://fixture:${password}@127.0.0.1:${port}/linkfixture`,
     },
     stdin: "ignore",
     stdout: "pipe",

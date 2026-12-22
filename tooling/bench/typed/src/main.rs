@@ -5,9 +5,9 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use link::Runtime;
-use link_catalog::CatalogClient;
-use linux_link::path;
+use prebind::Runtime;
+use prebind_catalog::CatalogClient;
+use prebind_util::path;
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -32,8 +32,8 @@ fn main() -> io::Result<()> {
         assert_eq!(
             client
                 .runtime_mut()
-                .call("path_basenames", link::json!({"paths":paths}))?,
-            link::json!(expected)
+                .call("path_basenames", prebind::json!({"paths":paths}))?,
+            prebind::json!(expected)
         );
         let mut modes = ["direct", "typed", "dynamic"];
         for round in 0..=12 {
@@ -52,7 +52,7 @@ fn main() -> io::Result<()> {
                         _ => {
                             black_box(client.runtime_mut().call(
                                 "path_basenames",
-                                link::json!({"paths":black_box(&paths)}),
+                                prebind::json!({"paths":black_box(&paths)}),
                             )?);
                         }
                     }

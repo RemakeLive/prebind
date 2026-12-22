@@ -1,5 +1,5 @@
 [package]
-name = "link-timing"
+name = "prebind-timing"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -7,6 +7,6 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-catalog = { path = "../../../crates/link-catalog" }
-linux-link = { path = "../../.." }
+prebind = { path = "../../../crates/prebind" }
+prebind-catalog = { path = "../../../crates/prebind-catalog" }
+prebind-util = { path = "../../.." }

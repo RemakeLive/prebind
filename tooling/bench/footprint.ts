@@ -41,7 +41,7 @@ for (const mode of ["micro", "lite", "standard", "direct"]) {
   const buildKiB = await measure([cargo, "build", "--locked", "--offline", "-j2"], cwd, target);
   const app = join(target, "debug", mode);
   const launchKiB = await measure([app], cwd, target);
-  const providers = mode === "direct" ? [] : JSON.parse(readFileSync(join(cwd, ".link/link.lock"), "utf8")).index.entries;
-  const providerBytes = providers.map((p: { path: string }) => statSync(join(cwd, ".link", p.path)).size);
+  const providers = mode === "direct" ? [] : JSON.parse(readFileSync(join(cwd, ".prebind/prebind.lock"), "utf8")).index.entries;
+  const providerBytes = providers.map((p: { path: string }) => statSync(join(cwd, ".prebind", p.path)).size);
   console.error(JSON.stringify({ mode, buildKiB, launchKiB, appBytes: statSync(app).size, providerBytes }));
 }

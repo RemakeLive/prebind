@@ -41,7 +41,7 @@ if (path || pin) {
   assert(path && pin);
   mkdirSync(dir);
   writeFileSync(join(dir, "pin.txt"), `${pin}\n`);
-  const exe = "link-resource-timing" + (process.platform === "win32" ? ".exe" : "");
+  const exe = "prebind-resource-timing" + (process.platform === "win32" ? ".exe" : "");
   for (let i = 0; i < 4; i++) {
     for (const mode of i % 2 ? ["bun", "ipc"] : ["ipc", "bun"]) {
       const cmd = mode === "ipc" ? [join(import.meta.dir, "resources/target/release", exe), path, pin]

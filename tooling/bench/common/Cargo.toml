@@ -7,6 +7,6 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-catalog = { path = "../../../crates/link-catalog" }
-link-common = { path = "../../../crates/link-common" }
+prebind = { path = "../../../crates/prebind" }
+prebind-catalog = { path = "../../../crates/prebind-catalog" }
+prebind-common = { path = "../../../crates/prebind-common" }

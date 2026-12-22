@@ -1,24 +1,24 @@
 # Wrap a Rust crate
 
-`cargo link wrap` inspects Rust declarations and emits a reviewable provider,
+`cargo prebind wrap` inspects Rust declarations and emits a reviewable provider,
 standard client and Lite client. It does not compile or execute the source,
 expand macros, or contact the network.
 
 ```sh
-# From the Link checkout, use the reviewed regex 1.12.3 adapter.
-cargo link wrap regex --out /absolute/path/regex-link
+# From the Prebind checkout, use the reviewed regex 1.12.3 adapter.
+cargo prebind wrap regex --out /absolute/path/regex-prebind
 
 # Inspect a locked local package, including declared public modules.
-cargo link wrap /absolute/path/source/Cargo.toml --out /absolute/path/source-link
+cargo prebind wrap /absolute/path/source/Cargo.toml --out /absolute/path/source-prebind
 
 # Resolve explicitly enabled features for a locked local package.
-cargo link wrap /absolute/path/source/Cargo.toml --features codec,small
+cargo prebind wrap /absolute/path/source/Cargo.toml --features codec,small
 
 # Select one enabled direct dependency (package name or Cargo alias).
-cargo link wrap library-name --manifest-path /absolute/path/project/Cargo.toml
+cargo prebind wrap library-name --manifest-path /absolute/path/project/Cargo.toml
 
 # Specialize one unconstrained, owned type parameter on a free function.
-cargo link wrap /absolute/path/source/Cargo.toml --specialize 'math::echo=Vec<u64>'
+cargo prebind wrap /absolute/path/source/Cargo.toml --specialize 'math::echo=Vec<u64>'
 ```
 
 The output directory must not exist. Cargo metadata runs offline and with
@@ -43,18 +43,18 @@ predicates total per item. All stacked gates must be true, and every
 predicate must be supported even in a branch that cannot affect the
 result. Target predicates, `cfg_attr`, conditional struct fields or enum
 variants, and conditional `--stream`/`--events` functions remain
-unsupported. Link does not expand macros or evaluate code. Rerun wrapping
+unsupported. Prebind does not expand macros or evaluate code. Rerun wrapping
 if the resolved feature set changes.
 
 For an explicit local manifest, opt into public async free functions by
 name (repeat `--async` for each, up to 64):
 
 ```sh
-cargo link wrap /absolute/path/source/Cargo.toml --async fetch --async math::add
+cargo prebind wrap /absolute/path/source/Cargo.toml --async fetch --async math::add
 ```
 
 The generated provider uses a new current-thread Tokio runtime per selected
-call. Clients still make ordinary synchronous Link calls and acquire no
+call. Clients still make ordinary synchronous Prebind calls and acquire no
 Tokio dependency from wrapping. The provider's two-second timeout is
 cooperative: it can drop a yielding future, but it cannot interrupt
 blocking work or undo effects already committed. The adapter introduces no
@@ -66,7 +66,7 @@ For an explicit local manifest, repeat `--stream PATH` or `--events PATH`
 to select up to 64 functions of each kind:
 
 ```sh
-cargo link wrap /absolute/path/source/Cargo.toml \
+cargo prebind wrap /absolute/path/source/Cargo.toml \
   --stream math::sequence --events progress::report
 ```
 
@@ -98,7 +98,7 @@ including the root, with at most 32 field occurrences across the expanded
 type. Nested fields count toward the limit, and each use of a repeated
 record counts separately. Recursive types are not supported. Generated
 bindings preserve each record's name, documentation, and field order, and
-expose `Vec<u8>` as `link::Bytes`, not as a list of integers. The byte
+expose `Vec<u8>` as `prebind::Bytes`, not as a list of integers. The byte
 budget sums UTF-8 string bytes, raw bytes, one byte per `Option` (plus its
 present value), and each scalar's fixed byte width (one byte for `bool`)
 across all leaf fields of the active value, not serialization overhead.
@@ -111,7 +111,7 @@ conflicts with another adapter for the same path.
 ## Analyze without generating files
 
 ```sh
-cargo link wrap analyze /absolute/path/source/Cargo.toml \
+cargo prebind wrap analyze /absolute/path/source/Cargo.toml \
   --rustdoc-json /absolute/path/prebuilt.json --stream math::sequence
 ```
 
@@ -121,12 +121,12 @@ resource and type names, and the source compatibility report. Optional
 pre-generated Rustdoc JSON (up to 16 MiB) adds a sorted inventory of
 reachable public local modules, functions, structs, enums and traits,
 plus the overlap and differences between its free functions and the
-wrapper's. Link checks the library name and does not follow re-exports,
+wrapper's. Prebind checks the library name and does not follow re-exports,
 invoke Rustdoc, or use the JSON to generate adapters. The inventory is
 diagnostic, not proof that the document matches the current source.
 
 When `--contract-name` is supplied, the analysis report and the generated
-`Link.toml` record `contract_name` separately from the original package name.
+`Prebind.toml` record `contract_name` separately from the original package name.
 
 Public nongeneric aliases over supported owned types retain their names in
 generated bindings. An explicit rename such as
@@ -135,22 +135,22 @@ supported public type in a scanned module. Unknown imports, glob reexports,
 recursive aliases, and name collisions are not resolved.
 
 Review `compatibility.json` and the original implementation, then inspect
-`provider.rs` and `contract.json`. `Link.toml` identifies the selected source
+`provider.rs` and `contract.json`. `Prebind.toml` identifies the selected source
 and features; it is provenance, not a trusted provider catalog or a pin.
 The wrapper builds separately and pins the selected dependency version
 exactly. Review and create its own dependency lockfile offline before
 building:
 
 ```sh
-cd /absolute/path/regex-link
+cd /absolute/path/regex-prebind
 cargo generate-lockfile --offline
 cargo build --locked --offline -j2
 # After reviewing the built provider, authorize its exact executable SHA-256:
-cargo link test contract.json target/debug/regex-link SHA256
+cargo prebind test contract.json target/debug/regex-prebind SHA256
 ```
 
-Run the last command from the Link checkout with absolute wrapper paths if
-`cargo-link` is not installed. Building the wrapper can execute the source
+Run the last command from the Prebind checkout with absolute wrapper paths if
+`cargo-prebind` is not installed. Building the wrapper can execute the source
 crate's build scripts and procedural macros. Running it gives the provider
 the caller's OS permissions. Static inspection is not a safety audit or
 sandbox.
@@ -159,7 +159,7 @@ The provider includes `client.rs` for its generated service definitions.
 Use that file with the normal SDK or `client-lite.rs` with the
 [Lite SDK](lite.md). The reviewed Regex subset exposes `Regex::new`,
 `is_match`, `find`, and `close`. `new` returns a typed compilation outcome
-inside the Link call result; `find` copies the match text instead of
+inside the Prebind call result; `find` copies the match text instead of
 exporting Rust's borrowed match type.
 
 ## Install a local wrapper into Micro
@@ -169,28 +169,28 @@ example, suppose a local Cargo package named `stream-source` exposes a
 supported `records` iterator. Wrap and build it separately:
 
 ```sh
-cargo link wrap /absolute/path/stream-source/Cargo.toml \
-  --contract-name stream_source --stream records --out /absolute/path/stream-source-link
-cargo generate-lockfile --offline --manifest-path /absolute/path/stream-source-link/Cargo.toml
-cargo build --offline --locked -j2 --manifest-path /absolute/path/stream-source-link/Cargo.toml
+cargo prebind wrap /absolute/path/stream-source/Cargo.toml \
+  --contract-name stream_source --stream records --out /absolute/path/stream-source-prebind
+cargo generate-lockfile --offline --manifest-path /absolute/path/stream-source-prebind/Cargo.toml
+cargo build --offline --locked -j2 --manifest-path /absolute/path/stream-source-prebind/Cargo.toml
 ```
 
 Review the generated `contract.json` and authorize the exact built
 executable's SHA-256 through a trusted channel or a reviewed local build.
-Use the contract's `name` for `cargo link add`; it must be a lowercase
+Use the contract's `name` for `cargo prebind add`; it must be a lowercase
 Rust module identifier such as `stream_source`, not `stream-source` or
 the wrapper executable's name. A digest supplied with an untrusted download
 does not authorize it.
 
 ```sh
-cargo link new microapp --profile micro --lean
+cargo prebind new microapp --profile micro --lean
 cd microapp
-cargo link add stream_source \
-  --contract /absolute/path/stream-source-link/contract.json \
-  --provider /absolute/path/stream-source-link/target/debug/stream-source-link \
+cargo prebind add stream_source \
+  --contract /absolute/path/stream-source-prebind/contract.json \
+  --provider /absolute/path/stream-source-prebind/target/debug/stream-source-prebind \
   --sha256 "$PROVIDER_SHA256"
-cargo link install
-cargo link check
+cargo prebind install
+cargo prebind check
 ```
 
 Add `.exe` to the provider executable path on Windows. In the Micro app,
@@ -198,9 +198,9 @@ include the installed modules instead of copying `client-lite.rs` or
 adding the original crate as a Cargo dependency:
 
 ```rust
-include!("../.link/modules.rs");
+include!("../.prebind/modules.rs");
 
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     stream_source::with(|api| {
         let mut records = stream_source::RecordsStream::open(api)?;
         while let Some(record) = records.next()? {
@@ -211,7 +211,7 @@ fn main() -> link::Result<()> {
 }
 ```
 
-Use `cargo link package --out /absolute/path/bundle`, then retain its
+Use `cargo prebind package --out /absolute/path/bundle`, then retain its
 printed `index_sha256` to [verify the package after relocating it](package.md).
 The package carries the verified provider and installed generation; it
 does not need the wrapper's source, original build output, or install
@@ -223,7 +223,7 @@ cache at runtime.
   values, tuples, fixed arrays and qualified `BTreeMap<String, T>`.
   Top-level `&str` and `&[u8]` arguments borrow on the provider side;
   corresponding returned borrows are copied. `Vec<u8>` is a compact
-  `link::Bytes` value, not an array of integers.
+  `prebind::Bytes` value, not an array of integers.
 - Public named-field owned DTOs and closed public enums with supported
   payloads. Supported `Result<T, E>` errors are public enums and remain
   typed domain outcomes rather than transport failures.
@@ -241,5 +241,5 @@ unselected opaque iterators, unsupported borrows and unspecialized generics need
 adapters. Its compatibility report describes what was skipped or could
 not be lowered. Known Regex projections are versioned exceptions, not a
 general reexport or lifetime resolver. Name collisions fail the command
-rather than silently dropping an operation. Use `cargo link explain LINK-E108`
+rather than silently dropping an operation. Use `cargo prebind explain PREBIND-E108`
 for the wrapper diagnostic.

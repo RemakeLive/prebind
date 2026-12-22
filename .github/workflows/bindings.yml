@@ -102,9 +102,9 @@ jobs:
           }
       - run: forge test --fast -j ${{ inputs.test_threads }} --workspace --locked --no-fail-fast --retries 1 --timeout 300 --junit target/junit.xml --power max
       - run: forge test --doc --workspace --locked --power max
-      - run: forge test -p link --locked --features windows-isolation --test isolation --power max
-      - run: forge test --locked -p link-lite --no-default-features --features micro --power max
-      - run: forge test --offline --locked -p link-lite --no-default-features --features micro,fast-pin --power max
+      - run: forge test -p prebind --locked --features windows-isolation --test isolation --power max
+      - run: forge test --locked -p prebind-lite --no-default-features --features micro --power max
+      - run: forge test --offline --locked -p prebind-lite --no-default-features --features micro,fast-pin --power max
       - name: Upload the fast-test report
         if: always()
         uses: actions/upload-artifact@v4
@@ -154,7 +154,7 @@ jobs:
       - name: Build and exercise a local provider
         shell: pwsh
         run: |
-          $report = @(cargo link-build)
+          $report = @(cargo prebind-build)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report | Write-Output
           $artifact = @($report | Where-Object { $_.StartsWith('artifact=') })
@@ -164,39 +164,39 @@ jobs:
           }
           $path = $artifact[0].Substring(9)
           $digest = $pin[0].Substring(7)
-          cargo link-verify $path $digest
+          cargo prebind-verify $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo link-inspect $path $digest > target/catalog.json
+          cargo prebind-inspect $path $digest > target/catalog.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = 'target/generated-consumer'
           Copy-Item -Recurse examples/imported $consumer
-          cargo link-import target/catalog.json Imported > "$consumer/src/imported.rs"
+          cargo prebind-import target/catalog.json Imported > "$consumer/src/imported.rs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo link-demo $path $digest
+          cargo prebind-demo $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           forge run --locked --offline --power max --manifest-path "$consumer/Cargo.toml" -- $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:LINK_INSTALL_TEST_PATH = $path
-          $env:LINK_INSTALL_TEST_SHA256 = $digest
-          forge test --locked --power max -p link-builder --test install -- --ignored
+          $env:PREBIND_INSTALL_TEST_PATH = $path
+          $env:PREBIND_INSTALL_TEST_SHA256 = $digest
+          forge test --locked --power max -p prebind-builder --test install -- --ignored
           exit $LASTEXITCODE
       - name: Exercise the pinned native and IPC probe
         shell: pwsh
         run: |
-          forge build --release --locked --power max -p link-native-example
+          forge build --release --locked --power max -p prebind-native-example
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          forge build --release --locked --power max -p link-typed-example --bin link-probe
+          forge build --release --locked --power max -p prebind-typed-example --bin prebind-probe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:RUNNER_OS -eq "Windows") {
-            $env:LINK_NATIVE_TEST_PATH = (Resolve-Path target/release/link_native_example.dll).Path
-            $env:LINK_IPC_TEST_PATH = (Resolve-Path target/release/link-probe.exe).Path
+            $env:PREBIND_NATIVE_TEST_PATH = (Resolve-Path target/release/prebind_native_example.dll).Path
+            $env:PREBIND_IPC_TEST_PATH = (Resolve-Path target/release/prebind-probe.exe).Path
           } else {
-            $env:LINK_NATIVE_TEST_PATH = (Resolve-Path target/release/liblink_native_example.so).Path
-            $env:LINK_IPC_TEST_PATH = (Resolve-Path target/release/link-probe).Path
+            $env:PREBIND_NATIVE_TEST_PATH = (Resolve-Path target/release/libprebind_native_example.so).Path
+            $env:PREBIND_IPC_TEST_PATH = (Resolve-Path target/release/prebind-probe).Path
           }
-          $env:LINK_NATIVE_TEST_SHA256 = (Get-FileHash $env:LINK_NATIVE_TEST_PATH -Algorithm SHA256).Hash
-          $env:LINK_IPC_TEST_SHA256 = (Get-FileHash $env:LINK_IPC_TEST_PATH -Algorithm SHA256).Hash
-          forge test --locked --power max -p link-native-example --test pinned_probe -- --ignored
+          $env:PREBIND_NATIVE_TEST_SHA256 = (Get-FileHash $env:PREBIND_NATIVE_TEST_PATH -Algorithm SHA256).Hash
+          $env:PREBIND_IPC_TEST_SHA256 = (Get-FileHash $env:PREBIND_IPC_TEST_PATH -Algorithm SHA256).Hash
+          forge test --locked --power max -p prebind-native-example --test pinned_probe -- --ignored
           exit $LASTEXITCODE
       - name: Exercise the standalone resources provider and client
         shell: pwsh
@@ -204,7 +204,7 @@ jobs:
           $provider = 'examples/resources/provider/Cargo.toml'
           forge test --manifest-path $provider --locked --power max
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $report = @(cargo link build --manifest-path $provider)
+          $report = @(cargo prebind build --manifest-path $provider)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report | Write-Output
           $artifact = @($report | Where-Object { $_.StartsWith('artifact=') })
@@ -230,9 +230,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "${{ matrix.rust }}" --profile minimal --no-self-update
-      - run: cargo +${{ matrix.rust }} test --locked -j2 -p link -p link-codegen --lib --test versioning
-      - run: cargo +${{ matrix.rust }} test --locked -j2 -p link-portable-example --test supervisor
-      - run: cargo +${{ matrix.rust }} test --locked -j2 -p link-lite --no-default-features --features micro
+      - run: cargo +${{ matrix.rust }} test --locked -j2 -p prebind -p prebind-codegen --lib --test versioning
+      - run: cargo +${{ matrix.rust }} test --locked -j2 -p prebind-portable-example --test supervisor
+      - run: cargo +${{ matrix.rust }} test --locked -j2 -p prebind-lite --no-default-features --features micro
 
   sdk-cost:
     runs-on: ubuntu-latest
@@ -245,14 +245,14 @@ jobs:
         run: |
           cargo fetch --locked --manifest-path tooling/bench/client/Cargo.toml
           cargo fetch --locked --manifest-path tooling/bench/client-lite/Cargo.toml
-          cargo build --locked -j2 --release -p link-builder -p link-portable-example --bin link-builder --bin link-exported-math
+          cargo build --locked -j2 --release -p prebind-builder -p prebind-portable-example --bin prebind-builder --bin prebind-exported-math
       - name: Capture and gate matched offline pairs
         env:
           CARGO_NET_OFFLINE: "true"
         run: |
           set -euo pipefail
-          cli=target/release/link-builder
-          provider="$PWD/target/release/link-exported-math"
+          cli=target/release/prebind-builder
+          provider="$PWD/target/release/prebind-exported-math"
           pin=$(sha256sum "$provider" | cut -d' ' -f1)
           rustc -vV
           cargo -V

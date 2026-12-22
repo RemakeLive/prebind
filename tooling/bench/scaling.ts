@@ -7,7 +7,7 @@ if (!sdk || !provider || !/^[a-f0-9]{64}$/.test(pin ?? "") || extra.length)
   throw Error("usage: bun tooling/bench/scaling.ts SDK_DIR MATH_PROVIDER SHA256");
 const root = mkdtempSync(resolve("target/scaling-"));
 const ext = process.platform === "win32" ? ".exe" : "";
-const cli = resolve(sdk, `bin/cargo-link${ext}`);
+const cli = resolve(sdk, `bin/cargo-prebind${ext}`);
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", CARGO_INCREMENTAL: "1",
   CARGO_PROFILE_DEV_DEBUG: "0", RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "" };
 function run(cwd: string, args: string[]) {
@@ -16,10 +16,10 @@ function run(cwd: string, args: string[]) {
   if (!p.success) throw Error(`${args[0]}: ${p.stderr.toString()}`);
   return { ms: performance.now() - start, text: p.stdout.toString().trim() };
 }
-run(root, [cli, "link", "verify", resolve(provider), pin]);
+run(root, [cli, "prebind", "verify", resolve(provider), pin]);
 const contract = `${root}/math.json`;
-writeFileSync(contract, run(root, [cli, "link", "export", resolve("examples/portable/src/math.rs"), "Math", "1.0.0"]).text);
-const client = run(root, [cli, "link", "generate", contract, "--lite"]).text;
+writeFileSync(contract, run(root, [cli, "prebind", "export", resolve("examples/portable/src/math.rs"), "Math", "1.0.0"]).text);
+const client = run(root, [cli, "prebind", "generate", contract, "--lite"]).text;
 const cargo = run(root, ["rustup", "which", "cargo"]).text;
 const counts = [1, 5, 10, 25, 50, 100];
 const samples = [];
@@ -32,17 +32,17 @@ version = "0.1.0"
 edition = "2021"
 [workspace]
 [dependencies]
-link = { package = "link-lite", path = ${JSON.stringify(resolve(sdk, "crates/link-lite"))}, default-features = false, features = ["micro"] }
+prebind = { package = "prebind-lite", path = ${JSON.stringify(resolve(sdk, "crates/prebind-lite"))}, default-features = false, features = ["micro"] }
 `);
   const ids = Array.from({ length: n }, (_, i) => i);
   for (const i of ids) writeFileSync(`${cwd}/src/api${i}.rs`, client);
   function edit(value: number) {
     writeFileSync(`${cwd}/src/main.rs`, `#![allow(dead_code)]
 ${ids.map(i => `mod api${i};`).join("\n")}
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let path = std::env::args_os().nth(1).unwrap();
     let mut total = 0u64;
-    let open = || link::Runtime::spawn(std::path::Path::new(&path), "${pin}", std::time::Duration::from_secs(5));
+    let open = || prebind::Runtime::spawn(std::path::Path::new(&path), "${pin}", std::time::Duration::from_secs(5));
     ${ids.map(i => `total += api${i}::MathClient::resolve(open()?)?.add(${i}, ${value})?;`).join("\n    ")}
     println!("{total}");
     Ok(())

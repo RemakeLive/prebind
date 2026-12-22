@@ -23,7 +23,7 @@ adapters = ["sqlite@1", "json@1"]
 ```
 
 ```sh
-cargo link compose groups.toml --out target/composed
+cargo prebind compose groups.toml --out target/composed
 cd target/composed/media
 cargo generate-lockfile --offline
 cargo build --locked --offline -j2
@@ -35,10 +35,10 @@ trusted checkout. It contains a provider, `contract.json`, `client.rs`, and
 API is `Studio` in both groups. Names must be lowercase Rust module
 identifiers. Adapter versions must be allowlisted, and duplicate adapters
 within a group are rejected. Common-only groups omit the shared resource
-engines, and engine-only groups omit `link-common` as a direct dependency.
+engines, and engine-only groups omit `prebind-common` as a direct dependency.
 Composition does not build or run the providers
 and will not replace an existing output directory. Review and pin the
-built executable before using `cargo link test contract.json EXE PIN`.
+built executable before using `cargo prebind test contract.json EXE PIN`.
 
 ## Run the example
 
@@ -46,45 +46,45 @@ From the repository root, with dependencies already cached:
 
 ```sh
 mkdir -p target
-cargo link recipe recipes/studio.toml contract > target/studio.json
-cargo link recipe recipes/studio.toml client > target/studio.rs
-cargo link build --manifest-path examples/recipes/provider/Cargo.toml --bin link-studio-provider
+cargo prebind recipe recipes/studio.toml contract > target/studio.json
+cargo prebind recipe recipes/studio.toml client > target/studio.rs
+cargo prebind build --manifest-path examples/recipes/provider/Cargo.toml --bin prebind-studio-provider
 ```
 
 Review the output and independently authorize the executable pin. Replace
 `EXE` and `PIN` below with the reported `artifact=` and `sha256=`:
 
 ```sh
-cargo link test target/studio.json EXE PIN
-LINK_STUDIO_BINDINGS="$PWD/target/studio.rs" \
+cargo prebind test target/studio.json EXE PIN
+PREBIND_STUDIO_BINDINGS="$PWD/target/studio.rs" \
   cargo run --locked --offline -j2 --manifest-path examples/recipes/app/Cargo.toml -- EXE PIN
 cargo tree --locked --offline --manifest-path examples/recipes/app/Cargo.toml -e normal,build --depth 1
 ```
 
-On Windows, set `LINK_STUDIO_BINDINGS` to the absolute path in PowerShell
+On Windows, set `PREBIND_STUDIO_BINDINGS` to the absolute path in PowerShell
 before running Cargo. The app prints `studio: five typed SQLite cells, 16×12 PNG, regex=42`.
-The standalone app compiles only the `link` SDK with macros, not the
+The standalone app compiles only the `prebind` SDK with macros, not the
 generator, resource SDK, or engine crates.
 
-`cargo link recipe FILE` defaults to `contract`. The `provider` output is a
+`cargo prebind recipe FILE` defaults to `contract`. The `provider` output is a
 Rust module containing both the generated interface and its typed engine
 adapter. The example provider builds those same two pieces using
-`link_codegen::recipe`; a direct Rust app can depend on `link-studio-provider`
-and call `link_studio_provider::direct()`, which intentionally links the
+`prebind_codegen::recipe`; a direct Rust app can depend on `prebind-studio-provider`
+and call `prebind_studio_provider::direct()`, which intentionally links the
 engines. A process app uses the same traits and resource wrappers with
-`StudioClient`, resolved from a pinned `link::Runtime`. Either implements
+`StudioClient`, resolved from a pinned `prebind::Runtime`. Either implements
 `Studio`. For example:
 
 ```rust
-fn read_number(api: &mut impl studio::Studio) -> link::Result<Vec<Vec<studio::Cell>>> {
+fn read_number(api: &mut impl studio::Studio) -> prebind::Result<Vec<Vec<studio::Cell>>> {
     let mut db = studio::Database::open(api, ":memory:".into())?;
     db.query("SELECT ?1".into(), vec![studio::Cell::Integer(42)], 1)
 }
 ```
 
 Artifacts optionally describe resources by wrapper name, nominal ID,
-constructor, operations, and close function. `cargo link generate` and
-[`cargo link install`](distribution.md) preserve this metadata and generate
+constructor, operations, and close function. `cargo prebind generate` and
+[`cargo prebind install`](distribution.md) preserve this metadata and generate
 the same wrappers. Removing or changing an existing lifecycle spec is
 breaking. Each wrapper exclusively borrows the API, has consuming
 `close()` and attempts one best-effort close on drop. The underlying child
@@ -96,7 +96,7 @@ Handles are not persisted or transferred between providers.
 [`recipes/media.toml`](../recipes/media.toml) combines PNG and compression.
 [`recipes/workbench.toml`](../recipes/workbench.toml) adds compression
 (`gzip`, `gunzip`), encodings (base64, hex, URL), SHA-256, and JSON basename
-processing to the five Studio adapters. These operations reuse `link-common`.
+processing to the five Studio adapters. These operations reuse `prebind-common`.
 Both recipes also select `image-pipeline@1`, which requires explicit
 `png@1` and `compression@1` entries. No adapters are added implicitly.
 
@@ -123,21 +123,21 @@ Generate and build the Workbench example from the repository root:
 
 ```sh
 mkdir -p target
-cargo link recipe recipes/workbench.toml contract > target/workbench.json
-cargo link recipe recipes/workbench.toml client > target/workbench.rs
+cargo prebind recipe recipes/workbench.toml contract > target/workbench.json
+cargo prebind recipe recipes/workbench.toml client > target/workbench.rs
 CARGO_TARGET_DIR="$PWD/target/workbench-provider" \
   cargo build --locked --offline --release -j2 \
   --manifest-path examples/recipes/provider/Cargo.toml --features composed
 ```
 
-Select the executable at `target/workbench-provider/release/link-studio-provider`
+Select the executable at `target/workbench-provider/release/prebind-studio-provider`
 (`.exe` on Windows), authorize its pin independently, and keep the chosen
 binary in a private, immutable location. Then run:
 
 ```sh
-cargo link test target/workbench.json EXE PIN
-LINK_STUDIO_BINDINGS="$PWD/target/workbench.rs" \
-LINK_STUDIO_PROVIDER=EXE LINK_STUDIO_PIN=PIN \
+cargo prebind test target/workbench.json EXE PIN
+PREBIND_STUDIO_BINDINGS="$PWD/target/workbench.rs" \
+PREBIND_STUDIO_PROVIDER=EXE PREBIND_STUDIO_PIN=PIN \
   cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml \
   --features composed -- --smoke
 cargo run --locked --offline -j2 --manifest-path examples/studio/Cargo.toml \

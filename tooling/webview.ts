@@ -47,7 +47,7 @@ function prepare(target: string | undefined) {
   if (!host || !targetPattern.test(host)) throw new Error("rustc did not report a valid host target");
 
   const result = Bun.spawnSync(
-    [cargo, "link-build", ...(target ? [target] : []), "--manifest-path", provider],
+    [cargo, "prebind-build", ...(target ? [target] : []), "--manifest-path", provider],
     { cwd: root, env: { ...env, CARGO_TARGET_DIR: join(root, "target") }, stdin: "inherit", stderr: "inherit" },
   );
   checkExit(result, "building the local WebView provider");
@@ -55,7 +55,7 @@ function prepare(target: string | undefined) {
   const fields = new Map<string, string>();
   for (const line of report.split(/\r?\n/)) {
     const match = /^(artifact|sha256|protocol|target|size)=(.+)$/.exec(line);
-    if (!match || fields.has(match[1])) throw new Error("unexpected link-builder report");
+    if (!match || fields.has(match[1])) throw new Error("unexpected prebind-builder report");
     fields.set(match[1], match[2]);
   }
   const path = fields.get("artifact");
@@ -65,13 +65,13 @@ function prepare(target: string | undefined) {
   if (!path || !isAbsolute(path) || !sha256 || !pinPattern.test(sha256) ||
       !triple || !targetPattern.test(triple) || triple !== (target ?? host) ||
       fields.get("protocol") !== String(protocol) || !size || !/^[1-9]\d*$/.test(size)) {
-    throw new Error(`link-builder did not report a complete protocol ${protocol} executable for the requested target`);
+    throw new Error(`prebind-builder did not report a complete protocol ${protocol} executable for the requested target`);
   }
   const filename = triple.includes("-windows-") ? "webview-provider.exe" : "webview-provider";
   const expected = join(root, "dist", triple, sha256, filename);
   const info = statSync(path, { bigint: true });
   if (realpathSync(path) !== realpathSync(expected) || !info.isFile() || info.size !== BigInt(size)) {
-    throw new Error("link-builder reported an unexpected artifact path or size");
+    throw new Error("prebind-builder reported an unexpected artifact path or size");
   }
   console.log(report);
   if (triple !== host) {
@@ -90,10 +90,10 @@ function prepare(target: string | undefined) {
 }
 
 function authorization(): Authorization {
-  const { LINK_WEBVIEW_PATH: path, LINK_WEBVIEW_SHA256: sha256 } = Bun.env;
+  const { PREBIND_WEBVIEW_PATH: path, PREBIND_WEBVIEW_SHA256: sha256 } = Bun.env;
   if (path !== undefined || sha256 !== undefined) {
     if (!path || !sha256 || !pinPattern.test(sha256)) {
-      throw new Error("set both LINK_WEBVIEW_PATH and LINK_WEBVIEW_SHA256 (64 hexadecimal digits)");
+      throw new Error("set both PREBIND_WEBVIEW_PATH and PREBIND_WEBVIEW_SHA256 (64 hexadecimal digits)");
     }
     return { path: resolve(root, path), sha256 };
   }

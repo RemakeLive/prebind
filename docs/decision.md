@@ -28,14 +28,14 @@ For synchronous Rust process clients prefer [Lite](lite.md) when consumer
 compile time matters. For frequent clean builds and a long-lived provider,
 try its opt-in Micro backend: [local pairs](../results/sdk/README.md) showed
 a faster clean build but slower startup. Both use the same generated source.
-Use standard `link` for provider authoring, dynamic
-calls and local dispatch; add `link-live` for async and reload. Choose
+Use standard `prebind` for provider authoring, dynamic
+calls and local dispatch; add `prebind-live` for async and reload. Choose
 composition explicitly when engines can share privileges and failure
 boundaries. [Local evidence](../results/optimization/README.md) shows faster
 isolated image operations but not faster end-to-end Studio previews.
 
 The [Rust-first roadmap](roadmap.md) now has a runnable comparison:
-[Link Studio](../examples/studio/README.md) uses the same workbench pipeline
+[Prebind Studio](../examples/studio/README.md) uses the same workbench pipeline
 with direct Rust or generated pinned process clients. Measure both before
 choosing a deployment for any upstream app. No upstream migration or
 hosted CI savings are assumed. See [prior art](prior-art.md), the

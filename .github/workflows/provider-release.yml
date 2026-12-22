@@ -1,4 +1,4 @@
-name: Native Link distribution
+name: Native Prebind distribution
 on:
   workflow_dispatch:
     inputs:
@@ -41,7 +41,7 @@ jobs:
           cargo test --offline --locked --manifest-path examples/compute/provider/Cargo.toml
           cargo test --offline --locked --manifest-path examples/media/provider/Cargo.toml
           cargo test --offline --locked --manifest-path examples/inference/provider/Cargo.toml
-          cargo build --release --locked --offline -p link-builder
+          cargo build --release --locked --offline -p prebind-builder
       - name: Stage and smoke-test native artifacts
         shell: bash
         env:
@@ -51,13 +51,13 @@ jobs:
         run: |
           set -eu
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a bun tooling/release.ts target/release/link-builder
+            xvfb-run -a bun tooling/release.ts target/release/prebind-builder
           else
-            bun tooling/release.ts target/release/link-builder.exe
+            bun tooling/release.ts target/release/prebind-builder.exe
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: link-${{ matrix.os }}
+          name: prebind-${{ matrix.os }}
           path: target/release-assets/*
           if-no-files-found: error
   draft:
@@ -71,7 +71,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: link-*
+          pattern: prebind-*
           path: assets
           merge-multiple: true
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a

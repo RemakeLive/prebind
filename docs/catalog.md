@@ -1,27 +1,27 @@
 # Prepared Rust providers
 
-`cargo link prepare NAME` builds a reviewed provider from the trusted Link
+`cargo prebind prepare NAME` builds a reviewed provider from the trusted Prebind
 checkout using its locked dependencies and the local Cargo cache. It records
-host-specific contract and executable pins in your project's `Link.toml`.
-`cargo link add NAME` selects that explicit mapping. Neither command fetches
+host-specific contract and executable pins in your project's `Prebind.toml`.
+`cargo prebind add NAME` selects that explicit mapping. Neither command fetches
 from the network. A missing offline build dependency is an error, not a reason
 to select another provider.
 
 ```sh
-cargo link new /absolute/path/demo
+cargo prebind new /absolute/path/demo
 cd /absolute/path/demo
-cargo link prepare csv
-cargo link add csv
-cargo link prepare markdown
-cargo link add markdown
-cargo link info csv
+cargo prebind prepare csv
+cargo prebind add csv
+cargo prebind prepare markdown
+cargo prebind add markdown
+cargo prebind info csv
 ```
 
 Replace `src/main.rs` with:
 
 ```rust
-use link::prelude::*;
-link::import!();
+use prebind::prelude::*;
+prebind::import!();
 
 fn main() -> Result<()> {
     let rows = csv::with(|api| api.csv_parse_ref("name,count\nAda,3\n"))?;
@@ -31,11 +31,11 @@ fn main() -> Result<()> {
 }
 ```
 
-Run `cargo link run`. Both aliases select methods in a single pinned `toolbox`
+Run `cargo prebind run`. Both aliases select methods in a single pinned `toolbox`
 provider and share a thread-local session through `with`; `connect()` still
 opens a separate session. Additional prepared aliases extend the selected
-method union. Use `cargo link prepare toolbox` and `cargo link add toolbox`
-instead to select every Toolbox method. `cargo link check` verifies the
+method union. Use `cargo prebind prepare toolbox` and `cargo prebind add toolbox`
+instead to select every Toolbox method. `cargo prebind check` verifies the
 installed selection without executing the provider.
 
 | Prepared name | Selected operations |
@@ -51,10 +51,10 @@ installed selection without executing the provider.
 | `websocket` | Exchange one text message with an explicitly named numeric loopback endpoint |
 | `pipeline` | Apply up to sixteen compression, encoding, or digest steps to bytes in a single call |
 
-Toolbox 1.1.0 adds `pipeline_bytes`. Use `cargo link prepare pipeline` and
-`cargo link add pipeline`. If your project already trusts a prepared Toolbox
-1.0.0 mapping, review `cargo link prepare pipeline --refresh` and then
-`cargo link update toolbox --apply` before selecting the new alias.
+Toolbox 1.1.0 adds `pipeline_bytes`. Use `cargo prebind prepare pipeline` and
+`cargo prebind add pipeline`. If your project already trusts a prepared Toolbox
+1.0.0 mapping, review `cargo prebind prepare pipeline --refresh` and then
+`cargo prebind update toolbox --apply` before selecting the new alias.
 Pass an ordered `Vec<pipeline::ByteStep>`; for example, `Gzip` then `Base64`,
 or `Unbase64` then `Gunzip`. Empty pipelines and invalid text decodes are
 rejected. Input and every returned step value are capped at 256 KiB;
@@ -66,7 +66,7 @@ aliases. `webview` remains its own provider.
 
 ## Services 1.3.0
 
-`cargo link prepare services` builds a separate provider; `cargo link add
+`cargo prebind prepare services` builds a separate provider; `cargo prebind add
 services` selects every method. For a narrower client, prepare and add one
 or more aliases, which share the same pinned process:
 
@@ -82,9 +82,9 @@ or more aliases, which share the same pinned process:
 For example, from a Micro project:
 
 ```sh
-cargo link prepare photo
-cargo link add photo
-cargo link run
+cargo prebind prepare photo
+cargo prebind add photo
+cargo prebind run
 ```
 
 In the application, `photo::with(|api| api.photo_thumbnail_ref(input, 128,
@@ -109,8 +109,8 @@ echo service or a sandbox.
 ### Opt-in local audio
 
 `audio_peak` still decodes audio without opening a device. Set
-`LINK_SERVICES_AUDIO_PLAYBACK=1` in the provider environment to allow
-`audio_play_wav`, or `LINK_SERVICES_AUDIO_CAPTURE=1` to allow
+`PREBIND_SERVICES_AUDIO_PLAYBACK=1` in the provider environment to allow
+`audio_play_wav`, or `PREBIND_SERVICES_AUDIO_CAPTURE=1` to allow
 `audio_capture_wav`. Neither flag grants the other permission. Capture
 returns data from the default input (potentially a microphone) to the
 calling app; enable it only for trusted clients.
@@ -128,11 +128,11 @@ only an isolated ALSA null device, not physical audio hardware.
 ### Persistent directory notifications
 
 Add `notify` and configure an exact, trusted directory on the provider's
-environment, for example `LINK_SERVICES_WATCH_INBOX=/absolute/path/inbox`.
+environment, for example `PREBIND_SERVICES_WATCH_INBOX=/absolute/path/inbox`.
 Aliases use `[a-z][a-z0-9_]{0,31}` and are uppercased for the environment
 key; absent aliases are denied. A root must be an absolute directory
 with no symlink or reparse point in its path; Windows UNC and alternate
-data stream paths are not supported. Link only observes the root.
+data stream paths are not supported. Prebind only observes the root.
 
 Use the generated scoped resource to hold the same provider session
 across polls:
@@ -156,13 +156,13 @@ events. Notifications can be coalesced or missed depending on the OS and
 filesystem. A reported backend failure or invalidated root closes the
 watch without reopening it. Use only stable, trusted roots; watching a
 directory is not filesystem isolation. IDs are valid only in their live
-provider session, and resource methods cannot be used in `cargo link pipeline`.
+provider session, and resource methods cannot be used in `cargo prebind pipeline`.
 
 ## Compute 1.0.0
 
-`cargo link prepare compute` and `cargo link add compute` select the
+`cargo prebind prepare compute` and `cargo prebind add compute` select the
 canonical `compute` provider. Its handshake does not access a graphics
-adapter. Set `LINK_COMPUTE_GPU=1` in the environment that launches the
+adapter. Set `PREBIND_COMPUTE_GPU=1` in the environment that launches the
 provider to opt in; other values deny all three methods. The first allowed
 call opens a local Vulkan or DX12 adapter and caches the device, queue and
 fixed compute pipelines for that session. `gpu_adapter()` reports the
@@ -178,15 +178,15 @@ shaders, file paths, or window-system requirements.
 
 ## Media 1.3.0
 
-`cargo link prepare media` and `cargo link add media` select the canonical
+`cargo prebind prepare media` and `cargo prebind add media` select the canonical
 `media` provider. It does not bundle, install, or search `PATH` for FFmpeg.
-Before launching the provider, the operator must set `LINK_MEDIA_FFMPEG`
+Before launching the provider, the operator must set `PREBIND_MEDIA_FFMPEG`
 to a trusted absolute executable path without symlinks and
-`LINK_MEDIA_FFMPEG_SHA256` to its independently authorized SHA-256 pin.
+`PREBIND_MEDIA_FFMPEG_SHA256` to its independently authorized SHA-256 pin.
 The handshake never starts FFmpeg, and each conversion rechecks the pin.
 Use a trusted directory and FFmpeg build, including its linked libraries;
 pinning the executable is not a sandbox. Any FFmpeg licensing obligations
-depend on the external build you obtain or distribute; the Link release
+depend on the external build you obtain or distribute; the Prebind release
 does not include that engine.
 
 | Method | Fixed conversion |
@@ -207,9 +207,9 @@ options. Each conversion uses a private temporary directory, a three-second
 subprocess deadline, and a 512 KiB output cap; failures discard partial
 output.
 
-For the GStreamer method, independently set `LINK_MEDIA_GST_LAUNCH` to
+For the GStreamer method, independently set `PREBIND_MEDIA_GST_LAUNCH` to
 the trusted absolute `gst-launch-1.0` executable path without symlinks
-and `LINK_MEDIA_GST_LAUNCH_SHA256` to its authorized pin. The provider
+and `PREBIND_MEDIA_GST_LAUNCH_SHA256` to its authorized pin. The provider
 verifies this pin on every call. It runs a fixed `fdsrc → rawaudioparse →
 flacenc → fdsink` pipeline with a private plugin registry and no
 user-specific plugin paths. The system installation must supply those
@@ -218,9 +218,9 @@ executable. GStreamer is not bundled, is not a fallback for FFmpeg, and
 does not expose general streaming or caller-controlled pipelines.
 
 PDF methods require a separately authorized native library compatible
-with PDFium 8179. Set `LINK_MEDIA_PDFIUM` to its trusted absolute local
+with PDFium 8179. Set `PREBIND_MEDIA_PDFIUM` to its trusted absolute local
 regular-file path without symlinks (a `.dll` on Windows) and
-`LINK_MEDIA_PDFIUM_SHA256` to its independently authorized pin. The
+`PREBIND_MEDIA_PDFIUM_SHA256` to its independently authorized pin. The
 provider binds once, on the first valid PDF call. It neither bundles
 nor downloads PDFium and does not search for a system fallback. Trust
 the library's directory and native dependencies as well.
@@ -242,8 +242,8 @@ OPENCV_PACKAGE_NAME=opencv5 cargo build --release --locked \
   --manifest-path examples/media/opencv/Cargo.toml
 ```
 
-Set `LINK_MEDIA_OPENCV` to the trusted absolute helper executable path
-without symlinks and `LINK_MEDIA_OPENCV_SHA256` to its independently
+Set `PREBIND_MEDIA_OPENCV` to the trusted absolute helper executable path
+without symlinks and `PREBIND_MEDIA_OPENCV_SHA256` to its independently
 authorized pin. The provider rechecks the pin each call and runs the
 fixed CPU operation in a private directory under the same three-second
 subprocess deadline. Frames have 1–256 pixels per side, and the
@@ -254,13 +254,13 @@ Trust the helper's native dependencies as well as the executable.
 
 ## Inference 1.2.0
 
-`cargo link prepare inference` and `cargo link add inference` select the
+`cargo prebind prepare inference` and `cargo prebind add inference` select the
 canonical `inference` provider. It does not install or download a model or
 ONNX Runtime, and the handshake opens neither file. Before launching the
-provider, set `LINK_INFERENCE_RUNTIME` and `LINK_INFERENCE_MODEL` to
+provider, set `PREBIND_INFERENCE_RUNTIME` and `PREBIND_INFERENCE_MODEL` to
 trusted absolute regular-file paths without symlinks. Supply their
-independently authorized SHA-256 pins in `LINK_INFERENCE_RUNTIME_SHA256`
-and `LINK_INFERENCE_MODEL_SHA256`.
+independently authorized SHA-256 pins in `PREBIND_INFERENCE_RUNTIME_SHA256`
+and `PREBIND_INFERENCE_MODEL_SHA256`.
 
 The first valid call verifies both pins and loads only the specified
 ONNX Runtime library (API 20 or newer). The provider rejects runtime
@@ -268,7 +268,7 @@ path, embedded session configuration, and thread-count environment
 overrides. It reads the pinned ONNX format model once, up to 64 MiB;
 external tensor data is not supported. Use trusted models and runtime
 libraries, including their dependencies. This is not a sandbox, and the
-Link release and SBOM describe the provider, not the operator's model or
+Prebind release and SBOM describe the provider, not the operator's model or
 external runtime.
 
 `model_shape()` returns the static input and output dimensions.
@@ -280,8 +280,8 @@ single CPU session configured with one intra-op and one inter-op thread.
 A runtime or output fault invalidates the session without retry.
 
 Tokenization is an independent opt-in in the same provider. Set
-`LINK_INFERENCE_TOKENIZER` to a trusted absolute path to a local,
-nonsymlink Tokenizers JSON file and `LINK_INFERENCE_TOKENIZER_SHA256`
+`PREBIND_INFERENCE_TOKENIZER` to a trusted absolute path to a local,
+nonsymlink Tokenizers JSON file and `PREBIND_INFERENCE_TOKENIZER_SHA256`
 to its independently authorized pin. The first valid tokenization call
 loads the pinned file, up to 16 MiB. The JSON must not configure padding
 or truncation. No tokenizer, model, or ONNX Runtime library is bundled
@@ -294,9 +294,9 @@ text; detokenization also caps the combined text of the input tokens
 before decoding. Round trips follow the configured tokenizer and need
 not preserve whitespace or normalization.
 
-For a fixed CPU dense layer with ReLU, set `LINK_INFERENCE_CANDLE_MODEL`
+For a fixed CPU dense layer with ReLU, set `PREBIND_INFERENCE_CANDLE_MODEL`
 to a trusted absolute path to a local, nonsymlink SafeTensors file and
-`LINK_INFERENCE_CANDLE_MODEL_SHA256` to its independently authorized pin.
+`PREBIND_INFERENCE_CANDLE_MODEL_SHA256` to its independently authorized pin.
 The provider reads and verifies up to 8 MiB without memory mapping. It
 accepts only finite F32 `weight[out, in]` and `bias[out]` tensors: each
 dimension must be 1–16,384, with at most 1,048,576 weights. There is no
@@ -311,10 +311,10 @@ permission or failed initialization in one does not disable the others.
 
 ## Gateway 1.2.0
 
-`cargo link prepare gateway` and `cargo link add gateway` select the canonical
+`cargo prebind prepare gateway` and `cargo prebind add gateway` select the canonical
 Gateway provider. Unlike the local Services fixtures, Gateway can contact
 external systems **only** when the operator configures them. Without
-`LINK_GATEWAY_POLICY`, all operations are denied. Set it to an absolute path
+`PREBIND_GATEWAY_POLICY`, all operations are denied. Set it to an absolute path
 to a trusted local, non-symlink JSON file (up to 64 KiB). The provider reads
 it once per process; a malformed policy prevents startup. The catalog and
 package do not carry the policy or database credentials.
@@ -330,7 +330,7 @@ package do not carry the policy or database credentials.
   "databases": {
     "sales": {
       "engine": "postgres",
-      "url_env": "LINK_GATEWAY_DB_SALES",
+      "url_env": "PREBIND_GATEWAY_DB_SALES",
       "queries": { "lookup": "SELECT title FROM widget WHERE id::text = $1" }
     }
   },
@@ -364,7 +364,7 @@ digits, and underscores. Missing maps grant no permissions.
   one bound string (up to 16 KiB), and one non-null string column. Results
   have at most 128 rows and 128 KiB of text. A lazy pool allows two
   connections per configured database. Set the corresponding
-  `LINK_GATEWAY_DB_…` environment variable using your secret manager.
+  `PREBIND_GATEWAY_DB_…` environment variable using your secret manager.
   Supply a URI with a host, username, and database, and an optional
   password and port; arbitrary connection options and socket overrides
   are not supported. Remote connections always verify the certificate and
@@ -416,8 +416,8 @@ trusted local `redis-server`, supply its absolute, nonsymlink executable
 path and an independently authorized SHA-256 pin:
 
 ```sh
-LINK_TEST_REDIS_SERVER=/absolute/path/to/redis-server \
-LINK_TEST_REDIS_SERVER_SHA256=AUTHORIZED_SHA256 \
+PREBIND_TEST_REDIS_SERVER=/absolute/path/to/redis-server \
+PREBIND_TEST_REDIS_SERVER_SHA256=AUTHORIZED_SHA256 \
 cargo test --offline --locked --manifest-path examples/gateway/provider/Cargo.toml \
   pinned_local_redis_cache_and_events -- --ignored
 ```
@@ -451,5 +451,5 @@ not download Redis or connect to a configured server.
   socket, with a total deadline of at most five seconds and a 32 KiB message
   limit. It is not a general HTTP or remote-network adapter.
 
-See `cargo link explain LINK-E106` for setup failures. For provider
+See `cargo prebind explain PREBIND-E106` for setup failures. For provider
 distribution and explicitly authorized fetching, see [Distribution](distribution.md).

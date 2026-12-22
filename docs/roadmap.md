@@ -11,7 +11,7 @@ No cross-language generators, supported addons, or wheels are shipped today.
 
 ## What exists today
 
-- The [Rust schema](../crates/link/src/contract.rs) is a `Contract` (library
+- The [Rust schema](../crates/prebind/src/contract.rs) is a `Contract` (library
   name, major version, methods), with `Method` (name, parameters, output),
   `Field` (name and type), and `Type` (owned wire shapes). Records and unit
   enums encode structure, not nominal type identity. Legacy offline import deduplicates
@@ -26,11 +26,11 @@ No cross-language generators, supported addons, or wheels are shipped today.
   specialization is a separate method; no generic inference crosses the wire.
 - Protocol 2 uses [JSON for the handshake and dynamic calls and MessagePack for
   typed calls](contracts.md). Ordinary provider failures carry a message that
-  becomes `io::Error`; typed domain errors use `link::Outcome`.
+  becomes `io::Error`; typed domain errors use `prebind::Outcome`.
   [Typed IPC channels](streams.md) add polling, cancellation and events
   over ordinary calls, not a new streaming transport.
-- Today's `cargo link inspect PATH SHA256` runs the trusted provider. Its
-  output can be passed to `cargo link import SCHEMA_PATH ApiName` for offline
+- Today's `cargo prebind inspect PATH SHA256` runs the trusted provider. Its
+  output can be passed to `cargo prebind import SCHEMA_PATH ApiName` for offline
   Rust generation. See the [contract guide](contracts.md#import-without-an-interface-crate)
   for a runnable example, or export a portable artifact from source without
   launching the provider.
@@ -100,7 +100,7 @@ application with an exact pinned inventory. The catalog includes the
 loopback HTTP, in-memory SQL, thumbnails, stored ZIP, WAV peak analysis,
 and [policy-scoped directory notifications](catalog.md#persistent-directory-notifications).
 Services also offers separately authorized [short local audio playback and capture](catalog.md#opt-in-local-audio). The
-[Link Studio workbench](../examples/studio/README.md) runs the same
+[Prebind Studio workbench](../examples/studio/README.md) runs the same
 image pipeline over direct Rust or pinned IPC and adds nine more tools for
 inspecting local data, contracts, live state and runtime counters.
 [Supervised process sessions](runtime.md) recover between calls with the
@@ -133,7 +133,7 @@ pinned catalog. It does not make the experimental backends release defaults.
 | P4: Turbo | [Instrumented watcher](quickstart.md), Cargo/Forge, opt-in nightly Cranelift for the selected binary, guarded direct `rustc`, session metadata reuse, and up to eight optional persistent providers per Lite/Micro watcher. The optional Micro `--lean` preset omits dev debug info while retaining assertions and overflow checks. See [direct replay and binding-scale measurements](../results/sdk/direct-and-scale.md), [SQLite edit measurements](../results/sdk/turbo.md), and [Kache, LLD, Mold and all-crate Cranelift comparisons](../results/sdk/iteration.md). | Demonstrate sub-200 ms watcher edits without weakening checks. |
 | P5: Wrap | [Source adapters](wrap.md) for bounded `all`/`any`/`not` Cargo feature gates on free functions, modules, types, inherent `impl` blocks, and resource methods with an explicit manifest, opt-in Tokio async, and streams and callbacks for booleans, fixed-width integers, bounded strings and byte vectors, tuples, options, bounded nested records, and closed enums of those types. Rerun wrapping when resolved features change. Rustdoc JSON is inventory-only. [Cross-provider pipelines](quickstart.md#chain-installed-providers-with-a-pipeline) preflight exact portable shapes and either run over dynamic JSON or generate typed Rust tied to the installed generation. | Broader cfg and adapter shapes. |
 | P6: Distribution | [Pinned, attested GitHub catalog fetch, offline catalog preview and guarded import, and offline SDK install](distribution.md), multi-name edits, [provider update and rollback plan guards](distribution.md#apply-a-reviewed-update-or-rollback) (detect changes to the exact manifest and selected pins, not unrelated catalog edits; do not authorize providers), [policy-scoped Gateway with local Redis caching and exact-channel events](catalog.md#gateway-120), [opt-in WGPU pixel transforms](catalog.md#compute-100), [independently pinned FFmpeg, GStreamer PCM-to-FLAC, PDFium rendering, and OpenCV Canny](catalog.md#media-130), [independently pinned ONNX Runtime inference, local tokenization, and Candle CPU dense ReLU](catalog.md#inference-120), and opt-in Standard runtime isolation on [Linux](runtime.md#linux-process-isolation) and [Windows](runtime.md#windows-process-isolation). | Broader registry policy, storage, event streaming, media and inference workflows, isolation on other platforms. |
-| P7: Link Desk | [Independent Micro Lean desktop template](../examples/desk/README.md) with local or opt-in Gateway PNGs, saved size and byte-count history, opt-in [local PNG reload](../examples/desk/README.md#optional-live-reload-for-local-pngs), and opt-in [GPU grayscale and invert or CPU OpenCV edges with pinned FFmpeg PNG encoding](../examples/desk/README.md#optional-proof-effects). The [measured subset](../results/sdk/direct-and-scale.md#follow-up-nodejs-v26150-and-micro-lean) compares native Rust, prebuilt Node-API addons under Bun and Node.js v26.15.0, Micro, and Micro Lean. | More workflows, full-app GUI baselines, and published releases. |
+| P7: Prebind Desk | [Independent Micro Lean desktop template](../examples/desk/README.md) with local or opt-in Gateway PNGs, saved size and byte-count history, opt-in [local PNG reload](../examples/desk/README.md#optional-live-reload-for-local-pngs), and opt-in [GPU grayscale and invert or CPU OpenCV edges with pinned FFmpeg PNG encoding](../examples/desk/README.md#optional-proof-effects). The [measured subset](../results/sdk/direct-and-scale.md#follow-up-nodejs-v26150-and-micro-lean) compares native Rust, prebuilt Node-API addons under Bun and Node.js v26.15.0, Micro, and Micro Lean. | More workflows, full-app GUI baselines, and published releases. |
 
 ## Future: First additional language
 

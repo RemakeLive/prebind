@@ -21,7 +21,7 @@ async function capture(path: string, sha256: string) {
   const scratch = mkdtempSync(join(root, "target/reload-bench-"));
   console.log("Isolated copy:", scratch);
   for (const part of ["tooling/webview.ts", "tooling/webview-dev.ts", "package.json", "examples/webview/app",
-    "crates/link-webview", "crates/link", "crates/link-macros"]) {
+    "crates/prebind-webview", "crates/prebind", "crates/prebind-macros"]) {
     const dest = join(scratch, part);
     mkdirSync(dirname(dest), { recursive: true });
     cpSync(join(root, part), dest, {
@@ -35,8 +35,8 @@ async function capture(path: string, sha256: string) {
     cwd: scratch, stdout: "pipe", stderr: "inherit", stdin: "ignore",
     env: {
       ...Bun.env, GDK_BACKEND: "x11", LIBGL_ALWAYS_SOFTWARE: "1", CARGO_NET_OFFLINE: "true",
-      RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "", LINK_WEBVIEW_PATH: resolve(path),
-      LINK_WEBVIEW_SHA256: sha256,
+      RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "", PREBIND_WEBVIEW_PATH: resolve(path),
+      PREBIND_WEBVIEW_SHA256: sha256,
     },
   });
   const lines = createInterface({ input: Readable.fromWeb(child.stdout) });
@@ -45,7 +45,7 @@ async function capture(path: string, sha256: string) {
     for (;;) {
       const line = await iterator.next();
       if (line.done) throw new Error("Dev supervisor exited before the WebView confirmed the edit");
-      const match = /link-dev: ready rev=(\d+) pid=(\d+) replies=(\d+)/.exec(line.value);
+      const match = /prebind-dev: ready rev=(\d+) pid=(\d+) replies=(\d+)/.exec(line.value);
       if (match) return { revision: +match[1], pid: +match[2], replies: +match[3], at: performance.now() };
       console.log(line.value);
     }

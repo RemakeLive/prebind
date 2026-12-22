@@ -1,15 +1,15 @@
-# Releasing a Link contract
+# Releasing a Prebind contract
 
 A portable artifact has three independent version fields: the artifact format,
-the IPC protocol, and the library’s wire major (`#[link::library(version = 1)]`).
+the IPC protocol, and the library’s wire major (`#[prebind::library(version = 1)]`).
 Its SemVer package version tracks releases of the API. A package release does
 not change what an existing client asks the provider to negotiate.
 
 ```sh
-cargo link export interface.rs MyApi 1.2.0 > current.json
-cargo link diff previous.json current.json
-cargo link compat previous.json current.json
-cargo link explain LINK-E110
+cargo prebind export interface.rs MyApi 1.2.0 > current.json
+cargo prebind diff previous.json current.json
+cargo prebind compat previous.json current.json
+cargo prebind explain PREBIND-E110
 ```
 
 `diff` describes differences and exits nonzero for a breaking change, even
@@ -38,12 +38,12 @@ most 512 UTF-8 bytes. The old method remains callable and negotiated. Publish
 the replacement explicitly; a note never creates an alias or forwards calls.
 
 ```rust
-#[link::exports(name = "labels", version = 1, api = Labels)]
+#[prebind::exports(name = "labels", version = 1, api = Labels)]
 pub mod labels {
-    #[link::export]
+    #[prebind::export]
     pub fn label(run: u64) -> String { format!("run-{run}") }
 
-    #[link::export]
+    #[prebind::export]
     #[deprecated(note = "Use label instead")]
     pub fn old_label(run: u64) -> String { label(run) }
 }
@@ -59,19 +59,19 @@ that compile with `-D warnings` may need to migrate sooner.
 For example, WebView 1.1 adds `poll_action` while retaining wire major 1:
 
 ```sh
-cargo link prepare webview --refresh
-cargo link update webview
-cargo link update webview --apply
-cargo link check
+cargo prebind prepare webview --refresh
+cargo prebind update webview
+cargo prebind update webview --apply
+cargo prebind check
 ```
 
 Refresh rebuilds the allowlisted provider offline, checks the new contract
 against the previous cached contract, checks the pinned executable, and
-replaces only that host’s checkout-prepared mapping in `Link.toml`. It does
+replaces only that host’s checkout-prepared mapping in `Prebind.toml`. It does
 not replace GitHub release mappings or arbitrary pins, change `Cargo.toml`,
 or install anything. The exact historical WebView 1.0 declarations are
 recognized for migration from before the checkout marker existed. Like all
-of `Link.toml`, that marker is trusted project metadata, not attestation.
+of `Prebind.toml`, that marker is trusted project metadata, not attestation.
 Preview and apply still require cache verification. Use a separate provider
 identity/deployment decision for breaking releases.
 

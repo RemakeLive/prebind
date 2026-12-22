@@ -2,15 +2,15 @@
 
 ## Watcher-owned dev sessions
 
-For trusted local Lite and Micro apps, repeat `cargo link dev --persist NAME`
+For trusted local Lite and Micro apps, repeat `cargo prebind dev --persist NAME`
 to keep up to eight installed provider processes across successful debug
 rebuilds on Linux and Windows. Use an installed canonical name or alias;
 two names resolving to the same provider are rejected. The watcher verifies
 the installation on every candidate and gives each launched app one new
 private local lease per selected provider over stdin. Each lease accepts
-only the app's process ID and token. Multiple leases require a local Link
+only the app's process ID and token. Multiple leases require a local Prebind
 Lite SDK whose `Cargo.toml` advertises a sufficient integer `dev-lease-limit`
-in `[package.metadata.link]`. If the SDK or capability cannot be identified,
+in `[package.metadata.prebind]`. If the SDK or capability cannot be identified,
 select one provider or update the SDK. There is no public listener, registry,
 or separate service.
 
@@ -35,11 +35,11 @@ isolation from code you run locally.
 
 ## Standard supervisor
 
-Use `link::Supervisor` with the standard pinned process runtime when the
+Use `prebind::Supervisor` with the standard pinned process runtime when the
 application should recover **between** calls after a provider exits:
 
 ```rust,no_run
-use link::{Contract, RestartPolicy, Supervisor};
+use prebind::{Contract, RestartPolicy, Supervisor};
 use std::{io, path::Path, time::Duration};
 
 fn connect(exe: &Path, pin: &str, required: Contract) -> io::Result<Supervisor> {
@@ -74,7 +74,7 @@ provide exactly-once execution.
 Use `Supervisor::spawn_limited(exe, pin, required, timeout, policy, bytes)`
 to set both the soft and hard virtual address-space limits on a pinned
 provider. The same limit applies to every replacement, including an
-automatic retry. Link checks the executable pin first and invokes the
+automatic retry. Prebind checks the executable pin first and invokes the
 trusted util-linux `/usr/bin/prlimit` by absolute path on Linux. If the
 tool is missing or cannot apply the limit, startup fails rather than
 launching without the limit. Non-Linux platforms do not support this
@@ -89,7 +89,7 @@ is otherwise permitted to do.
 ## Linux process isolation
 
 For a Standard runtime, opt in with
-`Runtime::spawn_isolated(exe, pin, timeout)`. Link checks the executable pin
+`Runtime::spawn_isolated(exe, pin, timeout)`. Prebind checks the executable pin
 and starts the provider through the trusted `/usr/bin/bwrap`. The provider
 still uses the ordinary framed stdin/stdout protocol and call deadlines.
 The sandbox requires Linux namespace support and permission to create the
@@ -111,7 +111,7 @@ launch.
 
 `Runtime::spawn_isolated(exe, pin, timeout)` also works with the Standard
 SDK's opt-in `windows-isolation` feature on Windows 10 / Server 2016 or
-newer. Link verifies the pin, stages only the executable in a private
+newer. Prebind verifies the pin, stages only the executable in a private
 directory under the caller's trusted `LOCALAPPDATA`, checks the copied bytes,
 and grants a new AppContainer read and execute access to those staged paths
 only. The original executable, its directory, and other host paths do not
@@ -141,7 +141,7 @@ unit result, call it on your own timer or when a request needs a liveness
 check:
 
 ```rust
-fn probe_on_tick(supervisor: &mut link::Supervisor) -> std::io::Result<()> {
+fn probe_on_tick(supervisor: &mut prebind::Supervisor) -> std::io::Result<()> {
     supervisor.heartbeat("ping")
 }
 ```
@@ -154,9 +154,9 @@ method is safe to call; only probe a method you explicitly trust.
 For a stateless, repeatable operation, opt into `with_idempotent_retry`:
 
 ```rust
-fn fetch_status(supervisor: &mut link::Supervisor) -> std::io::Result<link::Value> {
+fn fetch_status(supervisor: &mut prebind::Supervisor) -> std::io::Result<prebind::Value> {
     supervisor.with_idempotent_retry(|runtime, _generation| {
-        runtime.call("status", link::json!({}))
+        runtime.call("status", prebind::json!({}))
     })
 }
 ```
@@ -193,7 +193,7 @@ the method name, elapsed microseconds, and outcome.
 
 Use `metrics.otlp_json()` for an OTLP/HTTP JSON metrics request body.
 Serialize it and send it with `Content-Type: application/json` to your own
-collector's `/v1/metrics` endpoint. Link does not send it, schedule exports,
+collector's `/v1/metrics` endpoint. Prebind does not send it, schedule exports,
 or configure the collector. The payload contains cumulative per-method
 duration histograms and failure counts. Counters reset when you enable
 observation on a new runtime session, not when you export or drain traces.

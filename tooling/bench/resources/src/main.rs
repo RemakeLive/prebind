@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::time::Instant;
 
-use link_resources::{connect, Database, Image, Regex};
+use prebind_resources::{connect, Database, Image, Regex};
 
 fn sample<T>(label: &str, mut call: impl FnMut() -> io::Result<T>) -> io::Result<()> {
     for round in 0..=12 {

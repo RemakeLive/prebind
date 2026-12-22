@@ -1,4 +1,4 @@
-// Measure edit -> changed output, including the actual Link watcher and pinned SQLite IPC.
+// Measure edit -> changed output, including the actual Prebind watcher and pinned SQLite IPC.
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -11,13 +11,13 @@ const secondCli = compare || leanCompare;
 if (!cli || !catalog || !/^[a-f0-9]{64}$/.test(pin ?? "") || (secondCli ? extra.length !== 1 || !extra[0] : extra.length) ||
     !secondCli && !leanMatrix &&
     (mode && !["--turbo-matrix", "--digest-matrix", "--direct-matrix", "--session-matrix", "--cranelift-matrix"].includes(mode)))
-  throw Error("expected installed cargo-link, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix|--session-matrix|--cranelift-matrix|--lean-matrix|--compare-cli SECOND_CLI|--lean-compare SECOND_CLI]");
+  throw Error("expected installed cargo-prebind, catalog directory and trusted index SHA256 [--turbo-matrix|--digest-matrix|--direct-matrix|--session-matrix|--cranelift-matrix|--lean-matrix|--compare-cli SECOND_CLI|--lean-compare SECOND_CLI]");
 const session = mode === "--session-matrix";
 const codegen = mode === "--cranelift-matrix";
 const isolated = session || codegen || compare || leanCompare || leanMatrix || mode === "--direct-matrix";
 const dir = mkdtempSync(resolve(isolated ? tmpdir() : "target", "watch-"));
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", RUSTC_WRAPPER: "",
-  LINK_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: isolated ? undefined : "0" };
+  PREBIND_CACHE_DIR: `${dir}/cache`, CARGO_PROFILE_DEV_DEBUG: isolated ? undefined : "0" };
 let compiler: string | undefined;
 if (leanMatrix || leanCompare) {
   const version = Bun.spawnSync(["rustc", "-vV"], { env });
@@ -61,7 +61,7 @@ for (const [i, variant] of order.entries()) {
   const cwd = `${dir}/app${i}`;
   const candidate = Boolean(variant & 64);
   const lean = Boolean(variant & 128);
-  const command = (...args: string[]) => [resolve(candidate ? extra[0] : cli), "link", ...args];
+  const command = (...args: string[]) => [resolve(candidate ? extra[0] : cli), "prebind", ...args];
   function link(...args: string[]) {
     const p = Bun.spawnSync(command(...args), { cwd: args[0] === "new" ? dir : cwd, env });
     if (!p.success) throw Error(p.stderr.toString());
@@ -73,8 +73,8 @@ for (const [i, variant] of order.entries()) {
   link("add", "sqlite");
   link("install");
   function edit(n: number) {
-    writeFileSync(`${cwd}/src/main.rs`, `include!("../.link/modules.rs");
-fn main() -> link::Result<()> {
+    writeFileSync(`${cwd}/src/main.rs`, `include!("../.prebind/modules.rs");
+fn main() -> prebind::Result<()> {
     sqlite::with(|db| {
         let id = db.db_open(":memory:".into())?;
         let rows = db.db_query(id.clone(), "select ${n}".into(), vec![], 1)?;
@@ -135,8 +135,8 @@ fn main() -> link::Result<()> {
     rows.push({ forge, editsMs });
     continue;
   }
-  const timings = log.split(/\r?\n/).filter(l => l.startsWith("link-dev-timing="))
-    .map(l => JSON.parse(l.slice("link-dev-timing=".length)));
+  const timings = log.split(/\r?\n/).filter(l => l.startsWith("prebind-dev-timing="))
+    .map(l => JSON.parse(l.slice("prebind-dev-timing=".length)));
   if (timings.length !== editsMs.length + 1) throw Error(`unexpected launch count: ${log}`);
   for (const [n, t] of timings.entries()) {
     const sum = stages.reduce((a, key) => a + t[key], 0);

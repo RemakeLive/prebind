@@ -13,7 +13,7 @@ type NativeBinding = {
   Reader: new (path: string) => NativeReader;
 };
 
-const native: NativeBinding = createRequire(import.meta.url)("./dist/linux_link.node");
+const native: NativeBinding = createRequire(import.meta.url)("./dist/prebind.node");
 const isBuffer = Buffer.isBuffer;
 
 export function basename(path: string): string | null {

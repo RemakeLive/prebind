@@ -95,11 +95,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "link"
+name = "prebind"
 version = "0.1.0"
 dependencies = [
  "base64-simd",
- "link-macros",
+ "prebind-macros",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -107,7 +107,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-macros"
+name = "prebind-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -116,27 +116,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-native"
+name = "prebind-native"
 version = "0.1.0"
 dependencies = [
  "libloading",
- "link",
+ "prebind",
 ]
 
 [[package]]
-name = "link-probe-timing"
+name = "prebind-probe-timing"
 version = "0.1.0"
 dependencies = [
- "link",
- "link-native",
- "link-typed-example",
+ "prebind",
+ "prebind-native",
+ "prebind-typed-example",
 ]
 
 [[package]]
-name = "link-typed-example"
+name = "prebind-typed-example"
 version = "0.1.0"
 dependencies = [
- "link",
+ "prebind",
 ]
 
 [[package]]

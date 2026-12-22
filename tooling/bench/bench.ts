@@ -40,7 +40,7 @@ for (const size of [1, 16, 256]) {
   });
 }
 
-const dir = mkdtempSync(join(tmpdir(), "linux-link-"));
+const dir = mkdtempSync(join(tmpdir(), "prebind-"));
 const file = join(dir, "input");
 try {
   const data = Buffer.alloc(65536, 37);

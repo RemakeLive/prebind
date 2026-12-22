@@ -4,20 +4,20 @@ Build the provider from the repo root. Pass the `artifact=` path and
 `sha256=` pin from this trusted local build to the standalone demo:
 
 ```sh
-cargo link-build --manifest-path examples/resources/provider/Cargo.toml
+cargo prebind-build --manifest-path examples/resources/provider/Cargo.toml
 cargo run --manifest-path examples/resources/app/Cargo.toml --locked -j2 -- PATH PIN
 cargo test --manifest-path examples/resources/provider/Cargo.toml --locked -j2
 ```
 
-The app depends only on `link-resources` and its lightweight Link SDK
+The app depends only on `prebind-resources` and its lightweight Prebind SDK
 dependencies. The separately built process owns SQLite, regex, PNG, WAV,
-and HTTP engines. `link_resources::connect(path, pin)` negotiates the
+and HTTP engines. `prebind_resources::connect(path, pin)` negotiates the
 `resources` v1 contract. Use `Database::open`, `Regex::compile`,
 `Image::load`, or `Audio::load` with a mutable client:
 
 ```rust,no_run
 # fn example(path: &std::path::Path, pin: &str) -> std::io::Result<()> {
-use link_resources::{connect, Database};
+use prebind_resources::{connect, Database};
 
 let mut client = connect(path, pin)?;
 let mut db = Database::open(&mut client, ":memory:".into())?;

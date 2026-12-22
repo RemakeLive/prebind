@@ -85,47 +85,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "link"
-version = "0.1.0"
-dependencies = [
- "base64-simd",
- "link-macros",
- "rmp-serde",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "link-catalog"
-version = "0.1.0"
-dependencies = [
- "link",
-]
-
-[[package]]
-name = "link-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
-]
-
-[[package]]
-name = "link-timing"
-version = "0.1.0"
-dependencies = [
- "link",
- "link-catalog",
- "linux-link",
-]
-
-[[package]]
-name = "linux-link"
-version = "0.1.0"
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -145,6 +104,47 @@ name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
+
+[[package]]
+name = "prebind"
+version = "0.1.0"
+dependencies = [
+ "base64-simd",
+ "prebind-macros",
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "prebind-catalog"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+]
+
+[[package]]
+name = "prebind-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
+name = "prebind-timing"
+version = "0.1.0"
+dependencies = [
+ "prebind",
+ "prebind-catalog",
+ "prebind-util",
+]
+
+[[package]]
+name = "prebind-util"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

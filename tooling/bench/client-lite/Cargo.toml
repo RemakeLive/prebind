@@ -1,5 +1,5 @@
 [package]
-name = "link-client-profile-lite"
+name = "prebind-client-profile-lite"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -7,14 +7,14 @@ publish = false
 [workspace]
 
 [[bin]]
-name = "link-client-profile-lite"
+name = "prebind-client-profile-lite"
 path = "../client/src/main.rs"
 
 [features]
-default = ["link/standard-hello"]
-micro = ["link/micro"]
-fast-pin = ["micro", "link/fast-pin"]
+default = ["prebind/standard-hello"]
+micro = ["prebind/micro"]
+fast-pin = ["micro", "prebind/fast-pin"]
 
 [dependencies]
-link = { package = "link-lite", path = "../../../crates/link-lite", default-features = false }
+prebind = { package = "prebind-lite", path = "../../../crates/prebind-lite", default-features = false }
 stats_alloc = "=0.1.10"

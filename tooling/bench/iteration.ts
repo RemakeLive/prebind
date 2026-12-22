@@ -28,13 +28,13 @@ edition = "2021"
 version = "0.1.0"
 [workspace]
 [dependencies]
-link = { package = "link-lite", path = ${JSON.stringify(resolve("crates/link-lite"))}, default-features = false, features = ["micro"] }
+prebind = { package = "prebind-lite", path = ${JSON.stringify(resolve("crates/prebind-lite"))}, default-features = false, features = ["micro"] }
 `);
 function edit(n: number) {
   writeFileSync(`${dir}/src/main.rs`, `mod math;
-fn main() -> link::Result<()> {
+fn main() -> prebind::Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    let runtime = link::Runtime::spawn(std::path::Path::new(&args[1]), &args[2], std::time::Duration::from_secs(5))?;
+    let runtime = prebind::Runtime::spawn(std::path::Path::new(&args[1]), &args[2], std::time::Duration::from_secs(5))?;
     let mut client = math::MathClient::resolve(runtime)?;
     println!("{}", client.add(${n}, 11)?);
     Ok(())

@@ -1,5 +1,5 @@
 [package]
-name = "link-probe-timing"
+name = "prebind-probe-timing"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -7,6 +7,6 @@ publish = false
 [workspace]
 
 [dependencies]
-link = { path = "../../../crates/link" }
-link-typed-example = { path = "../../../examples/typed" }
-link-native = { path = "../../../crates/link-native", optional = true }
+prebind = { path = "../../../crates/prebind" }
+prebind-typed-example = { path = "../../../examples/typed" }
+prebind-native = { path = "../../../crates/prebind-native", optional = true }

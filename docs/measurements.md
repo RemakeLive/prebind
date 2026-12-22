@@ -6,15 +6,15 @@ compares a chunked round trip with sealed Linux input.
 
 [Rust optimization results](../results/optimization/README.md) cover
 Standard versus Lite builds, allocation counts, batch latency, image
-pipelines, Studio and module replacement. `cargo link bench --help` lists
+pipelines, Studio and module replacement. `cargo prebind bench --help` lists
 the Rust capture and regression commands. These **run** local workloads,
 unlike the older no-argument report command.
 
-[Link Studio](../results/studio.md) compares matched consumer builds,
+[Prebind Studio](../results/studio.md) compares matched consumer builds,
 compiler logs, edits and release-mode previews for the Rust workbench.
 
 Use [protocol 2](../results/protocol.md) for current reports, raw samples,
-host, workloads, counts and commands. `cargo link bench` **reads** stored
+host, workloads, counts and commands. `cargo prebind bench` **reads** stored
 samples; use the capture commands for new timings. For experiments use a
 fresh destination, serial jobs and a trusted, separately pinned build.
 

@@ -1,8 +1,8 @@
 # Portable Rust contracts
 
 Use a self-contained Rust interface file to produce a named artifact without
-building or running a provider. `link-codegen` is a host-side library and a
-dependency of `link-builder`; generated apps depend only on their Rust SDK
+building or running a provider. `prebind-codegen` is a host-side library and a
+dependency of `prebind-builder`; generated apps depend only on their Rust SDK
 and the standard library. Use `--lite` for
 [ahead-of-time clients without proc macros](lite.md).
 
@@ -12,23 +12,23 @@ From the repository root, with cached dependencies for offline operation:
 
 ```sh
 mkdir -p target
-cargo link export examples/portable/src/lib.rs Users 1.0.0 > target/users.json
-cargo link generate target/users.json > target/users.rs
-cargo link diff examples/portable/users.golden.json target/users.json
-cargo link test target/users.json
-cargo link build --manifest-path examples/portable/Cargo.toml --bin link-portable-example
+cargo prebind export examples/portable/src/lib.rs Users 1.0.0 > target/users.json
+cargo prebind generate target/users.json > target/users.rs
+cargo prebind diff examples/portable/users.golden.json target/users.json
+cargo prebind test target/users.json
+cargo prebind build --manifest-path examples/portable/Cargo.toml --bin prebind-portable-example
 ```
 
 Use the printed `artifact=` and `sha256=` values as `EXE` and `PIN`. Check
 the independently authorized pin before launching:
 
 ```sh
-cargo link test target/users.json EXE PIN
-LINK_PORTABLE_BINDINGS="$PWD/target/users.rs" \
+cargo prebind test target/users.json EXE PIN
+PREBIND_PORTABLE_BINDINGS="$PWD/target/users.rs" \
   cargo run --locked --offline -j2 --manifest-path examples/portable/consumer/Cargo.toml -- EXE PIN
 ```
 
-On Windows, set `LINK_PORTABLE_BINDINGS` to the absolute generated file path
+On Windows, set `PREBIND_PORTABLE_BINDINGS` to the absolute generated file path
 in the current PowerShell session before `cargo run`. The app calls the
 provider and prints `portable generated consumer: Zoë / Table`.
 It also round-trips an appointment with a UUID, date, pre-epoch timestamp,
@@ -50,15 +50,15 @@ Instead of writing a trait, author one inline public module in a self-contained
 source file. Only explicitly marked public functions are exported:
 
 ```rust
-#[link::exports(name = "math", version = 1, api = Math)]
+#[prebind::exports(name = "math", version = 1, api = Math)]
 pub mod math {
-    #[link::export]
+    #[prebind::export]
     pub fn add(a: u64, b: u64) -> u64 {
         a.saturating_add(b)
     }
 
-    #[link::export(name = echo_u64, ty = u64)]
-    #[link::export(name = echo_text, ty = Vec<String>)]
+    #[prebind::export(name = echo_u64, ty = u64)]
+    #[prebind::export(name = echo_text, ty = Vec<String>)]
     pub fn echo<T>(value: T) -> T {
         value
     }
@@ -68,10 +68,10 @@ pub mod math {
 The macro retains the Rust functions and generates `math::Math`,
 `MathProvider`, `MathDirect`, `MathService`, and `MathClient`. For direct
 calls use `math::MathDirect(math::MathProvider)`; for a subprocess use
-`link::serve(math::MathService(math::MathProvider))`. Plain return values
+`prebind::serve(math::MathService(math::MathProvider))`. Plain return values
 (including unit) become successful calls. `Result<T, E>` from the Rust
-prelude, or `link::Outcome<T, E>`, remains a domain result inside the call.
-Spell `link::Result<T>` explicitly for an outer call error.
+prelude, or `prebind::Outcome<T, E>`, remains a domain result inside the call.
+Spell `prebind::Result<T>` explicitly for an outer call error.
 
 The [complete Math fixture](../examples/portable/src/math.rs) also uses
 local DTOs, an error enum, aliases, private function helpers, and substitution
@@ -79,11 +79,11 @@ inside owned containers. To generate and check its portable interface:
 
 ```sh
 mkdir -p target
-cargo link export examples/portable/src/math.rs Math 1.0.0 > target/math.json
-cargo link generate target/math.json > target/math.rs
-cargo link test target/math.json
-cargo link build --manifest-path examples/portable/Cargo.toml --bin link-exported-math
-cargo link test target/math.json EXE PIN
+cargo prebind export examples/portable/src/math.rs Math 1.0.0 > target/math.json
+cargo prebind generate target/math.json > target/math.rs
+cargo prebind test target/math.json
+cargo prebind build --manifest-path examples/portable/Cargo.toml --bin prebind-exported-math
+cargo prebind test target/math.json EXE PIN
 ```
 
 Use the staged executable and its independently authorized pin for `EXE PIN`.
@@ -100,7 +100,7 @@ with unsafe code forbidden in the module. Offline export parses signatures
 and declarations without building or executing bodies, and does not include
 implementation code in the artifact.
 
-For an explicitly [multiplexed provider](mux.md), `#[link::export(concurrency = "parallel")]`
+For an explicitly [multiplexed provider](mux.md), `#[prebind::export(concurrency = "parallel")]`
 records a stateless scheduling guarantee. It can also annotate a concrete
 specialization. Unmarked methods remain exclusive, and named resource
 operations and lifecycle methods cannot be marked parallel in artifacts.
@@ -141,9 +141,9 @@ implicitly after an error: earlier operations may already have taken effect.
   `Product`. Aliases remain aliases; error enums remain marked as such.
 - The `uuid`, `date`, `timestamp`, and `duration` primitives (2026-12-20)
   preserve semantic meaning while lowering to existing array/integer shapes.
-  Use `link::Uuid`, `link::Date`, `link::Timestamp`, and `link::Duration`,
+  Use `prebind::Uuid`, `prebind::Date`, `prebind::Timestamp`, and `prebind::Duration`,
   qualified or explicitly imported. Changing one to its raw type is
-  breaking in `cargo link diff` even though structural provider verification
+  breaking in `cargo prebind diff` even though structural provider verification
   cannot detect the change. Older codegen versions cannot read artifacts
   using the new primitive tags; existing artifacts and wire shapes are
   unchanged. See [the wire mappings](contracts.md#uuids-and-millisecond-times).
@@ -152,10 +152,10 @@ implicitly after an error: earlier operations may already have taken effect.
   multi-field variant. Lowering to the existing wire contract strips names of
   DTO types and canonicalizes argument and field order. Nothing changes on
   the wire. For mappings and limits see [typed contracts](contracts.md).
-- Source accepts the inline module above, or one public `#[link::library]`
+- Source accepts the inline module above, or one public `#[prebind::library]`
   trait with synchronous `&mut self` methods. Both allow public
-  `#[link::data]` records and enums,
-  `#[link::error]` enums, and `pub type` aliases. A small allowlist of Link
+  `#[prebind::data]` records and enums,
+  `#[prebind::error]` enums, and `pub type` aliases. A small allowlist of Prebind
   and standard-library type paths and imports is supported. Standard derives
   are not part of the portable artifact; generation supplies its own. Default
   method bodies are parsed but omitted, not evaluated or expanded.
@@ -165,9 +165,9 @@ implicitly after an error: earlier operations may already have taken effect.
   File inputs are capped at 1 MiB, and unknown fields, unknown references,
   cycles, invalid identifiers, and excessive depth or expansion are rejected.
 
-The older `cargo link inspect`/`import` flow still works for structural
+The older `cargo prebind inspect`/`import` flow still works for structural
 contracts and legacy local installations. Named [local installations](distribution.md)
 use the portable artifact to preserve declarations. [Recipes](recipes.md)
 generate the named Studio contract, client, and typed provider adapter;
-[Link Studio](../examples/studio/README.md) consumes them without adding
+[Prebind Studio](../examples/studio/README.md) consumes them without adding
 foreign-language bindings.

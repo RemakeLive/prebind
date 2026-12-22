@@ -1,6 +1,6 @@
-use link::prelude::*;
+use prebind::prelude::*;
 
-link::import!();
+prebind::import!();
 
 fn main() -> Result<()> {
     let db = sqlite::with(|studio| studio.db_open(":memory:".into()))?;
@@ -18,7 +18,7 @@ fn main() -> Result<()> {
     })?;
     let mut view = webview::connect()?;
     let id = view.open(webview::WindowOptions {
-        title: "Link quickstart".into(),
+        title: "Prebind quickstart".into(),
         width: 640,
         height: 360,
     })?;

@@ -44,7 +44,7 @@ function collect(artifact: string, pin: string) {
   const digest = Bun.CryptoHasher.hash("sha256", readFileSync(library), "hex");
   assert.equal(digest, pin.toLowerCase());
   const verifyMs = ms(check);
-  const sdk = ["crates/link", "crates/link-webview", "crates/link-macros"];
+  const sdk = ["crates/prebind", "crates/prebind-webview", "crates/prebind-macros"];
   const inputs: Record<Arm, string[]> = {
     app: ["examples/webview/app", ...sdk],
     source: ["examples/webview/source", "examples/webview/ui.rs", "examples/webview/app/index.html",

@@ -1,19 +1,19 @@
 # Typed IPC streams
 
-`link_live::channel` adds pull-based streaming to Link protocol 2 without
+`prebind_live::channel` adds pull-based streaming to Prebind protocol 2 without
 changing framing or existing services. A trusted pinned process exposes a
 `ChannelService(ChannelServer::new(name, major, handler)?)`. Each handler
 gets its own worker thread and a typed `Producer<Item, Event, Control>`.
 The caller gets a `RemoteStream<Item, Event, Control>` implementing
-`futures::Stream<Item = link::Result<Item>>`, plus a separate control handle.
+`futures::Stream<Item = prebind::Result<Item>>`, plus a separate control handle.
 
 ## Run the counter example
 
 From the repository root:
 
 ```sh
-cargo link build --manifest-path examples/live/Cargo.toml --bin live-stream
-cargo run --locked --offline -j2 -p link-live-example --bin live-stream -- EXE PIN
+cargo prebind build --manifest-path examples/live/Cargo.toml --bin live-stream
+cargo run --locked --offline -j2 -p prebind-live-example --bin live-stream -- EXE PIN
 ```
 
 Substitute the reviewed `artifact=` path for `EXE` and its independently
@@ -23,7 +23,7 @@ the stdio provider.
 
 ```rust
 use futures::StreamExt;
-use link_live_example::{Control, CounterStream, Run, COUNTER};
+use prebind_live_example::{Control, CounterStream, Run, COUNTER};
 
 let mut stream = CounterStream::connect(path, pin, timeout, COUNTER, Run::Controlled, 4).await?;
 let controls = stream.controls();

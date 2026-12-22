@@ -1,4 +1,4 @@
-// Matched non-GUI Desk workload comparing native Rust, Node-API under Bun and Node.js, and Link Micro.
+// Matched non-GUI Desk workload comparing native Rust, Node-API under Bun and Node.js, and Prebind Micro.
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -9,9 +9,9 @@ if (process.platform !== "linux" || !sdk || !catalog || !/^[a-f0-9]{64}$/.test(p
 const node = Bun.which("node");
 if (!node) throw Error("node executable not found on PATH");
 const dir = mkdtempSync(resolve(tmpdir(), "desk-reference-"));
-const cli = resolve(sdk, "bin/cargo-link");
+const cli = resolve(sdk, "bin/cargo-prebind");
 const env = { ...process.env, CARGO_NET_OFFLINE: "true", CARGO_INCREMENTAL: "1",
-  CARGO_PROFILE_DEV_DEBUG: "0", RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "", LINK_CACHE_DIR: `${dir}/cache` };
+  CARGO_PROFILE_DEV_DEBUG: "0", RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "", PREBIND_CACHE_DIR: `${dir}/cache` };
 function run(cwd: string, ...args: string[]) {
   const start = performance.now();
   const p = Bun.spawnSync(args, { cwd, env, timeout: 420_000, maxBuffer: 8 << 20 });
@@ -35,7 +35,7 @@ const native = `fn resize(width: u32) -> Vec<u8> {
     image::codecs::png::PngEncoder::new(&mut png).write_image(&resized, w, 72, image::ExtendedColorType::Rgba8).unwrap();
     png
 }`;
-const micro = `include!("../.link/modules.rs");
+const micro = `include!("../.prebind/modules.rs");
 fn resize(width: u32) -> Vec<u8> {
     sqlite::with(|api| {
         let id = api.db_open(":memory:".into())?;
@@ -85,10 +85,10 @@ for (const mode of modes) {
   }
   const path = modeDir(mode);
   if (isMicro(mode)) {
-    run(dir, cli, "link", "new", path, "--profile", "micro", ...(mode === "micro-lean" ? ["--lean"] : []));
-    run(path, cli, "link", "catalog", "import", resolve(catalog), pin);
-    run(path, cli, "link", "add", "sqlite", "image");
-    run(path, cli, "link", "install");
+    run(dir, cli, "prebind", "new", path, "--profile", "micro", ...(mode === "micro-lean" ? ["--lean"] : []));
+    run(path, cli, "prebind", "catalog", "import", resolve(catalog), pin);
+    run(path, cli, "prebind", "add", "sqlite", "image");
+    run(path, cli, "prebind", "install");
   } else {
     mkdirSync(`${path}/src`, { recursive: true });
     writeFileSync(`${path}/Cargo.toml`, `[workspace]

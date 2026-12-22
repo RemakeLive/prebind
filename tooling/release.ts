@@ -9,7 +9,7 @@ const assets = join(work, "assets");
 const ext = process.platform === "win32" ? ".exe" : "";
 function run(cwd: string, cmd: string[], cache = "producer-cache", env = process.env) {
   const result = Bun.spawnSync(cmd, {
-    cwd, env: { ...env, CARGO_NET_OFFLINE: "true", LINK_CACHE_DIR: join(work, cache) },
+    cwd, env: { ...env, CARGO_NET_OFFLINE: "true", PREBIND_CACHE_DIR: join(work, cache) },
     stderr: "inherit", maxBuffer: 4 << 20,
   });
   if (!result.success) throw Error(`release step failed: ${cmd[0]} ${cmd[1]}`);
@@ -36,16 +36,16 @@ for (const name of [
 const sdkPin = pin(run(work, [cli, "sdk", "export", "sdk"]));
 run(work, [cli, "sdk", "verify", "sdk", sdkPin]);
 const catalogPin = pin(run(project, [cli, "catalog", "export", join(work, "catalog")]));
-const installed = join(work, "sdk", "bin", `cargo-link${ext}`);
+const installed = join(work, "sdk", "bin", `cargo-prebind${ext}`);
 const app = join(work, "desktop");
-const consume = (cwd: string, ...args: string[]) => run(cwd, [installed, "link", ...args], "consumer-cache");
+const consume = (cwd: string, ...args: string[]) => run(cwd, [installed, "prebind", ...args], "consumer-cache");
 const smokePassed = "Generated pipeline, pinned tokenization and Candle, and GStreamer, OpenCV, PDFium, audio, and Redis default denial passed";
 consume(work, "new", app, "--profile", "micro", "--lean");
 consume(app, "catalog", "import", join(work, "catalog"), catalogPin);
 for (const name of ["sqlite", "image", "webview", "toolbox", "sqlx", "localnet", "inference", "media", "gateway", "audio"]) consume(app, "add", name);
 const example = readFileSync("docs/desktop-example.rs", "utf8").replace(/\r\n/g, "\n");
-const source = example.replace("use link::prelude::*;\n\nlink::import!();",
-  'use link::Result;\ninclude!("../.link/modules.rs");\nmod proof;')
+const source = example.replace("use prebind::prelude::*;\n\nprebind::import!();",
+  'use prebind::Result;\ninclude!("../.prebind/modules.rs");\nmod proof;')
   .replace("let db =", `assert_eq!(sqlx::with(|s| s.sqlx_group_totals(vec![20, 22]))?, 42);
     toolbox::with(|t| {
         assert_eq!(t.hex_encode(vec![0xab].into())?, "ab");
@@ -112,11 +112,11 @@ weightsAndBias.forEach((value, i) => candle.writeFloatLE(value, 8 + headerBytes 
 const candlePath = join(work, "candle.safetensors");
 writeFileSync(candlePath, candle, { mode: 0o600 });
 const smokeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !/^LINK_(?:MEDIA|INFERENCE|SERVICES_AUDIO|GATEWAY)_/i.test(key)));
-smokeEnv.LINK_INFERENCE_TOKENIZER = tokenizerPath;
-smokeEnv.LINK_INFERENCE_TOKENIZER_SHA256 = new Bun.CryptoHasher("sha256").update(tokenizer).digest("hex");
-smokeEnv.LINK_INFERENCE_CANDLE_MODEL = candlePath;
-smokeEnv.LINK_INFERENCE_CANDLE_MODEL_SHA256 = new Bun.CryptoHasher("sha256").update(candle).digest("hex");
+  !/^PREBIND_(?:MEDIA|INFERENCE|SERVICES_AUDIO|GATEWAY)_/i.test(key)));
+smokeEnv.PREBIND_INFERENCE_TOKENIZER = tokenizerPath;
+smokeEnv.PREBIND_INFERENCE_TOKENIZER_SHA256 = new Bun.CryptoHasher("sha256").update(tokenizer).digest("hex");
+smokeEnv.PREBIND_INFERENCE_CANDLE_MODEL = candlePath;
+smokeEnv.PREBIND_INFERENCE_CANDLE_MODEL_SHA256 = new Bun.CryptoHasher("sha256").update(candle).digest("hex");
 const message = run(work, [join(bundle, `desktop${ext}`)], "empty-cache", smokeEnv);
 if (!message.includes("WebView, SQLite, image and shared Studio session passed")) throw Error("desktop smoke failed");
 if (!message.includes(smokePassed))

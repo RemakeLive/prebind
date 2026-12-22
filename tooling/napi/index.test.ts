@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { Reader, basename, basenames, basenamesJson } from "./index";
 
 function withFile<T>(bytes: Buffer, run: (path: string) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), "linux-link-"));
+  const dir = mkdtempSync(join(tmpdir(), "prebind-"));
   try {
     const path = join(dir, "input");
     writeFileSync(path, bytes);
@@ -92,7 +92,7 @@ test("offsets are lossless bigint values and a closed reader stays closed", () =
 
 test("the wrapper and native entry both reject shared backing even with a shadowed buffer property", () => {
   withFile(Buffer.from("abcd"), (path) => {
-    const native = createRequire(import.meta.url)("./dist/linux_link.node");
+    const native = createRequire(import.meta.url)("./dist/prebind.node");
     for (const Read of [Reader, native.Reader]) {
       const reader = new Read(path);
       try {

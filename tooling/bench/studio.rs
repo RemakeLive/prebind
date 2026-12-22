@@ -66,7 +66,7 @@ fn main() {
             }
             let exe = dir
                 .join("debug")
-                .join(format!("link-studio{}", std::env::consts::EXE_SUFFIX));
+                .join(format!("prebind-studio{}", std::env::consts::EXE_SUFFIX));
             fs::write(scratch.join("src/main.rs"), &original).unwrap();
             for condition in ["cold", "warm", "edit"] {
                 if condition == "edit" {
@@ -80,8 +80,8 @@ fn main() {
                     .collect();
                 if condition == "cold" {
                     for engine in [
-                        "link-resources-provider",
-                        "link-codegen",
+                        "prebind-resources-provider",
+                        "prebind-codegen",
                         "rusqlite",
                         "image",
                         "ureq",
@@ -92,7 +92,7 @@ fn main() {
                 } else if condition == "warm" {
                     assert!(crates.is_empty());
                 } else {
-                    assert_eq!(crates, ["link-studio"]);
+                    assert_eq!(crates, ["prebind-studio"]);
                 }
                 fs::write(
                     out.join(format!("{pair}-{mode}-{condition}.txt")),

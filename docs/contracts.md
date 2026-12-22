@@ -1,6 +1,6 @@
 # Typed contracts and resolution
 
-On Linux and Windows, `link` can call a Rust implementation in-process or
+On Linux and Windows, `prebind` can call a Rust implementation in-process or
 exchange owned values with a separately built executable. The consumer
 does not need the provider source or a native Rust ABI. For strictly direct
 calls, use the generated direct wrapper or invoke the provider trait instead
@@ -9,16 +9,16 @@ The [native research transport](native.md) uses protocol 2 typed bodies,
 not the retired native ABI, and does not support dynamic JSON calls. The
 [portable contract](portable.md) preserves names and declaration order that
 the structural wire handshake omits; the [roadmap](roadmap.md) tracks
-remaining work. [Link Studio](../examples/studio/README.md) exercises the same
+remaining work. [Prebind Studio](../examples/studio/README.md) exercises the same
 generated resource API over direct Rust and pinned IPC.
 
 ## Declare the contract
 
-Put the contract in a small crate that depends on `link`. Both the provider
+Put the contract in a small crate that depends on `prebind`. Both the provider
 and the consumer can compile against it without depending on each other:
 
 ```rust
-use link::{data, library, Result};
+use prebind::{data, library, Result};
 
 #[data]
 pub struct Info {
@@ -33,23 +33,23 @@ pub trait Sample {
 }
 ```
 
-`#[link::library]` generates `SampleClient`, `SampleDirect<T>`, and
+`#[prebind::library]` generates `SampleClient`, `SampleDirect<T>`, and
 `SampleService<T>`. A provider
-implements `Sample` and calls `link::serve(SampleService(implementation))`.
+implements `Sample` and calls `prebind::serve(SampleService(implementation))`.
 Keep provider diagnostics on stderr; stdout carries protocol frames.
 
 A typed client connects with
-`SampleClient::resolve(link::Runtime::spawn(path, pin, timeout)?)`.
+`SampleClient::resolve(prebind::Runtime::spawn(path, pin, timeout)?)`.
 For in-process dispatch and the same validation, pass
-`link::Runtime::local(SampleService(implementation))` to `resolve`.
+`prebind::Runtime::local(SampleService(implementation))` to `resolve`.
 `SampleDirect(implementation)` instead calls the trait directly: no
 serialization, transport validation, or process isolation. See
 [`examples/typed`](../examples/typed/) for examples.
 
 Generated clients also expose `method_ref` for top-level `String` and
-`link::Bytes` arguments (`&str` and `&[u8]`, respectively) and `method_into`
+`prebind::Bytes` arguments (`&str` and `&[u8]`, respectively) and `method_into`
 for top-level string and byte results. For example, `client.echo_into(data,
-&mut output)` borrows a byte slice and reuses a caller-owned `link::Bytes`
+&mut output)` borrows a byte slice and reuses a caller-owned `prebind::Bytes`
 buffer. The destination is unchanged on error, including malformed or
 trailing reply bytes. These are client-only helpers: interfaces and wire
 shapes still use owned values. Helpers are not generated when the authored
@@ -65,9 +65,9 @@ conversion can allocate intermediate values.
 
 Supported wire types are `()`, `bool`, `String`, signed and unsigned integers
 through 64 bits, finite `f32`/`f64`, `Vec<T>`, `Option<T>`,
-`BTreeMap<String, T>`, `link::Bytes`, named records, tuples with 1–12
+`BTreeMap<String, T>`, `prebind::Bytes`, named records, tuples with 1–12
 elements, fixed arrays with 0–32 elements, and externally tagged enums.
-`#[link::data]` generates Serde implementations with the structural schema;
+`#[prebind::data]` generates Serde implementations with the structural schema;
 `#[derive(LinkType)]` supports a matching default Serde layout. Borrowed
 values, raw handles, custom Serde shapes, recursive schemas, and ambiguous
 options such as `Option<()>` or `Option<Option<T>>` are not supported.
@@ -76,7 +76,7 @@ Protocol 2 sends typed calls as MessagePack, using named record fields and
 argument tuples sorted by wire name. A generated client checks structural
 signatures at resolution and caches numeric method IDs from the normalized
 contract. IDs belong to that resolved session; do not persist them or reuse
-them across reconnects. `link::Bytes(pub Vec<u8>)` is raw binary on the typed
+them across reconnects. `prebind::Bytes(pub Vec<u8>)` is raw binary on the typed
 wire. The JSON handshake and dynamic calls are retained; dynamic `Bytes` are
 canonical padded standard Base64 strings. Whitespace, missing required
 padding, and nonzero unused bits are invalid. `Vec<u8>` remains a sequence, not
@@ -102,13 +102,13 @@ bare tag, while a payload case is a one-entry object or map:
 and named payload fields must match the schema exactly. Use a plain unit
 case rather than an empty tuple variant `Empty()`.
 
-A typed domain error is a value inside a successful Link call. Define its
-enum with `#[link::error]` (or `#[link::data]`), then return
-`link::Result<link::Outcome<User, LookupError>>`. `Outcome<T, E>` is an alias
+A typed domain error is a value inside a successful Prebind call. Define its
+enum with `#[prebind::error]` (or `#[prebind::data]`), then return
+`prebind::Result<prebind::Outcome<User, LookupError>>`. `Outcome<T, E>` is an alias
 for `std::result::Result<T, E>`, encoded as an `Ok` or `Err` payload case.
 A domain `Err` neither stops a batch nor breaks the connection; outer
 `io::Error` remains the call/transport error boundary. See the
-[portable provider example](../examples/typed/src/bin/link-portable.rs).
+[portable provider example](../examples/typed/src/bin/prebind-portable.rs).
 
 Existing protocol 2 value shapes are unchanged. For a contract using these
 new schema kinds, update the provider, SDK, and generator together: older
@@ -125,16 +125,16 @@ valid wire values.
 
 | Rust type | Meaning | Structural shape in JSON and MessagePack |
 | --- | --- | --- |
-| `link::Uuid` | 16 UUID octets in network order | An array of exactly 16 `u8` values, not a string or `Bytes` |
-| `link::Date` | Signed days since 1970-01-01; no timezone or time of day | `i32` |
-| `link::Timestamp` | Signed Unix milliseconds; `-1` is one millisecond before the epoch | `i64` |
-| `link::Duration` | Nonnegative elapsed time in whole milliseconds | `u64` |
+| `prebind::Uuid` | 16 UUID octets in network order | An array of exactly 16 `u8` values, not a string or `Bytes` |
+| `prebind::Date` | Signed days since 1970-01-01; no timezone or time of day | `i32` |
+| `prebind::Timestamp` | Signed Unix milliseconds; `-1` is one millisecond before the epoch | `i64` |
+| `prebind::Duration` | Nonnegative elapsed time in whole milliseconds | `u64` |
 
 UUID display is lowercase `8-4-4-4-12` hexadecimal. Parsing accepts either
 case with those exact hyphen positions; it does not require a particular
 UUID version or variant. Timestamp conversions use `TryFrom` in both
 directions and check the platform's `SystemTime` range. A `std::time::Duration`
-can be converted to `link::Duration` only if it fits in `u64` milliseconds
+can be converted to `prebind::Duration` only if it fits in `u64` milliseconds
 exactly; the reverse conversion is infallible. Conversions from either
 `SystemTime` or `std::time::Duration` reject sub-millisecond precision rather
 than rounding. There are no calendar-text or timezone conversions.
@@ -145,17 +145,17 @@ cannot distinguish their meanings from the corresponding raw values.
 
 ## Use the common catalog directly or over IPC
 
-Catalog version 2 uses `link::Bytes` for binary inputs and outputs, including
+Catalog version 2 uses `prebind::Bytes` for binary inputs and outputs, including
 file reads. To use the same implementation in-process, depend on
-[`link-common`](../crates/link-common/) and call `link_common::direct()`:
+[`prebind-common`](../crates/prebind-common/) and call `prebind_common::direct()`:
 
 ```rust
-let mut common = link_common::direct();
+let mut common = prebind_common::direct();
 let count = common.bytes_len(b"hello".to_vec().into())?;
 assert_eq!(count, 5);
 ```
 
-For a separately built executable, use the lightweight `link-catalog`
+For a separately built executable, use the lightweight `prebind-catalog`
 contract and register `"catalog"` at major version `2`, or import its schema
 offline. `sha256_batch` returns one digest per input; `sha256_packed` takes
 contiguous records of a nonzero width and returns contiguous 32-byte digests.
@@ -169,8 +169,8 @@ major version, rather than searching the filesystem or falling back:
 ```rust
 use std::{path::Path, time::Duration};
 
-fn run(path: &Path, pin: &str) -> link::Result<()> {
-    let mut providers = link::Registry::default();
+fn run(path: &Path, pin: &str) -> prebind::Result<()> {
+    let mut providers = prebind::Registry::default();
     providers.register("sample", 1, path, pin)?;
     let timeout = Duration::from_secs(5);
 
@@ -178,7 +178,7 @@ fn run(path: &Path, pin: &str) -> link::Result<()> {
     assert_eq!(typed.double(21)?, 42);
 
     let mut dynamic = providers.dynamic("sample", 1, timeout)?;
-    assert_eq!(dynamic.call("double", link::json!({"n": 7}))?, link::json!(14));
+    assert_eq!(dynamic.call("double", prebind::json!({"n": 7}))?, prebind::json!(14));
     Ok(())
 }
 ```
@@ -193,12 +193,12 @@ out-of-range values fail before the request is sent.
 
 ## Import without an interface crate
 
-Once you have a trusted local catalog `PATH` and `SHA256` from `cargo link-build`,
+Once you have a trusted local catalog `PATH` and `SHA256` from `cargo prebind-build`,
 run from the repository root:
 
 ```sh
-cargo link-inspect PATH SHA256 > target/catalog.json
-cargo link-import target/catalog.json Imported > examples/imported/src/imported.rs
+cargo prebind-inspect PATH SHA256 > target/catalog.json
+cargo prebind-import target/catalog.json Imported > examples/imported/src/imported.rs
 cargo run --locked --offline -j2 --manifest-path examples/imported/Cargo.toml -- PATH SHA256
 ```
 
@@ -210,10 +210,10 @@ The generator deduplicates structural DTOs and assigns synthetic names such
 as `LinkRecord0` and `LinkEnum2`, not the author's original type names. These
 names are not stable nominal IDs.
 Invalid or duplicate names, reserved identifiers, and unsupported types are
-rejected. The standalone example depends only on `link`; generate its ignored
+rejected. The standalone example depends only on `prebind`; generate its ignored
 `src/imported.rs` before building it.
 
-For an atomic local installation with `link::import!`, see the
+For an atomic local installation with `prebind::import!`, see the
 [distribution guide](distribution.md).
 
 ## Trust and failures

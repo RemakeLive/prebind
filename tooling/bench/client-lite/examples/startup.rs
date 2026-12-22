@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub mod math {
-    include!(env!("LINK_MATH_RS"));
+    include!(env!("PREBIND_MATH_RS"));
 }
 
 fn main() -> io::Result<()> {
@@ -21,13 +21,13 @@ fn main() -> io::Result<()> {
         let resolved = start.elapsed().as_nanos();
         // Independent probe, not a subtraction from or replacement for verified spawn.
         let start = Instant::now();
-        let hash = link::digest(&absolute)?;
+        let hash = prebind::digest(&absolute)?;
         let digest = start.elapsed().as_nanos();
         if !hash.eq_ignore_ascii_case(pin) {
             return Err(io::Error::other("provider pin mismatch"));
         }
         let start = Instant::now();
-        let runtime = link::Runtime::spawn(path, pin, Duration::from_secs(5))?;
+        let runtime = prebind::Runtime::spawn(path, pin, Duration::from_secs(5))?;
         let spawned = start.elapsed().as_nanos();
         let start = Instant::now();
         let mut api = math::MathClient::resolve(runtime)?;

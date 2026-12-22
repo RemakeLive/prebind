@@ -6,7 +6,7 @@ The same untrusted channel supplying a binary and its hash proves nothing.
 Review dependencies and build scripts separately. A compromised host,
 mutable dependency search path or compromised build input is out of scope.
 
-| Boundary | Enforced in Link | Evidence | Inherited / not provided |
+| Boundary | Enforced in Prebind | Evidence | Inherited / not provided |
 |---|---|---|---|
 | Direct | Generated Rust signatures; no ABI conversion | Direct conformance and catalog tests | Rust type checking; no isolation, deadlines or wire checks |
 | Installed client | Exact target, schema and generation; pinned executable at launch | Offline installation, failed update and tampering tests | Trusted project tree and Cargo build inputs. Fetch is a separate explicit action requiring hashes and release attestations; never downloads automatically |

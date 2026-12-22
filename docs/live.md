@@ -3,13 +3,13 @@
 For independent named modules, retained application-owned resources, and the
 Rust-only watcher, see [modular reload](modules.md).
 
-`link-live` works with the existing generated clients. `Worker::start` creates
+`prebind-live` works with the existing generated clients. `Worker::start` creates
 and owns the client on a dedicated thread; the client need not implement `Send`.
 The initialization call itself is synchronous.
 
 ```rust,ignore
-let worker = link_live::Worker::start(16, move || {
-    LiveClient::resolve(link::Runtime::spawn(&path, &pin, timeout)?)
+let worker = prebind_live::Worker::start(16, move || {
+    LiveClient::resolve(prebind::Runtime::spawn(&path, &pin, timeout)?)
 })?;
 worker.call(|client| client.command("increment".into())).await?;
 let mut views = worker.stream(4, |client, emit| {
@@ -42,13 +42,13 @@ or `recover`. An overflowing subscriber receives its buffered events,
 
 ## Stateful Rust logic
 
-`#[link_live::state(version = 1)]` declares a Link DTO with a positive state
-version; derive `Clone` for independent state. `#[link_live::hot]` on a
-function such as `apply(&mut State, String) -> link::Result<()>` generates
-`apply_hot()`. `#[link_live::view]` on `render(&State) -> link::Result<String>`
+`#[prebind_live::state(version = 1)]` declares a Prebind DTO with a positive state
+version; derive `Clone` for independent state. `#[prebind_live::hot]` on a
+function such as `apply(&mut State, String) -> prebind::Result<()>` generates
+`apply_hot()`. `#[prebind_live::view]` on `render(&State) -> prebind::Result<String>`
 generates `render_view()`. Register with
 `Module::new(state, apply_hot(), render_view())?`, optionally add
-`.with_migration(migrate)`, and `link::serve(LiveService(module))`.
+`.with_migration(migrate)`, and `prebind::serve(LiveService(module))`.
 
 Commands are 1–4,096 bytes; JSON state snapshots and rendered views are each
 strictly smaller than 256 KiB. Commands and restores commit only after the
@@ -70,9 +70,9 @@ From the repository root, build the two providers independently and use each
 command's `artifact=` and `sha256=` fields:
 
 ```sh
-cargo link-build --manifest-path examples/live/Cargo.toml --bin live-v1
-cargo link-build --manifest-path examples/live/Cargo.toml --bin live-v2
-cargo run --locked -j2 -p link-live-example --bin live-host -- PATH1 PIN1 PATH2 PIN2
+cargo prebind-build --manifest-path examples/live/Cargo.toml --bin live-v1
+cargo prebind-build --manifest-path examples/live/Cargo.toml --bin live-v2
+cargo run --locked -j2 -p prebind-live-example --bin live-host -- PATH1 PIN1 PATH2 PIN2
 bun tooling/live.ts
 ```
 

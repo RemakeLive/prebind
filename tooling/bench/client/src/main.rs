@@ -12,7 +12,7 @@ use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 static ALLOC: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 pub mod math {
-    include!(env!("LINK_MATH_RS"));
+    include!(env!("PREBIND_MATH_RS"));
 }
 
 fn sample<T>(name: &str, mut call: impl FnMut() -> io::Result<T>) -> io::Result<()> {
@@ -43,7 +43,7 @@ fn main() -> io::Result<()> {
         ));
     };
     let start = Instant::now();
-    let mut api = math::MathClient::resolve(link::Runtime::spawn(
+    let mut api = math::MathClient::resolve(prebind::Runtime::spawn(
         Path::new(exe),
         pin,
         Duration::from_secs(5),

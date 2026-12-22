@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use workbench::{Image, ImagePipeline, PreviewOutput, StudioClient};
 
 pub mod workbench {
-    include!(env!("LINK_WORKBENCH_RS"));
+    include!(env!("PREBIND_WORKBENCH_RS"));
 }
 
 const PNG: &[u8] = include_bytes!("../../../../examples/resources/fixtures/sample.png");
@@ -35,7 +35,7 @@ fn main() -> io::Result<()> {
             "expected Workbench executable, pin and run index",
         ));
     };
-    let mut client = StudioClient::resolve(link::Runtime::spawn(
+    let mut client = StudioClient::resolve(prebind::Runtime::spawn(
         Path::new(exe),
         pin.to_str().ok_or(io::ErrorKind::InvalidInput)?,
         Duration::from_secs(5),

@@ -1,11 +1,11 @@
 # Bounded bulk transfers
 
-`link_live::bulk` runs a byte-buffer transform in one explicitly pinned
-provider. It uses the ordinary `bulk` v1 Link library over protocol 2, not
+`prebind_live::bulk` runs a byte-buffer transform in one explicitly pinned
+provider. It uses the ordinary `bulk` v1 Prebind library over protocol 2, not
 multiplexing, and never sends local file paths. Build a fixture offline:
 
 ```sh
-CARGO_NET_OFFLINE=true cargo link build --manifest-path examples/live/Cargo.toml --bin live-bulk
+CARGO_NET_OFFLINE=true cargo prebind build --manifest-path examples/live/Cargo.toml --bin live-bulk
 # Or use --bin live-bulk-gzip for the portable gzip transform.
 ```
 
@@ -14,9 +14,9 @@ Pass the displayed `artifact` and its independently trusted `sha256` to
 
 ```rust
 use std::{path::Path, time::Duration};
-use link_live::bulk::{Buffer, Policy, Session};
+use prebind_live::bulk::{Buffer, Policy, Session};
 
-fn transfer(provider: &Path, pin: &str, input: &Path) -> link::Result<()> {
+fn transfer(provider: &Path, pin: &str, input: &Path) -> prebind::Result<()> {
     let input = Buffer::from_file(input)?;
     let mut session = Session::spawn(provider, pin, Duration::from_secs(10), Policy::Portable)?;
     let mut output = Vec::new();
@@ -70,7 +70,7 @@ shared memory on Windows or use unsafe code for this transfer.
 
 ## Local control
 
-Run `cargo run --release --locked --offline -j2 -p link-builder -- bench bulk EXE PIN --shared`
+Run `cargo run --release --locked --offline -j2 -p prebind-builder -- bench bulk EXE PIN --shared`
 against the identity provider on Linux. Omit `--shared` for portable only.
 The [Linux sample](../results/optimization/bulk.json) used release binaries
 on x86_64 GNU, three pairs of sessions alternating the first policy, two

@@ -5,10 +5,10 @@ non-default `mux` feature in both the provider and the client:
 
 ```toml
 [dependencies]
-link = { path = "path/to/linux-link/crates/link", features = ["mux"] }
+prebind = { path = "path/to/prebind/crates/prebind", features = ["mux"] }
 ```
 
-Both ends also opt in at runtime: `link::mux::serve` and `link::mux::Pool::spawn`.
+Both ends also opt in at runtime: `prebind::mux::serve` and `prebind::mux::Pool::spawn`.
 Passing a standard provider to `Pool` fails negotiation; the pool never falls back.
 Standard clients and providers still use the original protocol 2 hello.
 
@@ -17,19 +17,19 @@ Standard clients and providers still use the original protocol 2 hello.
 Mark only independent, stateless exported functions as parallel:
 
 ```rust
-#[link::exports(name = "math", version = 1, api = Math)]
+#[prebind::exports(name = "math", version = 1, api = Math)]
 pub mod math {
-    #[link::export(concurrency = "parallel")]
+    #[prebind::export(concurrency = "parallel")]
     pub fn add(a: u64, b: u64) -> u64 {
         a.wrapping_add(b)
     }
 }
 
-fn main() -> link::Result<()> {
-    link::mux::serve(
+fn main() -> prebind::Result<()> {
+    prebind::mux::serve(
         || math::MathService(math::MathProvider),
-        link::mux::ServeOptions {
-            parallel: math::LINK_PARALLEL_METHODS,
+        prebind::mux::ServeOptions {
+            parallel: math::PREBIND_PARALLEL_METHODS,
             workers: 2,
             inflight: 16,
         },
@@ -47,7 +47,7 @@ can supply an explicit allowlist, and must not include stateful operations.
 The server owns one exclusive instance and one independent instance per
 parallel worker. The author must ensure independent instances do not share
 hidden mutable state or stateful handles through globals, files, or other
-external resources. `link::mux::cancelled()` observes cancellation only on
+external resources. `prebind::mux::cancelled()` observes cancellation only on
 the dispatch thread and only for the current call. In long jobs, check it
 at appropriate interruption points. For example, returning
 `std::io::ErrorKind::Interrupted` stops the rest of a typed batch.
@@ -55,9 +55,9 @@ at appropriate interruption points. For example, returning
 ## Call
 
 ```rust
-use link::mux::{CallOptions, Config, Pool, Priority};
+use prebind::mux::{CallOptions, Config, Pool, Priority};
 
-fn add_pair(provider: &std::path::Path, pin: &str) -> link::Result<(u64, u64)> {
+fn add_pair(provider: &std::path::Path, pin: &str) -> prebind::Result<(u64, u64)> {
     let pool = Pool::spawn(provider, pin, Config::default())?;
     let a = pool.submit::<u64>("add", (1u64, 2u64), CallOptions::default())?;
     let b = pool.submit::<u64>("add", (3u64, 4u64), CallOptions {
@@ -92,7 +92,7 @@ synchronously; use separate clients or `submit` to overlap requests.
   locally; a deadline on a dispatched job closes and reaps that child and
   fails its outstanding calls. No jobs are retried, and dead children are
   not restarted automatically. Ordinary provider call errors are nonfatal.
-- Negotiation uses bounded JSON messages identifying `link.mux.v1` and
+- Negotiation uses bounded JSON messages identifying `prebind.mux.v1` and
   protocol 2. Calls and replies use MessagePack envelopes with 64-bit IDs
   around the existing typed v2 bodies. The envelope reserves 64 bytes of
   the existing 1 MiB frame. Unknown reply IDs or invalid frames close the

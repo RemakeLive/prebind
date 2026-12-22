@@ -10,7 +10,7 @@ if (provider || pin) {
   for (const round of rounds) {
     for (const mode of round % 2 ? ["napi", "rust"] : ["rust", "napi"]) {
       const command = mode === "rust"
-        ? [join(import.meta.dir, "typed/target/release/link-timing"), provider, pin]
+        ? [join(import.meta.dir, "typed/target/release/prebind-timing"), provider, pin]
         : [process.execPath, join(import.meta.dir, "bench.ts"), "--baseline"];
       const child = Bun.spawnSync(command, { stderr: "inherit" });
       assert(child.success);

@@ -15,7 +15,7 @@ if (paths.length) {
   }
   for (let i = 0; i < 3; i++) {
     for (const mode of modes) {
-      const exe = "link-probe-timing" + (process.platform === "win32" ? ".exe" : "");
+      const exe = "prebind-probe-timing" + (process.platform === "win32" ? ".exe" : "");
       const cmd = [join(import.meta.dir, "probe/target/release", exe), mode];
       if (mode === "ipc") cmd.push(...paths.slice(0, 2));
       if (mode === "native") cmd.splice(1, 1, ...paths.slice(2));

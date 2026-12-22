@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const root = process.cwd();
 const dir = mkdtempSync(resolve("target/desktop-"));
 const cli = resolve(Bun.argv[2]);
-const env = { ...process.env, LINK_CACHE_DIR: `${dir}/cache`, CARGO_NET_OFFLINE: "true",
+const env = { ...process.env, PREBIND_CACHE_DIR: `${dir}/cache`, CARGO_NET_OFFLINE: "true",
   GDK_BACKEND: "x11", LIBGL_ALWAYS_SOFTWARE: "1" };
 function run(cwd: string, cmd: string[], extra = {}) {
   const start = performance.now();
@@ -54,11 +54,11 @@ image = { version = "=0.25.10", default-features = false, features = ["png"] }
     run(root, [cli, "new", cwd, "--profile", profile]);
     if (mode === "micro") {
       for (const name of ["sqlite", "image", "webview"]) link("prepare", name);
-    } else copyFileSync(`${dir}/micro/Link.toml`, `${cwd}/Link.toml`);
+    } else copyFileSync(`${dir}/micro/Prebind.toml`, `${cwd}/Prebind.toml`);
     for (const name of ["sqlite", "image", "webview"]) link("add", name);
     link("install");
-    if (profile !== "standard") source = example.replace("use link::prelude::*;\n\nlink::import!();",
-      'use link::Result;\ninclude!("../.link/modules.rs");');
+    if (profile !== "standard") source = example.replace("use prebind::prelude::*;\n\nprebind::import!();",
+      'use prebind::Result;\ninclude!("../.prebind/modules.rs");');
   }
   copyFileSync("examples/resources/fixtures/sample.png", `${cwd}/src/sample.png`);
   const edit = (n: number) => writeFileSync(`${cwd}/src/main.rs`,

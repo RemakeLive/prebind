@@ -101,6 +101,7 @@ jobs:
           cd "$work"
           cargo prebind new app --profile micro --lean
           cd app
+          cargo prebind catalog import "${{ steps.setup.outputs.catalog-dir }}" "${{ steps.setup.outputs.catalog-index-sha256 }}"
           cargo prebind add sqlite
           cargo prebind install
           cargo prebind check

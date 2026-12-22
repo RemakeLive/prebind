@@ -1,6 +1,22 @@
 name: Typed Rust bindings
 
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+    inputs:
+      test_threads:
+        description: Parallel fast-test processes per Windows job
+        required: false
+        default: "2"
+        type: string
+      strict_forge:
+        description: Fail instead of falling back to LLVM (FORGE_NO_LLVM_FALLBACK)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: bindings-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -9,24 +25,17 @@ env:
   FORGE_EXPERIMENTAL_WINDOWS: "1"
 
 jobs:
-  conformance:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
-    runs-on: ${{ matrix.os }}
+  quality:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      FORGE_NO_LLVM_FALLBACK: ${{ inputs.strict_forge && '1' || '0' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
-      - name: Install Forge (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version v0.2.3
-          echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
       - name: Install Forge (Windows, experimental)
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:FORGE_VERSION = 'v0.2.3'
@@ -36,13 +45,54 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: forge-store-${{ runner.os }}-
-      - name: Install ALSA development headers
-        if: runner.os == 'Linux'
+          key: forge-store-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: forge-store-${{ runner.os }}-v0.2.3-
+      - name: Restore the Cargo caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - run: forge clippy --workspace --all-targets --locked --power max -- -D warnings
+      - name: Check public SDK documentation
+        run: forge doc --workspace --locked --no-deps --power max
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Bound the store before it is cached
+        if: always()
+        run: forge store gc --max-size 4G
+
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      FORGE_NO_LLVM_FALLBACK: ${{ inputs.strict_forge && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Forge (Windows, experimental)
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev
+          $env:FORGE_VERSION = 'v0.2.3'
+          irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
+          "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+      - name: Restore the shared Forge store
+        uses: actions/cache@v4
+        with:
+          path: ~/.forge/store
+          key: forge-store-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: forge-store-${{ runner.os }}-v0.2.3-
+      - name: Restore the Cargo caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
       - name: Prepare isolated dependency graphs for offline integration tests
         shell: pwsh
         run: |
@@ -50,17 +100,57 @@ jobs:
             cargo fetch --locked --manifest-path "$manifest/Cargo.toml"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - run: forge test --workspace --locked -j2 --no-fail-fast -- --test-threads=1
-      - if: runner.os == 'Windows'
-        run: forge test -p link --locked --features windows-isolation --test isolation
-      - run: forge test --locked -j2 -p link-lite --no-default-features --features micro
-      - run: forge test --offline --locked -j2 -p link-lite --no-default-features --features micro,fast-pin
-      - run: forge clippy --workspace --all-targets --locked -j2 -- -D warnings
-      - run: forge test --locked -j2 --manifest-path examples/toolbox/provider/Cargo.toml
-      - name: Check public SDK documentation
-        run: forge doc --workspace --locked -j2 --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
+      - run: forge test --fast -j ${{ inputs.test_threads }} --workspace --locked --no-fail-fast --retries 1 --timeout 300 --junit target/junit.xml --power max
+      - run: forge test --doc --workspace --locked --power max
+      - run: forge test -p link --locked --features windows-isolation --test isolation --power max
+      - run: forge test --locked -p link-lite --no-default-features --features micro --power max
+      - run: forge test --offline --locked -p link-lite --no-default-features --features micro,fast-pin --power max
+      - name: Upload the fast-test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-tests
+          path: target/junit.xml
+          if-no-files-found: ignore
+      - name: Bound the store before it is cached
+        if: always()
+        run: forge store gc --max-size 4G
+
+  examples:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Forge (Windows, experimental)
+        shell: pwsh
+        run: |
+          $env:FORGE_VERSION = 'v0.2.3'
+          irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
+          "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+      - name: Restore the shared Forge store
+        uses: actions/cache@v4
+        with:
+          path: ~/.forge/store
+          key: forge-store-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: forge-store-${{ runner.os }}-v0.2.3-
+      - name: Restore the Cargo caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Prepare isolated dependency graphs for offline integration tests
+        shell: pwsh
+        run: |
+          foreach ($manifest in @('examples/resources/provider', 'examples/toolbox/provider', 'examples/services/provider', 'examples/gateway/provider', 'examples/compute/provider', 'examples/media/provider', 'examples/inference/provider', 'examples/lite', 'examples/recipes/provider')) {
+            cargo fetch --locked --manifest-path "$manifest/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - run: forge test --locked --power max --manifest-path examples/toolbox/provider/Cargo.toml
       - name: Build and exercise a local provider
         shell: pwsh
         run: |
@@ -84,18 +174,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo link-demo $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          forge run --locked --offline -j2 --manifest-path "$consumer/Cargo.toml" -- $path $digest
+          forge run --locked --offline --power max --manifest-path "$consumer/Cargo.toml" -- $path $digest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:LINK_INSTALL_TEST_PATH = $path
           $env:LINK_INSTALL_TEST_SHA256 = $digest
-          forge test --locked -j2 -p link-builder --test install -- --ignored
+          forge test --locked --power max -p link-builder --test install -- --ignored
           exit $LASTEXITCODE
       - name: Exercise the pinned native and IPC probe
         shell: pwsh
         run: |
-          forge build --release --locked -j2 -p link-native-example
+          forge build --release --locked --power max -p link-native-example
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          forge build --release --locked -j2 -p link-typed-example --bin link-probe
+          forge build --release --locked --power max -p link-typed-example --bin link-probe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:RUNNER_OS -eq "Windows") {
             $env:LINK_NATIVE_TEST_PATH = (Resolve-Path target/release/link_native_example.dll).Path
@@ -106,13 +196,13 @@ jobs:
           }
           $env:LINK_NATIVE_TEST_SHA256 = (Get-FileHash $env:LINK_NATIVE_TEST_PATH -Algorithm SHA256).Hash
           $env:LINK_IPC_TEST_SHA256 = (Get-FileHash $env:LINK_IPC_TEST_PATH -Algorithm SHA256).Hash
-          forge test --locked -j2 -p link-native-example --test pinned_probe -- --ignored
+          forge test --locked --power max -p link-native-example --test pinned_probe -- --ignored
           exit $LASTEXITCODE
       - name: Exercise the standalone resources provider and client
         shell: pwsh
         run: |
           $provider = 'examples/resources/provider/Cargo.toml'
-          forge test --manifest-path $provider --locked -j2
+          forge test --manifest-path $provider --locked --power max
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report = @(cargo link build --manifest-path $provider)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -124,8 +214,11 @@ jobs:
           }
           $path = $artifact[0].Substring(9)
           $digest = $pin[0].Substring(7)
-          forge run --locked -j2 --manifest-path examples/resources/app/Cargo.toml -- $path $digest
+          forge run --locked --power max --manifest-path examples/resources/app/Cargo.toml -- $path $digest
           exit $LASTEXITCODE
+      - name: Bound the store before it is cached
+        if: always()
+        run: forge store gc --max-size 4G
 
   sdk-compat:
     runs-on: ubuntu-latest

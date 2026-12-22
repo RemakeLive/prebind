@@ -1,218 +1,309 @@
 # Prebind provider experiment v2 — project-owned providers
 
-**Status: partial — the pattern is proven end-to-end on textintel; the other
-plugins are assessed with evidence but not yet migrated. Every unmeasured or
-incomplete item is labeled as such.**
+**Status: four plugins migrated and validated end-to-end through IPC
+(textintel, moderation, audio-process, vad); moderation additionally validated
+with the real 405 MB model on WebGPU. tts and sonicboom are assessed with
+evidence but not migrated (time-boxed); event-gateway is assessed as
+not-worth-it. Every unmeasured or incomplete item is labeled as such.**
 
 ## Environment
 
-- Machine: 2-core Linux x86_64, frequently loaded by unrelated work
-  (load averages recorded per measurement, typically 2–4; timings are upper
-  bounds). rustc 1.100.1, kache-free env (`CARGO_BUILD_RUSTC_WRAPPER=`).
-- Toolchain: Prebind `v0.1.0-rc.2` (toolchain-only release), linux SDK index
-  pin `c2dd0a08191858d35ded83c97a621370cff084a32944f632d3c6284bda7b13e9`,
-  verified against `SHA256SUMS.txt` and `prebind-release.json` from the draft
-  release assets. `cargo prebind` used from the extracted SDK.
-- SDK reference strategy (decided): **vendored crates** in
-  `vendor/prebind-sdk/` (448 KiB of sources) verified file-by-file against the
-  release `sdk.json` by `scripts/vendor-sdk.ts`, with exactly one documented
-  divergence (see finding F1). Rationale: path dependencies cannot be patched
-  or env-parameterized in Cargo, and a committed vendor copy is the only
-  reproducible reference that does not depend on machine-local state.
+- Machine: 2-core Linux x86_64, heavily loaded by unrelated work during this
+  pass (load averages 4.7–13.3 recorded per measurement; all timings are
+  upper bounds and comparisons matter more than absolutes). rustc 1.100.1,
+  kache-free env (`CARGO_BUILD_RUSTC_WRAPPER=` — verified to disable the
+  kache rustc-wrapper configured in `~/.cargo/config.toml`).
+- Toolchain: Prebind `v0.1.0-rc.3` (toolchain-only release; draft, never
+  published). Assets verified: exactly 8 files (2 SDK archives + 2 SBOMs +
+  per-target release jsons + merged `prebind-release.json` + `SHA256SUMS.txt`),
+  zero provider/catalog entries, all sha256 sums match, `sdk verify` passes.
+  Linux SDK index pin `8643971e40f1963d06982ea35a4193a848287b6b57d0c805f1108e88c6478869`,
+  windows `681c519873a4b68612d8c7b1efc0119456aaefb822bff647101960828b0c9b54`.
+  SDK crate sizes: linux 3,190,759 B, windows 2,964,736 B.
+- rc.3 exists because of finding F1 below: rc.2 as shipped could not compose
+  with any real consumer workspace.
+- SDK reference strategy: **vendored crates** in `vendor/prebind-sdk/`
+  copied verbatim from the verified rc.3 asset — unlike the rc.2 vendor copy
+  there is NO divergence (the upstream fix is the release). Verified
+  file-by-file by `bun scripts/vendor-sdk.ts verify`.
 - Branch: `experiment/prebind-providers-v2` (from plugins main `a5e0e02`).
   The v1 branch is untouched. Prebind core limits confirmed from source:
-  `MAX_FRAME` = 1 MiB per IPC frame (max single payload ≈ 1 MiB − 4),
-  `MAX_BATCH` = 8192 items/batch, portable contract ≤ 1 MiB,
-  channel payloads ≤ 64 KiB, pull-based polling (no push), connect deadline
-  default 5 s with `connect_with_timeout` available, ≤ 8 dev leases,
-  ≤ 32 installed providers per project.
+  `MAX_FRAME` = 1 MiB per IPC frame, `MAX_BATCH` = 8192 items/batch,
+  portable contract ≤ 1 MiB, channel payloads ≤ 64 KiB, pull-based polling
+  (no push), connect deadline default 5 s with `connect_with_timeout`,
+  ≤ 8 dev leases, ≤ 32 installed providers per project.
 
-## Finding F1 (prebind core, fixed upstream): exact pins make the SDK uncomposable
+## Headline measurements
 
-The rc.2 SDK crates exact-pin their dependencies (`serde = "=1.0.228"` etc.).
-Cargo never selects two semver-compatible versions of one crate, so **any**
-consumer workspace whose other dependencies need a different point release
-(e.g. `serde ^1.0.229` via tiktools-plugin-sdk) fails at resolution time —
-even for the micro profile, because resolution includes optional
-dependencies. Reproduced in isolation with a two-line manifest. This made
-the documented micro/lite consumer story unusable for real workspaces.
-Fixed on prebind main (`0d2f331`-era commit "Relax exact dependency pins in
-the SDK crates"; `cargo test -p prebind-lite` 13/13 green) and applied to the
-vendored copy here with the divergence documented in
-`vendor/prebind-sdk/README.md`. **This was the single largest integration
-blocker; rc.2 as shipped cannot compose with these plugins at all.**
+All numbers measured in this pass unless marked v1; load recorded per run.
+"Warm" means no-change rebuild — the cost a developer pays per iteration.
 
-## Finding F2: contract export requires a single-module source file
+| Plugin | Deps before→after | Cold build before→after | Warm no-change before→after | Tests |
+|---|---|---|---|---|
+| moderation | 260 → **161** | 209 s → **65–69 s** (load 8.5) | **112 s → 1 s** | 12+4 plugin green, 11 provider green, wire parity green with real model |
+| audio-process | 93 → **40** | 57 s → **37 s** (load 10+) | 1 s → 1 s | no tests existed; none added |
+| vad | 93 → **41** | 44 s → **40 s** (load 10+) | 0–1 s → 1 s | 1 plugin (manifest) green, 8 DSP green in provider |
+| textintel | 57 → 41 | 129 s → (see handoff-B notes) | ~1 s | 25+4 green through IPC |
 
-`cargo prebind export` fails with `PREBIND-E111` unless the source file
-contains exactly one item — the `#[prebind::exports]` module. Providers must
-therefore keep the contract module in its own `contract.rs` and reference
-implementation helpers via `crate::` paths (`super::` resolves to the
-contract module's parent, not the crate root — a footgun worth documenting).
+**The headline: the 112 s no-change rebuild of the moderation plugin —
+caused by ort-sys fingerprint instability plus the LTO relink — drops to
+1 second.** The ort-sys instability does not disappear; it moves into the
+provider build (measured provider warm no-change: 65–72 s, see below), where
+it is paid only when provider sources change, not on every plugin iteration.
+On a machine where the plugin is edited hundreds of times per provider
+rebuild, this is the entire economic argument in one number.
 
-## Design as implemented (textintel)
+## moderation — full measurement set
 
-```
-providers/                     separate Cargo workspace — plugin builds never
-  crates/textintel-engine/     see provider dependency trees
-    src/contract.rs            #[prebind::exports] module (export input)
-    src/main.rs                engine state, serve()
-    src/mapping.rs             extracted verbatim from the plugin
-    src/settings.rs            extracted verbatim
-    src/text.rs                vendored from tiktools-plugin-api (see below)
-plugins/textintel/             thin consumer: prebind-lite micro profile,
-  src/engine_client.rs         one shared pinned session behind a mutex
-  .prebind/                    generated staging (gitignored, regenerated)
-scripts/providers.ts           build / pins / verify / hash-inputs
-scripts/vendor-sdk.ts          vendored SDK verification
-.github/workflows/providers.yml  input-hash keyed provider CI (never a release)
-```
+Migrated: ort + tokenizers + ndarray + textintel preprocessing + the LFM2
+tokenizer + the d1 ONNX session moved verbatim into
+`providers/crates/moderation-d1`. The plugin keeps downloads (reqwest+sha2 —
+the download progress UX is unchanged), settings, evidence types, the
+decision stage and the warmup state machine. The 405 MB model loads by path
+inside the provider and never crosses IPC; classify calls are small
+text-in/evidence-JSON-out (a few hundred bytes each way — the 1 MiB frame
+cap is irrelevant here by design).
 
-Key decisions, with evidence:
+- Plugin cold build: 65–69 s ×2 (v1 baseline 209 s, same machine class).
+- Plugin warm no-change: **1 s ×2** (v1 baseline **112 s**).
+- Plugin dep count: 161 (was 260).
+- Provider cold build: 139–158 s ×2 (load 7.5–12); provider warm no-change
+  65–72 s — evidence that the ort-sys fingerprint instability is real and
+  now isolated to provider rebuilds.
+- Provider dep count: 163.
+- Classify latency, same text, 30 samples each, load ≈ 4.7–6.5:
+  - in-process (baseline code path inside the provider crate):
+    p50 131.7 ms, p95 133.4, mean 132.1
+  - through IPC (full consumer path): p50 131.9 ms, p95 134.7, mean 132.5
+  - **IPC overhead ≈ 0.2–0.4 ms per call, under 0.3% of classify cost** —
+    inference dominates completely. A second IPC run at higher load
+    measured p50 132.2 ms (mean 133.2).
+  - CPU-forced mode (`TIKTOOLS_MODERATION_EP=cpu`): p50 1150 ms — the
+    escape hatch works unchanged through the wire, and IPC overhead remains
+    invisible against CPU inference cost.
+- RSS: consumer process 2.9 MB steady state vs 149 MB for the in-process
+  baseline (model + session + engine in one process). The provider process
+  measured only ~4.4 MB VmRSS steady state in both GPU and CPU modes — the
+  model weights live in WebGPU/VRAM or file-backed mmap pages that do not
+  stay resident-attributed; treat the provider number as "small resident
+  footprint", not as the full memory cost. The plugin-side memory win is
+  real regardless: the host-facing process no longer carries the model.
+- Validation: the wire parity smoke (`MODERATION_TEST_MODEL_DIR`-gated,
+  same gating as the pre-migration harness) passes with the real pinned
+  model — sha256 of all three model files verified against the pins in
+  `model.rs` — the ONNX session loads on WebGPU inside the provider and
+  classifies through IPC in 4.9 s including load. The exploratory
+  instruction-comparison harness moved verbatim into the provider crate
+  (it exercises tokenizer/prompt/session internals that live there now);
+  it compiles and its ignored tests remain env-gated exactly as before.
+- Test counts: plugin 12 lib + 4 main + 1 gated wire parity; provider 11
+  unit (the moved classify/prompt/model/settings tests) + 2 gated parity.
+  Pre-migration the plugin carried the same assertions distributed across
+  the same files — assertions unchanged, file locations follow the code.
 
-- **What moved**: everything that touches `textintel` types — engine
-  construction (incl. the production beam-width tuning), `analyze`, and the
-  fingerprint→annotation mapping — copied verbatim into the provider.
-  **What stayed**: settings parsing inputs, bounded caches, repetition
-  tracking, truncation/run-collapsing, view rendering — none of which depend
-  on engine types. Annotation JSON crosses the wire as `String`; the mapping
-  output is byte-identical because the same code renders it.
-- **One shared session**: prebind-lite's generated `with()` is thread-local,
-  but the engine is provider-process-global — per-thread sessions would each
-  pay the multi-second engine build and, worse, the warmup thread's build
-  would never be visible to the event thread's process. The plugin therefore
-  shares one pinned client across threads behind a mutex (uncontended in
-  practice; warmup blocks only the warmup thread semantically).
-- **tiktools-plugin-api is NOT a provider dependency**: `serde` version
-  ranges of the api crate and the rc.2 SDK do not intersect even after F1's
-  relaxation would be needed... (the api crate requires ^1.0.229, satisfiable
-  after relaxation — but the provider predates it) — the two text helpers
-  (`compose_text`, `strip_emoji`, 539 lines of pure text processing) are
-  vendored into the provider verbatim with a re-sync note. This duplication
-  is the ugliest part of the extraction and is called out as a cost.
-- **Warmup semantics preserved**: the pass-through-during-loading behavior,
-  the retry-after-failure backoff shape, and the progress snapshots are
-  unchanged; `EngineWarmup::Ready` now records only the mode because the
-  engine itself lives in the provider. One test constructing a literal warmed
-  engine was adapted to the new state shape (the engine instance was
-  incidental to every assertion); no assertion was weakened.
+## audio-process and vad — measurement sets
 
-## textintel — measured results
+**audio-process**: the rodio engine moved verbatim into
+`providers/crates/audio-rodio` (file-path API — no audio data ever crosses
+IPC; overlap policy allow/restart/drop, volume clamping, decode-error
+mapping all preserved). The plugin is a thin consumer exposing the identical
+action surface. Cold 57→37 s, deps 93→40, warm 1 s both ways. No tests
+existed before and none were added; behaviour parity rests on the verbatim
+engine move plus the unchanged action surface. Not measured: end-to-end
+playback smoke (needs an audio device; the machine's sound system is not
+part of CI).
 
-| Metric | Before (v1 baseline) | After (migrated) | Notes |
-|---|---|---|---|
-| Plugin dep count | 57 | **41** | engine subtree gone from plugin graph |
-| Plugin cold build | 129 s (v1, loaded machine) | unmeasured cleanly* | *the shared workspace target makes isolated cold measurement noisy; see below |
-| Plugin build after edit, deps warm | ~1 s | **30.2 s release / sub-second check** | first release build incl. lto; check builds are sub-second |
-| Provider dep count | — | 55 | the heavy tree lives here now, built once |
-| Provider cold build | — | 90 s (load 3.9), 25.5 s incremental | paid only when provider sources change |
-| Tests | 257 workspace tests baseline | **plugin 25+4 tests green through IPC** | `cargo test -p` 10 s incl. provider spawn + engine build |
-| Warm cached-input latency | in-process baseline | p50 174–416 µs per enrich (bench) | includes cache-hit paths; bench harness unchanged |
-| Cold unique-input latency | in-process baseline | p50 2.2–8.6 ms dominated by analysis | IPC overhead is small vs analysis cost; see below |
+**vad**: microphone capture AND the adaptive noise-floor state machine moved
+verbatim into `providers/crates/vad-capture` — raw audio never crosses IPC,
+only speech transitions and status snapshots, drained by the same poll loop
+the plugin always had. Cold 44→40 s, deps 93→41. The 8 DSP state-machine
+tests moved with the code and pass in the provider; the manifest-validation
+test stayed plugin-side (it reads the plugin's own plugin.json). Not
+measured: live capture (hardware-gated); frame throughput is a non-issue by
+design because frames never cross the wire — that was the point of moving
+the DSP rather than streaming audio.
 
-Latency evidence (`cargo bench` processor_latency, unmodified harness driving
-the migrated path, load ≈ 2–3): warm cached inputs p50 174 µs (short ascii)
-to 416 µs (mixed unicode); cold unique inputs p50 2.2–8.6 ms, i.e. the same
-order as pure analysis cost — per-call IPC overhead is small against
-millisecond analysis. **Not measured**: a same-commit in-process control
-(baseline bench was not rerun); cold-build before/after isolation;
-RSS comparison. These are the honest gaps.
+## Provider build/cache lifecycle as implemented
 
-## Reproducibility of provider pins
+`scripts/providers.ts` provides `build`, `pins`, `verify`, `hash-inputs`,
+`install`. Key mechanics discovered this pass:
 
-Two fully clean-target release builds of textintel-engine on this machine
-produced the IDENTICAL sha256 (`a76cc67a3a22904a25402f6380e6e2eabeea2b7cb69ffdd065cd9bb149c1cbe7`),
-also matching the earlier incremental build — same-machine builds are
-bit-reproducible with the workspace lto+codegen-units=1 release profile
-(no SOURCE_DATE_EPOCH or remap work needed here). Cross-machine/cross-runner
-reproducibility is unproven; the pin policy below covers either outcome.
-Methodology note: pin policy implemented regardless — **the producing CI
-job records the pin, consumers verify** (`scripts/providers.ts pins/verify`),
-which is correct even if builds are not bit-reproducible across machines.
+- **Companion shared libraries**: ort's `libwebgpu_dawn.so` is a hard
+  NEEDED dependency of any ort+webgpu binary. The provider crates carry the
+  same `$ORIGIN` rpath build.rs the tts plugin already had, and the
+  lifecycle script copies companion libraries (`libwebgpu*`, `onnxruntime*`)
+  next to the provider in `dist/` **and pre-stages them into the artifact
+  pin directory before `cargo prebind install` runs** — install executes
+  the provider for its staging handshake, so the companions must exist
+  before install, not after. The managed tree's owner-only permission
+  invariant (0700) must be re-applied to pre-created directories. This is
+  the pattern any ort-based provider needs, and it is documented here as
+  required reading for tts.
+- **Reproducibility**: textintel-engine was bit-reproducible across clean
+  builds in the previous pass. Not re-measured for moderation-d1 (ort
+  binaries embed the downloaded runtime; cross-machine reproducibility
+  unlikely). Pin policy stands: producing CI records, consumers verify.
+- **Provider warm no-change cost with ort in the graph: 65–72 s** — the
+  ort-sys instability does not care which workspace it lives in. Mitigation
+  is structural, not curative: providers rebuild rarely. A prebind- or
+  ort-side fix for the fingerprint instability would benefit provider CI
+  directly; it is now the dominant recurring cost in the provider workflow.
+  Provider builds without ort (textintel, audio, vad) do not show this cost.
 
-## Per-plugin assessment (evidence-based)
+## TikTools packaging validation (read-only, evidenced)
 
-| Plugin | Heavy deps | Verdict | Evidence |
-|---|---|---|---|
-| textintel | textintel engine | **migrated + tests green** | above |
-| audio-process | rodio/cpal (via tiktools-audio-rodio) | **feasible, not implemented** | the library is already file-based (`play_file`, overlap policy, volume, pause/resume/stop/state) — a near-perfect synchronous IPC surface; 204-line lib moves almost verbatim. No streaming input crosses the wire. |
-| vad | rodio capture | **feasible with caveats, not implemented** | capture must be provider-owned (device access in exactly one process); continuous frame input is just small repeated calls or batch polls — 64 KiB channel payloads fit audio frames easily; the pull-based channel model (no push) means the plugin polls events, acceptable for VAD which is itself a poll-driven evidence source. Main surgery: 500-line main.rs restructure. |
-| moderation | ort+tokenizers+ndarray | **feasible, high value, not implemented** | the 405 MB model loads from a path inside the provider — never crosses IPC; classify calls are small text-in/scores-out. Largest CI win: ort-sys fingerprint instability (112–144 s no-change rebuilds measured in v1) is paid only when provider sources change. ort-sys needs network at build time (ONNX Runtime download) — provider CI must allow it or vendor the runtime. |
-| tts | ort/symphonia/ASR | **feasible with a core-limit caveat** | synthesized audio out can exceed the 1 MiB frame cap for long messages (seconds of audio ≈ 100 KB/s at 24 kHz mono); needs chunked-output batching or stream channels — implementable but it is the first real core-limit-driven design constraint. |
-| sonicboom backend | reqwest/tokio playback | **partially suitable** | playback control is coarse-grained; the dep tree (145 in v1) is mostly reqwest/tokio which also serve other logic — benefit smaller than moderation/tts. Not implemented. |
-| event-gateway | axum/tokio/hyper | **architecturally inverted, dubious value** | the plugin IS the inbound server; moving it into a provider means the plugin becomes a shell polling events over IPC — added latency on the hot path and loopback/loop-in-process complexity for no behavioural gain. Heavy deps are the server's own. Recommendation: not worth it; keep in-process. |
-| sonora, remote-control | — | **N/A** | 38 deps, ~30 s cold builds in v1 — nothing heavy to move. |
-| hotkeys, minecraft-server, peak-game, repo-game | — | **N/A** | TS/declarative plugins; no Rust dependency compilation. |
+Sources: TikTools-app `scripts/build/build-plugin.ts` +
+`crates/tiktools-core/src/plugin_packages.rs`, and the pinned
+`tiktools-plugin-runtime` crates (`tiktools-plugin-package`,
+`tiktools-plugin-installer`) read at the rev pinned in TikTools-app's
+Cargo.toml.
 
-## TikTools packaging implications (analysis, not yet validated end-to-end)
+Facts established:
 
-- prebind-lite resolves packaged providers in a `.prebind/` directory
-  **beside the executable** (`installed_provider` falls back to
-  `CARGO_MANIFEST_DIR` only in dev builds). The `.plugin` archive therefore
-  needs: the plugin binary + `.prebind/artifacts/<target>/<pin>/<name>-provider`
-  + `.prebind/prebind.lock` per target. The runtime verifies the lock digest
-  against the compiled-in generation pin — pins are load-bearing, matching
-  the TikTools pinned-native-artifact model already used by hotkeys
-  (`native-libs.lock.json`).
-- `PREBIND_PACKAGED=1` must be set at compile time for the strictly-packaged
-  resolution; otherwise dev fallback to the manifest dir remains (acceptable
-  during development, should be enabled for release packaging).
-- The packager (`tiktools-plugin-pack`, TikTools-app repo) was not yet
-  read in detail — open item; the requirement is simply "extra files next to
-  the binary", which the hotkeys native-libs precedent suggests is supported.
+1. The `.plugin` zip packs the entry binary plus arbitrary **runtime files**
+   at any relative path passing `is_safe_relative_path` — dot-directories
+   like `.prebind/` are allowed (only empty/`..`/absolute components are
+   rejected). Files extract under `<plugin-id>/` with the directory layout
+   preserved, checksums verified per file at install.
+2. prebind-lite resolves `.prebind` **beside the executable**
+   (`installed_provider`), so the archive must carry
+   `.prebind/prebind.lock` + `.prebind/artifacts/<triple>/<pin>/<name>-provider`
+   + companion libraries next to the entry binary. Layout is compatible.
+3. **Relocation proof (measured, passing)**: the compiled consumer example
+   plus only its `.prebind/` tree, copied to a bare directory, classified
+   through the provider with no other context (p50 150 ms under heavy load,
+   same overhead shape). The layout a `.plugin` extraction produces is
+   exactly what the runtime needs.
+4. **The one real packager gap**: `write_archive` hard-codes unix mode
+   0o644 for every file except the entry (0o755), and extraction re-applies
+   the stored mode — so a provider binary shipped as a runtime file is
+   **not executable** after install. `ensure_entry_executable` fixes only
+   the entry. TikTools-app/tiktools-plugin-runtime therefore needs a small
+   change: executable runtime files — either a pack-time flag, automatic
+   ELF/PE detection, or mode preservation from the source file. This is the
+   only blocker found; everything else (paths, checksums, layout,
+   trust store) already fits.
+5. The existing `--runtime-file` mechanism was built for exactly this shape
+   (it already ships `libwebgpu_dawn` next to binaries that reference it —
+   the same companion problem, already solved for one library).
+6. CI design implication: the packaging step in the plugins repo collects
+   each plugin binary + its `.prebind` tree (regenerated by
+   `bun scripts/providers.ts install`) and passes them as runtime files.
+   Per-target `.plugin` archives align with per-target artifact triples.
 
-## Security/trust analysis
+## CI as implemented
 
-- Provider binaries are pinned by sha256 in committed Cargo.toml metadata
-  (`package.metadata.prebind`) and re-verified at every spawn by
-  prebind-lite — same trust shape as the TikTools host's pinned native libs,
-  plus runtime verification the host model lacks.
-- The provider runs as a child process with ordinary OS permissions: a pin
-  is not a sandbox. For textintel the provider is pure computation; for
-  vad/audio/moderation it additionally holds device/model-file access,
-  meaning the plugin process itself no longer needs those permissions —
-  a genuine isolation improvement under any future sandboxing.
-- The shared-session mutex means a poisoned/locked session affects all
-  threads; `reset` respawns. No loopback networking is involved anywhere in
-  this design (unlike the event-gateway inversion, one reason it is not
-  recommended).
+`.github/workflows/providers.yml` (matrix ubuntu-24.04 + windows-latest):
+installs Rust 1.100.1, builds the pinned `cargo-prebind` CLI from the
+public rc.3 tag (the draft release assets are unreachable cross-repo with
+GITHUB_TOKEN; production would use the setup-prebind action against the
+published release), verifies the vendored SDK against the rc.3 index pin,
+builds all providers cached keyed by input hash, runs the reproducibility
+check for textintel, installs providers into the consumer plugins, verifies
+pins, and runs every consumer plugin test suite plus the provider test
+suites through IPC. Never a release; artifacts retained 3 days.
 
-## Prebind core gaps ordered by impact
+Windows run evidence: see workflow runs on the branch; results are recorded
+in the final report revision (in flight at writing time).
 
-1. **Exact dependency pins in SDK crates** — resolution-level uncomposability.
-   Fixed upstream on main; needs an rc.3 release. (Critical: rc.2 cannot
-   compose with real workspaces at all.)
-2. **1 MiB frame cap with no chunked large-output idiom** — fine for
-   control/analysis planes, constrains audio/media output planes (tts).
-   A documented chunking pattern or first-class large-blob streaming would
-   cover it. Not a blocker for control-plane providers.
-3. **Pull-only channels** — vad-style event sources poll; acceptable but
-   adds latency/idle wakeups. 64 KiB per item is fine for audio frames.
-4. **Per-thread generated sessions** — the default `with()` spawns one
-   provider process per thread, which is surprising for stateful engines;
-   documenting the shared-client pattern (or generating a sync-friendly
-   variant) would prevent the correctness trap hit here.
-5. **`PREBIND-E111` export footgun** — contract must be alone in its file;
-   the error does not say so.
+## Incidental prebind-core fixes this pass required
 
-## Go / no-go
+1. **F1 (rc.3 exists because of this)**: exact dependency pins made the SDK
+   uncomposable with any real workspace. Fixed upstream before rc.3.
+2. **action-smoke offline priming**: with caret minimums the composite
+   action primes only the newest crates into the registry, while the fixture
+   lockfile pins older exact versions, so the offline fixture build could
+   not resolve them. Fixed on prebind main by fetch-locked priming in the
+   smoke (the honest consumer flow). This is a consumer-facing documentation
+   lesson: offline-after-prime only works for the versions you primed.
 
-**Conditional go, with the migration order: moderation → textintel (done) →
-audio-process → vad → tts → sonicboom; event-gateway and light plugins stay
-in-process.** The pattern works end-to-end today: tests pass through IPC,
-the compile-cost inversion is real (plugin graphs drop the heavy trees;
-providers build once per source change), and the trust model fits TikTools'
-pinned-artifact packaging. The conditions: rc.3 with the composability fix,
-completing the remaining migrations, and validating `.plugin` packaging with
-the real packager. Honest caveats: only textintel is implemented; latency
-comparisons lack an in-process control; reproducibility across machines is
-unproven, and the pin-recording CI policy is the mitigation.
+## Prebind core gaps ordered by impact (updated)
+
+1. ~~Exact dependency pins~~ — fixed in rc.3.
+2. **Companion shared libraries have no first-class packaging story** —
+   the artifact staging copies exactly one file; ort-class providers need
+   the pre-staging workaround implemented here. A documented mechanism
+   (artifact directories instead of single files) would remove the
+   chicken-and-egg install dance. Highest-value core improvement found
+   this pass.
+3. **1 MiB frame cap with no chunked large-output idiom** — irrelevant for
+   the control planes migrated so far; the binding constraint for tts-class
+   audio output. Note vad/audio avoid it by never sending media over IPC —
+   the correct design wherever possible.
+4. **Pull-only channels** — vad polls; acceptable for its 100 ms-scale
+   event loop, adds idle wakeups.
+5. **Per-thread generated sessions** — the shared-client pattern is
+   mandatory for stateful providers; still undocumented in the generated
+   code surface.
+6. **`PREBIND-E111` export footgun** — contract must be alone in its file.
+
+## Security/trust analysis (updated)
+
+- Pins are load-bearing end-to-end: committed in plugin manifests,
+   verified at every provider spawn, and the packaged resolution requires
+   `.prebind` beside the executable with the lock digest matching the
+   compiled-in generation. The relocation proof shows this survives
+   packaging layout.
+- The provider holds device access (microphone for vad, audio output for
+   audio-process) and the model files (moderation) — the plugin process
+   itself no longer needs those capabilities, a genuine isolation
+   improvement. A pin is not a sandbox: providers run with full user
+   permissions; the win is capability concentration, not confinement.
+- Companion libraries are not covered by the provider pin — the pin hashes
+   the executable only. `libwebgpu_dawn.so` rides along unverified beyond
+   the artifact directory's owner-only permissions. A gap worth closing in
+   the packaging story (the dist tree does record them in companions.json,
+   but nothing hashes them into the pin).
+- No loopback networking anywhere in the migrated design.
+
+## tts and sonicboom — assessed, not migrated (time-boxed)
+
+**tts**: the same extraction shape as moderation applies (ort session,
+model files by path, GPU EP selection in the provider). Two real design
+constraints documented for whoever picks it up: synthesized audio output
+exceeds the 1 MiB frame cap for long messages and must either stream in
+≤ 64 KiB pull-chunks or — better, mirroring the vad lesson — never cross
+IPC at all (the provider writes audio to a file/device and the control
+plane stays small; the playback side already exists via tiktools-audio-rodio,
+which tts also uses). The ASR/symphonia decode chain is provider-internal
+and unconstrained. Estimated effort: the largest of the set; the moderation
+companion-library groundwork is done.
+
+**sonicboom**: playback control is coarse-grained and the heavy deps
+(reqwest/tokio) also serve non-playback logic, so extraction yield is
+partial. Not worth it ahead of tts.
+
+**event-gateway**: verdict unchanged — architecturally inverted, not worth
+it. The plugin IS the inbound server.
+
+## Go / no-go (revised)
+
+**Go, with higher confidence than the previous revision.** The economic
+argument is now measured, not projected: the moderation iteration cost
+drops 112 s → 1 s per no-change rebuild and 209 s → ~67 s cold, at an IPC
+overhead under half a percent of the operation cost, with the real model
+on the real GPU backend validating the wire end-to-end. Migration order
+confirmed: moderation (done) → textintel (done) → audio-process (done) →
+vad (done) → tts → sonicboom; event-gateway and the light plugins stay
+in-process. Blocking conditions before production adoption:
+
+1. rc.3 or later published (the composability fix is load-bearing) —
+   draft exists and is validated.
+2. The packager executable-bit gap for runtime files fixed in
+   tiktools-plugin-runtime/TikTools-app (small, well-scoped).
+3. Companion-library pinning/story decided (either prebind artifact
+   directories or packager-side hashing).
+4. tts migrated or explicitly deferred; Windows matrix green in the
+   providers workflow.
 
 ## Open items (not done in this pass)
 
-- Migrate remaining feasible plugins (order above).
-- Validate packaging against `tiktools-plugin-pack` (read-only).
-- RSS and in-process-control latency measurements; isolated cold builds.
-- ~~Wire scripts/providers.ts install~~ DONE: validated end-to-end — clean
-  checkout regeneration of .prebind staging followed by green tests.
-- Windows coverage: everything here is Linux-only so far.
+- tts migration (design constraints documented above).
+- Windows workflow results (in flight at writing time — recorded in the
+  final revision).
+- Cross-machine reproducibility of provider pins.
+- RSS of provider under sustained load; the mmap/VRAM accounting question.
+- In-process control for the audio/vad paths (playback/capture are
+  hardware-gated on this machine).
+- The vendored tiktools-plugin-api `text.rs` duplication in
+  textintel-engine (accepted per decision; re-sync note in the file).

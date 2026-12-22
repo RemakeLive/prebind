@@ -159,6 +159,10 @@ runs:
         fi
         [ -x "$cli" ] || { echo "cargo-prebind missing after extraction" >&2; exit 1; }
         "$cli" prebind sdk verify "$tool/sdk" "${{ steps.pins.outputs.sdk-index-sha256 }}"
+        # The export ships crate sources only; prime the shared Cargo registry
+        # cache once so later offline scaffolds and builds can resolve them.
+        cargo fetch --manifest-path "$tool/sdk/crates/prebind-lite/Cargo.toml"
+        cargo fetch --manifest-path "$tool/sdk/crates/prebind/Cargo.toml"
         echo "sdk-dir=$tool/sdk" >> "$GITHUB_OUTPUT"
         echo "catalog-dir=$tool/catalog-unpacked/catalog" >> "$GITHUB_OUTPUT"
         echo "$tool/sdk/bin" >> "$GITHUB_PATH"

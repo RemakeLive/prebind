@@ -49,6 +49,12 @@ jobs:
             target/test-consumers
           key: prebind-ci-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: prebind-ci-${{ runner.os }}-v0.2.3-
+      - name: Freshen restored artifact timestamps
+        shell: bash
+        run: |
+          for tree in target/providers target/test-consumers; do
+            if [ -d "$tree" ]; then find "$tree" -exec touch {} +; fi
+          done
       - name: Prepare isolated dependency graphs for offline builds
         shell: bash
         run: |

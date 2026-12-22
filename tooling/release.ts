@@ -25,13 +25,19 @@ if (!target || !/-(linux|windows)-/.test(target)) throw Error("unsupported nativ
 mkdirSync(assets);
 const project = join(work, "producer");
 run(work, [cli, "new", project, "--profile", "micro"]);
-for (const name of [
+const started = Date.now();
+const names = [
   "sqlite", "image", "http", "regex", "wav", "webview", "localnet", "sqlx", "photo", "zipfile",
   "audio", "notify", "csv", "markdown", "xml", "html", "toml", "url", "mime", "date", "uuid",
   "zstd", "brotli", "zip", "tar", "hex", "blake3", "websocket", "gzip", "base64", "sha256",
   "json", "pipeline", "gateway", "compute", "media", "inference",
-]) {
+];
+for (const [index, name] of names.entries()) {
+  const before = Date.now();
   run(project, [cli, "prepare", name]);
+  console.log(
+    `prepared ${name} (${index + 1}/${names.length}) in ${((Date.now() - before) / 1000).toFixed(1)}s; elapsed ${((Date.now() - started) / 1000).toFixed(1)}s`,
+  );
 }
 const sdkPin = pin(run(work, [cli, "sdk", "export", "sdk"]));
 run(work, [cli, "sdk", "verify", "sdk", sdkPin]);

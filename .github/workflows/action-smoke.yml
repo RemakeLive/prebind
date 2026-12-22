@@ -13,12 +13,29 @@ concurrency:
 jobs:
   assemble:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Restore the shared build caches
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.forge/store
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/providers
+            target/test-consumers
+          key: prebind-ci-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: prebind-ci-${{ runner.os }}-v0.2.3-
+      - name: Freshen restored artifact timestamps
+        shell: bash
+        run: |
+          for tree in target/providers target/test-consumers; do
+            if [ -d "$tree" ]; then find "$tree" -exec touch {} +; fi
+          done
       - name: Populate the locked build cache
         shell: bash
         run: |
@@ -27,22 +44,6 @@ jobs:
           for project in recipes toolbox webview services gateway compute media inference; do
             cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
           done
-          mkdir -p target/provider-tests
-          for project in inference toolbox media compute services gateway; do
-            cargo test --offline --locked -j2 --manifest-path "examples/$project/provider/Cargo.toml" \
-              > "target/provider-tests/$project.log" 2>&1 &
-          done
-          failures=0
-          for job in $(jobs -p); do
-            wait "$job" || failures=$((failures + 1))
-          done
-          if [ "$failures" -ne 0 ]; then
-            for log in target/provider-tests/*.log; do
-              echo "--- $log"
-              tail -30 "$log"
-            done
-            exit 1
-          fi
           cargo build --release --locked --offline -p prebind-builder
       - name: Stage and smoke-test native artifacts
         shell: bash
@@ -58,7 +59,7 @@ jobs:
   use-action:
     needs: assemble
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

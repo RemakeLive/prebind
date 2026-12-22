@@ -106,6 +106,9 @@ jobs:
           exe="$work/fixture/target/release/prebind-fixture-math"
           [ -f "$exe.exe" ] && exe="$exe.exe"
           pin=$(sha256sum "$exe" | cut -d' ' -f1)
+          echo "exe=$exe"
+          echo "pin=$pin length=${#pin}"
+          sha256sum "$exe"
           contract=$(cargo prebind export "$work/fixture/src/math.rs" Math 1.0.0)
           echo "$contract" > "$work/fixture/math.json"
           cd "$work"

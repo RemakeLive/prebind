@@ -64,7 +64,7 @@ jobs:
 
   use-action:
     needs: assemble
-    if: inputs.assemble-run-id != '' || needs.assemble.result == 'success'
+    if: always() && (inputs.assemble-run-id != '' || needs.assemble.result == 'success')
     runs-on: windows-latest
     timeout-minutes: 20
     steps:

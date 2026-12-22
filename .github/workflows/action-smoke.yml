@@ -102,6 +102,10 @@ jobs:
           sdk_forward=$(echo "$sdk" | sed 's|\\|/|g')
           sed -i "s|prebind = { path = \"../../crates/prebind\", features = \[\"mux\"\] }|prebind = { path = \"$sdk_forward/crates/prebind\", features = [\"mux\"] }|" "$work/fixture/Cargo.toml"
           grep -q "$sdk_forward/crates/prebind" "$work/fixture/Cargo.toml"
+          # Prime the registry with the fixture's own locked versions first:
+          # the SDK primes newest-only, and caret minimums in the rc.3 SDK
+          # mean the lock's exact versions are not otherwise guaranteed.
+          (cd "$work/fixture" && CARGO_NET_OFFLINE=false cargo fetch --locked)
           (cd "$work/fixture" && cargo build --release --offline)
           exe="$work/fixture/target/release/prebind-fixture-math"
           [ -f "$exe.exe" ] && exe="$exe.exe"

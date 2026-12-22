@@ -152,8 +152,12 @@ pub(super) fn launch(path: &Path, pin: &str) -> io::Result<(Isolation, File, Fil
     )?;
     let (child_input, input) = anonymous_pipe()?;
     let (output, child_output) = anonymous_pipe()?;
-    let process = Launch::new(staged)
-        .env_clear()
+    let mut launch = Launch::new(staged);
+    launch.env_clear();
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        launch.env("SystemRoot", root);
+    }
+    let process = launch
         .current_dir(stage.directory.path())
         .app_container(profile)
         .stdin(&child_input)

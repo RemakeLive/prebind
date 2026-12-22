@@ -1521,6 +1521,9 @@ fn main() -> link::Result<()> {{
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env_remove("CARGO_PROFILE_DEV_LTO")
+            .env_remove("CARGO_PROFILE_TEST_LTO")
+            .env_remove("CARGO_PROFILE_BENCH_LTO")
             .env("LINK_PACKAGED", "1")
             .env("LINK_BROKER_TEST_PROBE", &probe)
             .args([

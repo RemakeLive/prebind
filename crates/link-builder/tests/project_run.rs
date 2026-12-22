@@ -233,6 +233,9 @@ fn cranelift_watch_rebuilds_without_falling_back() -> io::Result<()> {
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env_remove("CARGO_PROFILE_DEV_LTO")
+            .env_remove("CARGO_PROFILE_TEST_LTO")
+            .env_remove("CARGO_PROFILE_BENCH_LTO")
             .env("LINK_CACHE_DIR", root.join("cache"))
             .env("CARGO_NET_OFFLINE", "true")
             .env("LINK_DEV_TEST_PROBE", &probe);
@@ -405,6 +408,9 @@ fn direct_watch_replays_source_edits_and_respects_its_guards() -> io::Result<()>
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env_remove("CARGO_PROFILE_DEV_LTO")
+            .env_remove("CARGO_PROFILE_TEST_LTO")
+            .env_remove("CARGO_PROFILE_BENCH_LTO")
             .env("LINK_CACHE_DIR", root.join("cache"))
             .env("CARGO_NET_OFFLINE", "true")
             .env("LINK_DEV_TEST_PROBE", &probe);

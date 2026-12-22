@@ -70,7 +70,10 @@ fn exercise(api: &mut CatalogClient) -> Result<()> {
     assert_eq!(api.hex_encode(vec![0xfa, 0xce].into())?, "face");
     assert_eq!(&*api.hex_decode("face".into())?, &[0xfa, 0xce]);
     assert!(api.hex_decode("x".into()).is_err());
-    assert_eq!(api.base64_encode(b"prebind".to_vec().into())?, "cHJlYmluZA==");
+    assert_eq!(
+        api.base64_encode(b"prebind".to_vec().into())?,
+        "cHJlYmluZA=="
+    );
     assert_eq!(&*api.base64_decode("cHJlYmluZA==".into())?, b"prebind");
     assert!(api.base64_decode("???".into()).is_err());
     let hash = api.sha256(b"abc".to_vec().into())?;

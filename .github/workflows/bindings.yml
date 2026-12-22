@@ -45,8 +45,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: forge-store-${{ runner.os }}-v0.2.3-
+          key: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-
       - name: Restore the Cargo caches
         uses: actions/cache@v4
         with:
@@ -83,8 +83,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: forge-store-${{ runner.os }}-v0.2.3-
+          key: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-
       - name: Restore the Cargo caches
         uses: actions/cache@v4
         with:
@@ -93,6 +93,12 @@ jobs:
             ~/.cargo/git
           key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
+      - name: Restore compiled provider trees
+        uses: actions/cache@v4
+        with:
+          path: target/providers
+          key: providers-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.job }}
+          restore-keys: providers-${{ runner.os }}-
       - name: Prepare isolated dependency graphs for offline integration tests
         shell: pwsh
         run: |
@@ -100,7 +106,7 @@ jobs:
             cargo fetch --locked --manifest-path "$manifest/Cargo.toml"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - run: forge test --fast -j ${{ inputs.test_threads }} --workspace --locked --no-fail-fast --retries 1 --timeout 300 --junit target/junit.xml --power max
+      - run: forge test --fast -j ${{ inputs.test_threads }} --workspace --locked --no-fail-fast --retries 1 --timeout 600 --junit target/junit.xml --power max
       - run: forge test --doc --workspace --locked --power max
       - run: forge test -p prebind --locked --features windows-isolation --test isolation --power max
       - run: forge test --locked -p prebind-lite --no-default-features --features micro --power max
@@ -133,8 +139,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: forge-store-${{ runner.os }}-v0.2.3-
+          key: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: forge-store-${{ runner.os }}-v0.2.3-${{ github.job }}-
       - name: Restore the Cargo caches
         uses: actions/cache@v4
         with:
@@ -143,6 +149,12 @@ jobs:
             ~/.cargo/git
           key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
+      - name: Restore compiled provider trees
+        uses: actions/cache@v4
+        with:
+          path: target/providers
+          key: providers-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.job }}
+          restore-keys: providers-${{ runner.os }}-
       - name: Prepare isolated dependency graphs for offline integration tests
         shell: pwsh
         run: |

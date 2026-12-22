@@ -117,9 +117,14 @@ pub(super) fn launch(path: &Path, pin: &str) -> io::Result<(Isolation, File, Fil
             "Windows isolation requires local staging",
         ));
     }
+    let plain = root
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| text.as_bytes().get(1) == Some(&b':'))
+        .map_or(root.clone(), PathBuf::from);
     let directory = tempfile::Builder::new()
         .prefix("link-provider-")
-        .tempdir_in(root)?;
+        .tempdir_in(plain)?;
     let stage = Stage { directory, profile };
     let staged = stage.directory.path().join("provider.exe");
     {

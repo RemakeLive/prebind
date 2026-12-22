@@ -84,7 +84,7 @@ fn json_round_trips_escaped_names_and_absent_basenames() {
         [
             Some("雪".into()),
             None,
-            Some("x\\y".into()),
+            Some(if cfg!(windows) { "y" } else { "x\\y" }.into()),
             Some("\"".into()),
             None,
             None

@@ -29,3 +29,5 @@ jobs:
           irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
           "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
       - run: ${{ matrix.tool }} test -p link --locked --features windows-isolation --test isolation -- --nocapture --test-threads=1
+      - if: always()
+        run: cargo run --locked -p link --features windows-isolation --example launch_probe

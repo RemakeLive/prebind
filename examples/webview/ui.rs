@@ -278,7 +278,7 @@ fn run(
     let smoke = source.as_ref().is_some_and(|(_, smoke)| *smoke);
     let builder = WebViewBuilder::new()
         .with_initialization_script(INITIALIZE)
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             if !is_source && request.body().starts_with("action:") {

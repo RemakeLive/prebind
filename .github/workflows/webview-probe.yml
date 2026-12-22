@@ -1,0 +1,59 @@
+name: WebView cold-start probe
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Check WebView2 runtime presence
+        shell: pwsh
+        run: |
+          $keys = @(
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients',
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients'
+          )
+          foreach ($key in $keys) {
+            if (Test-Path $key) {
+              Get-ChildItem $key | ForEach-Object {
+                $name = Split-Path $_.Name -Leaf
+                $version = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).pv
+                Write-Output "webview2-client: $name version $version"
+              }
+            }
+          }
+          $runtime = Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application' -ErrorAction SilentlyContinue
+          if ($runtime) { $runtime | ForEach-Object { Write-Output "webview2-runtime-dir: $($_.Name)" } } else { Write-Output 'webview2-runtime-dir: MISSING' }
+          $session = (Get-Process -Name explorer -ErrorAction SilentlyContinue)
+          Write-Output "interactive-explorer: $($null -ne $session)"
+          Write-Output "session-id: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)"
+
+      - name: Build the webview smoke probe
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path examples/webview/source/Cargo.toml 2>&1 | tail -5
+
+      - name: Run the probe cold, then warm
+        shell: pwsh
+        run: |
+          $exe = 'examples/webview/source/target/release/webview-source.exe'
+          foreach ($round in @('cold', 'warm', 'warm2')) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $proc = Start-Process -FilePath $exe -ArgumentList '--smoke' -NoNewWindow -RedirectStandardOutput "probe-$round.out" -RedirectStandardError "probe-$round.err" -PassThru
+            $finished = $proc.WaitForExit(45000)
+            $sw.Stop()
+            if (-not $finished) {
+              Write-Output "${round}: HUNG after $($sw.Elapsed.TotalSeconds)s - killing"
+              $proc.Kill()
+            } else {
+              Write-Output "${round}: exit=$($proc.ExitCode) elapsed=$($sw.Elapsed.TotalSeconds)s"
+              Write-Output "${round}-stdout: $(Get-Content "probe-$round.out" -Raw)"
+              Write-Output "${round}-stderr: $(Get-Content "probe-$round.err" -Raw)"
+            }
+          }

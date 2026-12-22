@@ -154,9 +154,16 @@ pub(super) fn launch(path: &Path, pin: &str) -> io::Result<(Isolation, File, Fil
     let (output, child_output) = anonymous_pipe()?;
     let mut launch = Launch::new(staged);
     launch.env_clear();
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        launch.env("SystemRoot", root);
+    for name in ["SystemRoot", "windir", "SystemDrive"] {
+        if let Some(value) = std::env::var_os(name) {
+            launch.env(name, value);
+        }
     }
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        launch.env("PATH", Path::new(&root).join("System32"));
+    }
+    launch.env("TEMP", stage.directory.path());
+    launch.env("TMP", stage.directory.path());
     let process = launch
         .current_dir(stage.directory.path())
         .app_container(profile)

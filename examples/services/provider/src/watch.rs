@@ -155,6 +155,15 @@ fn validate(path: &Path) -> io::Result<()> {
     if !path.is_absolute() {
         return Err(denied());
     }
+    // Windows verbatim paths do not report parent components, so scan the raw string too.
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(|byte| matches!(byte, b'\\' | b'/'))
+        .any(|element| element == b"..")
+    {
+        return Err(denied());
+    }
     #[cfg(windows)]
     {
         use std::path::Prefix;

@@ -23,7 +23,7 @@ fn exercise(api: &mut CatalogClient) -> Result<()> {
         .create_new(true)
         .open(&path)?;
     let fixture = Fixture(path);
-    file.write_all(b"rust link")?;
+    file.write_all(b"rust prebind")?;
     drop(file);
     let path = fixture
         .0
@@ -53,7 +53,7 @@ fn exercise(api: &mut CatalogClient) -> Result<()> {
     assert_eq!(&*api.fs_read(path.clone(), 5, 16)?, b"prebind");
     assert!(api.fs_read(path.clone(), 20, 16)?.is_empty());
     assert!(api.fs_read(path.clone(), u64::MAX, 1).is_err());
-    assert_eq!(api.fs_size(path.clone())?, 9);
+    assert_eq!(api.fs_size(path.clone())?, 12);
     assert_eq!(
         &*api.read_request(ReadRequest {
             path,
@@ -70,8 +70,8 @@ fn exercise(api: &mut CatalogClient) -> Result<()> {
     assert_eq!(api.hex_encode(vec![0xfa, 0xce].into())?, "face");
     assert_eq!(&*api.hex_decode("face".into())?, &[0xfa, 0xce]);
     assert!(api.hex_decode("x".into()).is_err());
-    assert_eq!(api.base64_encode(b"prebind".to_vec().into())?, "bGluaw==");
-    assert_eq!(&*api.base64_decode("bGluaw==".into())?, b"prebind");
+    assert_eq!(api.base64_encode(b"prebind".to_vec().into())?, "cHJlYmluZA==");
+    assert_eq!(&*api.base64_decode("cHJlYmluZA==".into())?, b"prebind");
     assert!(api.base64_decode("???".into()).is_err());
     let hash = api.sha256(b"abc".to_vec().into())?;
     assert_eq!(

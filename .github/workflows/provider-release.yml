@@ -60,6 +60,7 @@ jobs:
           CARGO_NET_OFFLINE: "true"
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
           set -eu
           if [ "$RUNNER_OS" = Linux ]; then

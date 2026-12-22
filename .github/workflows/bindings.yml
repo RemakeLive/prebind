@@ -34,11 +34,6 @@ jobs:
         run: cargo test -p link --locked --features windows-isolation --test isolation
       - run: cargo test --locked -j2 -p link-lite --no-default-features --features micro
       - run: cargo test --offline --locked -j2 -p link-lite --no-default-features --features micro,fast-pin
-      - run: cargo test --offline --locked -j2 --manifest-path examples/services/provider/Cargo.toml
-      - run: cargo test --offline --locked -j2 --manifest-path examples/gateway/provider/Cargo.toml
-      - run: cargo test --offline --locked -j2 --manifest-path examples/compute/provider/Cargo.toml
-      - run: cargo test --offline --locked -j2 --manifest-path examples/media/provider/Cargo.toml
-      - run: cargo test --offline --locked -j2 --manifest-path examples/inference/provider/Cargo.toml
       - run: cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
       - run: cargo test --locked -j2 --manifest-path examples/toolbox/provider/Cargo.toml
       - name: Check public SDK documentation

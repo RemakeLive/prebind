@@ -1,0 +1,35 @@
+name: Provider examples (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Provider example to test
+        type: choice
+        default: all
+        options: [all, services, gateway, compute, media, inference]
+
+permissions:
+  contents: read
+
+jobs:
+  providers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        provider: [services, gateway, compute, media, inference]
+    if: inputs.provider == 'all' || inputs.provider == matrix.provider
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install ALSA development headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+      - run: cargo fetch --locked --manifest-path examples/${{ matrix.provider }}/provider/Cargo.toml
+      - run: cargo test --offline --locked -j2 --manifest-path examples/${{ matrix.provider }}/provider/Cargo.toml

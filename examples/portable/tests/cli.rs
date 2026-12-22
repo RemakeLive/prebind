@@ -51,7 +51,9 @@ fn cli_exports_and_compiles_a_standalone_consumer_offline() -> io::Result<()> {
     let scratch = tempfile::Builder::new()
         .prefix("portable-cli.")
         .tempdir_in(target)?;
-    let host = scratch.path().join("build");
+    let host = std::env::var_os("PREBIND_TEST_TARGET")
+        .map(Into::into)
+        .unwrap_or_else(|| target.join("test-consumers"));
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut build = Command::new(&cargo);
     build.current_dir(&workspace).env("CARGO_TARGET_DIR", &host);

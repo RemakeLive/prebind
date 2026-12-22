@@ -112,6 +112,9 @@ jobs:
           cd "$work/app"
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/test-consumers" \
             cargo build --locked --offline
+          cd "$GITHUB_WORKSPACE"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/test-consumers" \
+            cargo build --locked --offline -p prebind-builder
       - name: Bound the store before it is cached
         if: always()
         run: forge store gc --max-size 4G

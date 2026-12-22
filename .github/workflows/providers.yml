@@ -19,7 +19,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         provider: [services, gateway, compute, media, inference]
-    if: inputs.provider == 'all' || inputs.provider == matrix.provider
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -27,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install ALSA development headers
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (inputs.provider == 'all' || inputs.provider == matrix.provider)
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev

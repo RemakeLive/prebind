@@ -16,7 +16,7 @@ fn main() -> Result<()> {
         assert_eq!(&output[16..24], &[0, 0, 0, 16, 0, 0, 0, 12]);
         image.close()
     })?;
-    let mut view = webview::connect_with_timeout(std::time::Duration::from_secs(15))?;
+    let mut view = webview::connect_with_timeout(std::time::Duration::from_secs(20))?;
     let id = view.open(webview::WindowOptions {
         title: "Prebind quickstart".into(),
         width: 640,

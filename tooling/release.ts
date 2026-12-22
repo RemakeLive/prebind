@@ -96,7 +96,7 @@ if (!source.includes("proof::run") || !source.includes("mod proof;")) throw Erro
 source = source
   .replace("let db = sqlite::with", 'eprintln!("smoke-phase: sqlite");\n    let db = sqlite::with')
   .replace("image::with(|studio| {", 'eprintln!("smoke-phase: image");\n    image::with(|studio| {')
-  .replace("let mut view = webview::connect_with_timeout(std::time::Duration::from_secs(15))?;", 'eprintln!("smoke-phase: webview");\n    let mut view = webview::connect_with_timeout(std::time::Duration::from_secs(15))?;');
+  .replace("let mut view = webview::connect_with_timeout(std::time::Duration::from_secs(20))?;", 'eprintln!("smoke-phase: webview");\n    let mut view = webview::connect_with_timeout(std::time::Duration::from_secs(20))?;');
 if (!source.includes("smoke-phase: webview")) throw Error("desktop phase markers drifted");
 writeFileSync(join(app, "src/main.rs"), source);
 copyFileSync("examples/resources/fixtures/sample.png", join(app, "src/sample.png"));

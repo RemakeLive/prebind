@@ -66,7 +66,7 @@ impl Desktop for Provider {
             .map_err(|_| ErrorKind::BrokenPipe)?;
         self.gui = Some(
             receive
-                .recv_timeout(Duration::from_secs(9))
+                .recv_timeout(Duration::from_secs(30))
                 .map_err(|_| io::Error::other("native window startup did not complete"))??,
         );
         Ok(WindowId { value: WINDOW_ID })

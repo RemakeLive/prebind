@@ -39,7 +39,8 @@ jobs:
           irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
           "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
       - name: Restore the shared build caches
-        uses: actions/cache@v4
+        id: warm-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.forge/store
@@ -111,13 +112,24 @@ jobs:
           target/debug/prebind-builder.exe new "$work/app" --profile micro --lean
           cd "$work/app"
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/test-consumers" \
-            cargo build --locked --offline
+            "$GITHUB_WORKSPACE/target/debug/prebind-builder.exe" run
           cd "$GITHUB_WORKSPACE"
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/test-consumers" \
             cargo build --locked --offline -p prebind-builder
       - name: Bound the store before it is cached
         if: always()
         run: forge store gc --max-size 4G
+      - name: Save the shared build caches
+        if: always() && steps.warm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.forge/store
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/providers
+            target/test-consumers
+          key: prebind-ci-${{ runner.os }}-v0.2.3-${{ hashFiles('**/Cargo.lock') }}
 
   quality:
     needs: warm

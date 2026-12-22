@@ -35,12 +35,22 @@ jobs:
           for project in recipes toolbox webview services gateway compute media inference; do
             cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
           done
-          cargo test --offline --locked --manifest-path examples/services/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/toolbox/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/gateway/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/compute/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/media/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/inference/provider/Cargo.toml
+          mkdir -p target/provider-tests
+          for project in inference toolbox media compute services gateway; do
+            cargo test --offline --locked -j2 --manifest-path "examples/$project/provider/Cargo.toml" \
+              > "target/provider-tests/$project.log" 2>&1 &
+          done
+          failures=0
+          for job in $(jobs -p); do
+            wait "$job" || failures=$((failures + 1))
+          done
+          if [ "$failures" -ne 0 ]; then
+            for log in target/provider-tests/*.log; do
+              echo "--- $log"
+              tail -30 "$log"
+            done
+            exit 1
+          fi
           cargo build --release --locked --offline -p prebind-builder
       - name: Stage and smoke-test native artifacts
         shell: bash

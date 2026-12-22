@@ -1,0 +1,18 @@
+# Self-contained fixture provider used by the release and action smokes.
+# It deliberately is NOT a workspace member: consuming repos build their
+# providers exactly like this, against the prebind crate shipped in the SDK.
+# The smokes rewrite the dependency path to the extracted SDK before building.
+[package]
+name = "prebind-fixture-math"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+prebind = { path = "../../crates/prebind", features = ["mux"] }
+
+[[bin]]
+name = "prebind-fixture-math"
+path = "src/bin/prebind-fixture-math.rs"
+
+[workspace]

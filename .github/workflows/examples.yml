@@ -1,0 +1,91 @@
+name: Prebind example demos
+on:
+  workflow_dispatch:
+    inputs:
+      ubuntu:
+        description: Also run the demo on ubuntu-24.04
+        type: boolean
+        required: false
+        default: false
+  push:
+    paths:
+      - 'examples/**'
+      - 'tooling/demo.ts'
+      - '.github/workflows/examples.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  demo:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Populate the locked build cache
+        shell: bash
+        run: |
+          set -eu
+          cargo fetch --locked
+          for project in recipes toolbox webview services gateway compute media inference; do
+            cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
+          done
+          cargo build --release --locked --offline -p prebind-builder
+      - name: Run the demonstrative provider smoke
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: bun tooling/demo.ts target/release/prebind-builder.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: demo-assets-windows
+          path: target/demo-assets/*
+          retention-days: 3
+          if-no-files-found: warn
+  demo-linux:
+    if: inputs.ubuntu || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Linux WebView dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libasound2-dev xvfb xauth
+      - name: Populate the locked build cache
+        shell: bash
+        run: |
+          set -eu
+          cargo fetch --locked
+          for project in recipes toolbox webview services gateway compute media inference; do
+            cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
+          done
+          cargo build --release --locked --offline -p prebind-builder
+      - name: Run the demonstrative provider smoke
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_FORCE_SANDBOX: "0"
+        run: dbus-run-session -- xvfb-run -a bun tooling/demo.ts target/release/prebind-builder
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: demo-assets-ubuntu
+          path: target/demo-assets/*
+          retention-days: 3
+          if-no-files-found: warn

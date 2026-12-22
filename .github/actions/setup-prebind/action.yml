@@ -1,5 +1,5 @@
 name: Set up Prebind
-description: Download, verify and install a pinned Prebind SDK and provider catalog from release assets.
+description: Download, verify and install a pinned Prebind toolchain SDK from release assets. Provider catalogs belong to the consuming repo, never to the release.
 inputs:
   version:
     description: Release tag to download (for example v1.2.3). Required unless assets-dir is set.
@@ -14,10 +14,12 @@ inputs:
   index-sha256:
     description: Expected SDK index pin. Strongly recommended; when set it must equal the release value.
     required: false
-  catalog:
-    description: Import the provider catalog into the shared cache (true/false).
+  catalog-dir:
+    description: Optional path to a user-supplied provider catalog (exported with cargo prebind catalog export) to import into the shared cache.
     required: false
-    default: "true"
+  catalog-index-sha256:
+    description: Index pin of the user-supplied catalog. Required when catalog-dir is set.
+    required: false
   verify-attestation:
     description: Verify release attestation with gh attestation verify when available (true/false).
     required: false
@@ -34,11 +36,8 @@ outputs:
     description: Verified SDK index pin.
     value: ${{ steps.pins.outputs.sdk-index-sha256 }}
   catalog-dir:
-    description: Extracted catalog directory.
-    value: ${{ steps.install.outputs.catalog-dir }}
-  catalog-index-sha256:
-    description: Verified catalog index pin.
-    value: ${{ steps.pins.outputs.catalog-index-sha256 }}
+    description: Imported user-supplied catalog directory, when one was given.
+    value: ${{ steps.catalog.outputs.catalog-dir }}
 runs:
   using: composite
   steps:
@@ -58,6 +57,10 @@ runs:
           echo "setup-prebind requires either inputs.version or inputs.assets-dir" >&2
           exit 1
         fi
+        if [ -n "${{ inputs.catalog-dir }}" ] && [ -z "${{ inputs.catalog-index-sha256 }}" ]; then
+          echo "catalog-dir requires catalog-index-sha256" >&2
+          exit 1
+        fi
 
     - name: Download release assets
       if: inputs.assets-dir == ''
@@ -70,7 +73,7 @@ runs:
         mkdir -p "$RUNNER_TEMP/prebind-assets"
         cd "$RUNNER_TEMP/prebind-assets"
         gh release download "${{ inputs.version }}" --repo "${{ inputs.repository }}" \
-          --pattern "prebind-*-${{ steps.resolve.outputs.target }}*" \
+          --pattern "prebind-sdk-${{ steps.resolve.outputs.target }}*" \
           --pattern "prebind-release.json" --pattern "prebind-release-*.json" \
           --pattern "SHA256SUMS.txt" --clobber
         echo "asset-dir=$RUNNER_TEMP/prebind-assets" >> "$GITHUB_OUTPUT"
@@ -90,7 +93,7 @@ runs:
         set -euo pipefail
         dir="${{ steps.download.outputs.asset-dir }}"
         if gh attestation verify --help >/dev/null 2>&1; then
-          for archive in "$dir"/prebind-sdk-*.tar.gz "$dir"/prebind-catalog-*.tar.gz; do
+          for archive in "$dir"/prebind-sdk-*.tar.gz; do
             [ -e "$archive" ] || continue
             gh attestation verify "$archive" --repo "${{ inputs.repository }}"
           done
@@ -108,19 +111,15 @@ runs:
         cd "$dir"
         sha256sum --check SHA256SUMS.txt --ignore-missing
         sdk_pin=""
-        catalog_pin=""
         if [ -f prebind-release.json ]; then
           sdk_pin=$(jq -r --arg t "$target" '.targets[$t].sdk_index_sha256 // empty' prebind-release.json)
-          catalog_pin=$(jq -r --arg t "$target" '.targets[$t].catalog_index_sha256 // empty' prebind-release.json)
         fi
-        if [ -z "$sdk_pin" ] || [ -z "$catalog_pin" ]; then
+        if [ -z "$sdk_pin" ]; then
           index_file="prebind-release-${target}.json"
           [ -f "$index_file" ] || { echo "no release index for $target in $dir" >&2; exit 1; }
           sdk_pin=$(jq -r '.sdk_index_sha256' "$index_file")
-          catalog_pin=$(jq -r '.catalog_index_sha256' "$index_file")
         fi
         case "$sdk_pin" in *[!0-9a-f]*|"") echo "missing sdk index pin" >&2; exit 1;; esac
-        case "$catalog_pin" in *[!0-9a-f]*|"") echo "missing catalog index pin" >&2; exit 1;; esac
         if [ -n "${{ inputs.index-sha256 }}" ] && [ "${{ inputs.index-sha256 }}" != "$sdk_pin" ]; then
           echo "SDK index pin mismatch: expected ${{ inputs.index-sha256 }}, release has $sdk_pin" >&2
           exit 1
@@ -129,7 +128,6 @@ runs:
           echo "::notice::pin index-sha256 in the calling workflow; the verifying CLI is the downloaded one, so provenance relies on the release attestation"
         fi
         echo "sdk-index-sha256=$sdk_pin" >> "$GITHUB_OUTPUT"
-        echo "catalog-index-sha256=$catalog_pin" >> "$GITHUB_OUTPUT"
         echo "asset-dir=$dir" >> "$GITHUB_OUTPUT"
 
     - name: Restore the cached SDK installation
@@ -153,9 +151,8 @@ runs:
         cli="$tool/sdk/bin/cargo-prebind$ext"
         if [ "${{ steps.cache.outputs.cache-hit }}" != "true" ] || [ ! -x "$cli" ]; then
           rm -rf "$tool"
-          mkdir -p "$tool/catalog-unpacked" "$tool/cache"
+          mkdir -p "$tool/cache"
           tar -xzf "$dir/prebind-sdk-$target.tar.gz" -C "$tool"
-          tar -xzf "$dir/prebind-catalog-$target.tar.gz" -C "$tool/catalog-unpacked"
         fi
         [ -x "$cli" ] || { echo "cargo-prebind missing after extraction" >&2; exit 1; }
         "$cli" prebind sdk verify "$tool/sdk" "${{ steps.pins.outputs.sdk-index-sha256 }}"
@@ -164,12 +161,12 @@ runs:
         cargo fetch --manifest-path "$tool/sdk/crates/prebind-lite/Cargo.toml"
         cargo fetch --manifest-path "$tool/sdk/crates/prebind/Cargo.toml"
         echo "sdk-dir=$tool/sdk" >> "$GITHUB_OUTPUT"
-        echo "catalog-dir=$tool/catalog-unpacked/catalog" >> "$GITHUB_OUTPUT"
         echo "$tool/sdk/bin" >> "$GITHUB_PATH"
         echo "PREBIND_CACHE_DIR=$tool/cache" >> "$GITHUB_ENV"
 
-    - name: Import the provider catalog
-      if: inputs.catalog == 'true'
+    - name: Import a user-supplied provider catalog
+      if: inputs.catalog-dir != ''
+      id: catalog
       shell: bash
       run: |
         set -euo pipefail
@@ -182,4 +179,10 @@ runs:
         cd "$work"
         "$cli" prebind new importer --profile micro --lean >/dev/null
         cd importer
-        "$cli" prebind catalog import "$tool/catalog-unpacked/catalog" "${{ steps.pins.outputs.catalog-index-sha256 }}"
+        "$cli" prebind catalog import "${{ inputs.catalog-dir }}" "${{ inputs.catalog-index-sha256 }}"
+        echo "catalog-dir=${{ inputs.catalog-dir }}" >> "$GITHUB_OUTPUT"
+    - name: No user catalog supplied
+      if: inputs.catalog-dir == ''
+      id: catalog-empty
+      shell: bash
+      run: echo "no catalog-dir input; consuming repos build, pin and cache their own providers" 

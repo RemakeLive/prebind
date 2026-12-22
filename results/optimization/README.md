@@ -86,9 +86,9 @@ watcher debounce, and GUI rendering.
 
 ## Reproduce and compare
 
-From a trusted checkout, prepare the [Math](../../docs/portable.md),
-[Workbench](../../docs/recipes.md), [Catalog](../../examples/studio/README.md)
-and [counter](../../docs/modules.md) binaries and independently review their
+From a trusted checkout, prepare the [Math](../../docs/guides/portable.md),
+[Workbench](../../docs/guides/recipes.md), [Catalog](../../examples/studio/README.md)
+and [counter](../../docs/concepts/modules-and-live-dev.md) binaries and independently review their
 paths and pins. Cache the standalone Cargo dependencies first, including
 `stats_alloc` for the benchmark consumer. The Rust drivers create temporary
 builds in `target/` and use no network. Run serially:

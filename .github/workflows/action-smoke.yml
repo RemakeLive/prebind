@@ -47,11 +47,8 @@ jobs:
         run: |
           set -eu
           cargo fetch --locked
-          for project in recipes toolbox webview services gateway compute media inference; do
-            cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
-          done
           cargo build --release --locked --offline -p prebind-builder
-      - name: Stage and smoke-test native artifacts
+      - name: Assemble and smoke-test the toolchain
         shell: bash
         env:
           CARGO_NET_OFFLINE: "true"
@@ -71,7 +68,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            examples/fixture
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: inputs.assemble-run-id == ''
         with:
@@ -90,7 +89,7 @@ jobs:
         with:
           assets-dir: assets
           verify-attestation: "false"
-      - name: Build and run a Micro app from the installed SDK
+      - name: Build a fixture provider and consume it from the installed SDK
         shell: bash
         env:
           CARGO_NET_OFFLINE: "true"
@@ -98,22 +97,32 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/consumer"
           mkdir -p "$work"
+          sdk="${{ steps.setup.outputs.sdk-dir }}"
+          cp -r examples/fixture "$work/fixture"
+          sdk_forward=$(echo "$sdk" | sed 's|\\|/|g')
+          sed -i "s|prebind = { path = \"../../crates/prebind\", features = \[\"mux\"\] }|prebind = { path = \"$sdk_forward/crates/prebind\", features = [\"mux\"] }|" "$work/fixture/Cargo.toml"
+          grep -q "$sdk_forward/crates/prebind" "$work/fixture/Cargo.toml"
+          (cd "$work/fixture" && cargo build --release --offline)
+          exe="$work/fixture/target/release/prebind-fixture-math"
+          pin=$(sha256sum "$exe" | cut -d' ' -f1)
+          contract=$(cargo prebind export "$work/fixture/src/math.rs" Math 1.0.0)
+          echo "$contract" > "$work/fixture/math.json"
           cd "$work"
           cargo prebind new app --profile micro --lean
           cd app
-          cargo prebind catalog import "${{ steps.setup.outputs.catalog-dir }}" "${{ steps.setup.outputs.catalog-index-sha256 }}"
-          cargo prebind add sqlite
-          cargo prebind install
-          cargo prebind check
+          cargo prebind add math --contract "$work/fixture/math.json" --provider "$exe" --sha256 "$pin"
+          printf '%s\n' 'use prebind::Result;' 'include!("../.prebind/modules.rs");' '' \
+            'fn main() -> Result<()> {' '    assert_eq!(math::with(|m| m.add(19, 23))?, 42);' \
+            '    println!("fixture provider smoke passed: 19 + 23 = 42");' '    Ok(())' '}' > src/main.rs
           output=$(cargo prebind run 2>&1)
           echo "$output"
           case "$output" in
-            *"Prebind project ready"*) echo "consumer app output verified";;
+            *"fixture provider smoke passed"*) echo "consumer output verified";;
             *) echo "unexpected consumer output" >&2; exit 1;;
           esac
       - name: Report resolved pins
         shell: bash
         run: |
           echo "sdk=${{ steps.setup.outputs.sdk-index-sha256 }}"
-          echo "catalog=${{ steps.setup.outputs.catalog-index-sha256 }}"
+
           echo "sdk-dir=${{ steps.setup.outputs.sdk-dir }}"

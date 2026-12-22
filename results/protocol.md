@@ -27,7 +27,7 @@ native and 1.893 ms IPC, first calls 6.684 us and 28.352 us respectively.
 Probe executable 941,304 bytes, shared library 735,344 bytes.
 These sizes refer to the archived timing pins, not later rebuilds.
 
-The separate [component conformance run](../docs/component.md) used a
+The separate [component conformance run](../docs/concepts/component.md) used a
 21,601-byte import-free component. It is not part of the four-way latency
 table. A Rust 1.100.1 host also exercised a Rust 1.99.1 native library
 using the same protocol 2 SDK. A deliberate native abort killed its

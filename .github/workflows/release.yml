@@ -1,0 +1,87 @@
+name: Prebind toolchain release
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create an attested draft release for the selected existing v* tag
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  assemble:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Restore the shared build caches
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: prebind-release-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: prebind-release-${{ runner.os }}-
+      - name: Populate the locked build cache
+        shell: bash
+        run: |
+          set -eu
+          cargo fetch --locked
+          cargo build --release --locked --offline -p prebind-builder
+      - name: Assemble and smoke-test the toolchain
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -eu
+          if [ "$RUNNER_OS" = Linux ]; then
+            bun tooling/release.ts target/release/prebind-builder
+          else
+            bun tooling/release.ts target/release/prebind-builder.exe
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: prebind-${{ matrix.os }}
+          path: target/release-assets/*
+          if-no-files-found: error
+  draft:
+    needs: assemble
+    timeout-minutes: 20
+    if: inputs.draft && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: prebind-*
+          path: staged
+      - name: Flatten assets and merge per-target release indexes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          find staged -mindepth 2 -maxdepth 2 -type f ! -name 'prebind-release-*.json' ! -name 'SHA256SUMS.txt' -exec mv -n {} assets/ \;
+          find staged -mindepth 2 -maxdepth 2 -type f -name 'prebind-release-*.json' -exec mv -n {} assets/ \;
+          cat staged/*/SHA256SUMS.txt | sort -u > assets/SHA256SUMS.txt
+          jq -s --arg version "$GITHUB_REF_NAME" '{version: $version, format: 1, targets: map({key: .target, value: {sdk_index_sha256: .sdk_index_sha256, archive: .archive, sha256: .sha256}}) | from_entries}' assets/prebind-release-*.json > assets/prebind-release.json
+          digest=$(sha256sum assets/prebind-release.json | cut -d' ' -f1)
+          echo "$digest  prebind-release.json" >> assets/SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-path: assets/*
+      - name: Create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes

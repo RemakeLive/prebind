@@ -17,21 +17,21 @@ jobs:
         run: |
           cargo build --release --locked --manifest-path examples/webview/source/Cargo.toml 2>&1 | tail -5
 
-      - name: Run the IPC pipeline probe
+      - name: Run the navigation-handler matrix probe
         shell: pwsh
         run: |
           $exe = 'examples/webview/source/target/release/probe.exe'
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $proc = Start-Process -FilePath $exe -NoNewWindow -RedirectStandardOutput 'probe-pipe.out' -RedirectStandardError 'probe-pipe.err' -PassThru
-          $finished = $proc.WaitForExit(30000)
-          $sw.Stop()
-          if (-not $finished) {
-            Write-Output "pipe-probe: HUNG after $($sw.Elapsed.TotalSeconds)s - killing"
-            $proc.Kill()
-          } else {
-            Write-Output "pipe-probe: exit=$($proc.ExitCode) elapsed=$($sw.Elapsed.TotalSeconds)s"
+          foreach ($mode in @('plain', 'nav', 'navcsp')) {
+            $proc = Start-Process -FilePath $exe -ArgumentList $mode -NoNewWindow -RedirectStandardOutput "probe-$mode.out" -RedirectStandardError "probe-$mode.err" -PassThru
+            $finished = $proc.WaitForExit(20000)
+            if (-not $finished) {
+              Write-Output "${mode}: HUNG - killing"
+              $proc.Kill()
+            } else {
+              Write-Output "${mode}: exit=$($proc.ExitCode)"
+            }
+            Write-Output "--- ${mode} stdout ---"
+            Get-Content "probe-$mode.out" -ErrorAction SilentlyContinue
+            Write-Output "--- ${mode} stderr ---"
+            Get-Content "probe-$mode.err" -ErrorAction SilentlyContinue
           }
-          Write-Output '--- stdout ---'
-          Get-Content 'probe-pipe.out' -ErrorAction SilentlyContinue
-          Write-Output '--- stderr ---'
-          Get-Content 'probe-pipe.err' -ErrorAction SilentlyContinue

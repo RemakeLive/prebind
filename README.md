@@ -10,7 +10,8 @@ preserves named types and declaration order for offline Rust generation.
 Bindings for other languages remain [roadmap goals](docs/roadmap.md).
 
 Start with the [project quickstart](docs/quickstart.md), [versioning
-policy](docs/versioning.md), or [standalone Micro configuration](docs/lite.md#optional-prebind-micro-configuration).
+policy](docs/versioning.md), [CI setup action](docs/ci-action.md), or
+[standalone Micro configuration](docs/lite.md#optional-prebind-micro-configuration).
 The [matched SDK measurements](results/sdk/README.md) separate consumer
 build time from provider startup and steady calls.
 

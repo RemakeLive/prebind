@@ -1,0 +1,92 @@
+name: Setup action smoke (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  assemble:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Populate the locked build cache
+        shell: bash
+        run: |
+          set -eu
+          cargo fetch --locked
+          for project in recipes toolbox webview services gateway compute media inference; do
+            cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
+          done
+          cargo test --offline --locked --manifest-path examples/services/provider/Cargo.toml
+          cargo test --offline --locked --manifest-path examples/toolbox/provider/Cargo.toml
+          cargo test --offline --locked --manifest-path examples/gateway/provider/Cargo.toml
+          cargo test --offline --locked --manifest-path examples/compute/provider/Cargo.toml
+          cargo test --offline --locked --manifest-path examples/media/provider/Cargo.toml
+          cargo test --offline --locked --manifest-path examples/inference/provider/Cargo.toml
+          cargo build --release --locked --offline -p prebind-builder
+      - name: Stage and smoke-test native artifacts
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: bun tooling/release.ts target/release/prebind-builder.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: prebind-assets
+          path: target/release-assets/*
+          if-no-files-found: error
+
+  use-action:
+    needs: assemble
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: prebind-assets
+          path: assets
+      - name: Install the SDK with the composite action
+        id: setup
+        uses: ./.github/actions/setup-prebind
+        with:
+          assets-dir: assets
+          verify-attestation: "false"
+      - name: Build and run a Micro app from the installed SDK
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/consumer"
+          mkdir -p "$work"
+          cd "$work"
+          cargo prebind new app --profile micro --lean
+          cd app
+          cargo prebind add sqlite
+          cargo prebind install
+          cargo prebind check
+          output=$(cargo prebind run 2>&1)
+          echo "$output"
+          case "$output" in
+            *"Prebind project ready"*) echo "consumer app output verified";;
+            *) echo "unexpected consumer output" >&2; exit 1;;
+          esac
+      - name: Report resolved pins
+        shell: bash
+        run: |
+          echo "sdk=${{ steps.setup.outputs.sdk-index-sha256 }}"
+          echo "catalog=${{ steps.setup.outputs.catalog-index-sha256 }}"
+          echo "sdk-dir=${{ steps.setup.outputs.sdk-dir }}"

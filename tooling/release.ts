@@ -170,11 +170,20 @@ for (const entry of index.providers) {
   release.push({ name, version, contract_sha256, provider_sha256, contract_asset, provider_asset, sbom });
 }
 for (const name of ["sdk", "catalog"]) {
-  run(work, ["tar", "-czf", join("assets", `${name}-${target}.tar.gz`), name]);
+  run(work, ["tar", "-czf", join("assets", `prebind-${name}-${target}.tar.gz`), name]);
 }
-writeFileSync(join(assets, `release-${target}.json`), JSON.stringify({
-  format: 1, target, sdkPin, catalogPin, providers: release,
+writeFileSync(join(assets, `prebind-release-${target}.json`), JSON.stringify({
+  format: 1, target, sdk_index_sha256: sdkPin, catalog_index_sha256: catalogPin, providers: release,
 }, null, 2));
+{
+  const sums = [...new Bun.Glob("*").scanSync({ cwd: assets, onlyFiles: true })]
+    .filter((entry) => entry !== "SHA256SUMS.txt").sort()
+    .map((entry) => {
+      const digest = new Bun.CryptoHasher("sha256").update(readFileSync(join(assets, entry))).digest("hex");
+      return `${digest}  ${entry}`;
+    });
+  writeFileSync(join(assets, "SHA256SUMS.txt"), sums.join("\n") + "\n");
+}
 const destination = resolve(Bun.argv[3] ?? "target/release-assets");
 mkdirSync(destination);
 for (const entry of new Bun.Glob("*").scanSync({ cwd: assets, onlyFiles: true })) {

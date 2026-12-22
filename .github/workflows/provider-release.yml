@@ -1,66 +1,8 @@
-name: Native Prebind distribution
+name: Prebind distribution
 on:
   workflow_dispatch:
     inputs:
       draft:
-        description: Create an attested draft release for the selected existing v* tag
-        type: boolean
-        required: true
-        default: false
-
-permissions:
-  contents: read
-
-jobs:
-  assemble:
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      - name: Linux WebView dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libasound2-dev xvfb xauth
-      - name: Populate the locked build cache
-        shell: bash
-        run: |
-          set -eu
-          cargo fetch --locked
-          for project in recipes toolbox webview services gateway compute media inference; do
-            cargo fetch --locked --manifest-path "examples/$project/provider/Cargo.toml"
-          done
-          cargo test --offline --locked --manifest-path examples/services/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/toolbox/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/gateway/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/compute/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/media/provider/Cargo.toml
-          cargo test --offline --locked --manifest-path examples/inference/provider/Cargo.toml
-          cargo build --release --locked --offline -p prebind-builder
-      - name: Stage and smoke-test native artifacts
-        shell: bash
-        env:
-          CARGO_NET_OFFLINE: "true"
-          GDK_BACKEND: x11
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: |
-          set -eu
-          if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a bun tooling/release.ts target/release/prebind-builder
-          else
-            bun tooling/release.ts target/release/prebind-builder.exe
-          fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: prebind-${{ matrix.os }}
-          path: target/release-assets/*
-          if-no-files-found: error
-  draft:
     needs: assemble
     if: inputs.draft && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
@@ -72,8 +14,18 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: prebind-*
-          path: assets
-          merge-multiple: true
+          path: staged
+      - name: Flatten assets and merge per-target release indexes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          find staged -mindepth 2 -maxdepth 2 -type f ! -name 'prebind-release-*.json' ! -name 'SHA256SUMS.txt' -exec mv -n {} assets/ \;
+          find staged -mindepth 2 -maxdepth 2 -type f -name 'prebind-release-*.json' -exec mv -n {} assets/ \;
+          cat staged/*/SHA256SUMS.txt | sort -u > assets/SHA256SUMS.txt
+          jq -s '{format: 1, targets: map({key: .target, value: {sdk_index_sha256: .sdk_index_sha256, catalog_index_sha256: .catalog_index_sha256}}) | from_entries}' assets/prebind-release-*.json > assets/prebind-release.json
+          digest=$(sha256sum assets/prebind-release.json | cut -d' ' -f1)
+          echo "$digest  prebind-release.json" >> assets/SHA256SUMS.txt
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
           subject-path: assets/*

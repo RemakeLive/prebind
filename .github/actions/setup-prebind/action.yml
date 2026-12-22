@@ -1,0 +1,181 @@
+name: Set up Prebind
+description: Download, verify and install a pinned Prebind SDK and provider catalog from release assets.
+inputs:
+  version:
+    description: Release tag to download (for example v1.2.3). Required unless assets-dir is set.
+    required: false
+  repository:
+    description: Repository that hosts the release.
+    required: false
+    default: RemakeLive/prebind
+  assets-dir:
+    description: Use already-downloaded release assets from this directory instead of gh release download.
+    required: false
+  index-sha256:
+    description: Expected SDK index pin. Strongly recommended; when set it must equal the release value.
+    required: false
+  catalog:
+    description: Import the provider catalog into the shared cache (true/false).
+    required: false
+    default: "true"
+  verify-attestation:
+    description: Verify release attestation with gh attestation verify when available (true/false).
+    required: false
+    default: "true"
+  token:
+    description: Token used for gh release download and attestation verification.
+    required: false
+    default: ${{ github.token }}
+outputs:
+  sdk-dir:
+    description: Extracted SDK directory.
+    value: ${{ steps.install.outputs.sdk-dir }}
+  sdk-index-sha256:
+    description: Verified SDK index pin.
+    value: ${{ steps.pins.outputs.sdk-index-sha256 }}
+  catalog-dir:
+    description: Extracted catalog directory.
+    value: ${{ steps.install.outputs.catalog-dir }}
+  catalog-index-sha256:
+    description: Verified catalog index pin.
+    value: ${{ steps.pins.outputs.catalog-index-sha256 }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve the runner target and inputs
+      id: resolve
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS" in
+          Windows) target="x86_64-pc-windows-msvc"; ext=".exe";;
+          Linux) target="x86_64-unknown-linux-gnu"; ext="";;
+          *) echo "setup-prebind supports Windows and Linux runners only (no macOS)" >&2; exit 1;;
+        esac
+        echo "target=$target" >> "$GITHUB_OUTPUT"
+        echo "ext=$ext" >> "$GITHUB_OUTPUT"
+        if [ -z "${{ inputs.assets-dir }}" ] && [ -z "${{ inputs.version }}" ]; then
+          echo "setup-prebind requires either inputs.version or inputs.assets-dir" >&2
+          exit 1
+        fi
+
+    - name: Download release assets
+      if: inputs.assets-dir == ''
+      id: download
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/prebind-assets"
+        cd "$RUNNER_TEMP/prebind-assets"
+        gh release download "${{ inputs.version }}" --repo "${{ inputs.repository }}" \
+          --pattern "prebind-*-${{ steps.resolve.outputs.target }}*" \
+          --pattern "prebind-release.json" --pattern "prebind-release-*.json" \
+          --pattern "SHA256SUMS.txt" --clobber
+        echo "asset-dir=$RUNNER_TEMP/prebind-assets" >> "$GITHUB_OUTPUT"
+
+    - name: Locate the asset directory
+      if: inputs.assets-dir != ''
+      id: locate
+      shell: bash
+      run: echo "asset-dir=${{ inputs.assets-dir }}" >> "$GITHUB_OUTPUT"
+
+    - name: Verify release attestation
+      if: inputs.assets-dir == '' && inputs.verify-attestation == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        dir="${{ steps.download.outputs.asset-dir }}"
+        if gh attestation verify --help >/dev/null 2>&1; then
+          for archive in "$dir"/prebind-sdk-*.tar.gz "$dir"/prebind-catalog-*.tar.gz; do
+            [ -e "$archive" ] || continue
+            gh attestation verify "$archive" --repo "${{ inputs.repository }}"
+          done
+        else
+          echo "::notice::gh attestation verify is unavailable on this runner; relying on SHA256SUMS and the pinned index"
+        fi
+
+    - name: Verify checksums and read the release pins
+      id: pins
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -n "${{ inputs.assets-dir }}" ]; then dir="${{ inputs.assets-dir }}"; else dir="${{ steps.download.outputs.asset-dir }}"; fi
+        target="${{ steps.resolve.outputs.target }}"
+        cd "$dir"
+        sha256sum --check SHA256SUMS.txt --ignore-missing
+        sdk_pin=""
+        catalog_pin=""
+        if [ -f prebind-release.json ]; then
+          sdk_pin=$(jq -r --arg t "$target" '.targets[$t].sdk_index_sha256 // empty' prebind-release.json)
+          catalog_pin=$(jq -r --arg t "$target" '.targets[$t].catalog_index_sha256 // empty' prebind-release.json)
+        fi
+        if [ -z "$sdk_pin" ] || [ -z "$catalog_pin" ]; then
+          index_file="prebind-release-${target}.json"
+          [ -f "$index_file" ] || { echo "no release index for $target in $dir" >&2; exit 1; }
+          sdk_pin=$(jq -r '.sdk_index_sha256' "$index_file")
+          catalog_pin=$(jq -r '.catalog_index_sha256' "$index_file")
+        fi
+        case "$sdk_pin" in *[!0-9a-f]*|"") echo "missing sdk index pin" >&2; exit 1;; esac
+        case "$catalog_pin" in *[!0-9a-f]*|"") echo "missing catalog index pin" >&2; exit 1;; esac
+        if [ -n "${{ inputs.index-sha256 }}" ] && [ "${{ inputs.index-sha256 }}" != "$sdk_pin" ]; then
+          echo "SDK index pin mismatch: expected ${{ inputs.index-sha256 }}, release has $sdk_pin" >&2
+          exit 1
+        fi
+        if [ -z "${{ inputs.index-sha256 }}" ]; then
+          echo "::notice::pin index-sha256 in the calling workflow; the verifying CLI is the downloaded one, so provenance relies on the release attestation"
+        fi
+        echo "sdk-index-sha256=$sdk_pin" >> "$GITHUB_OUTPUT"
+        echo "catalog-index-sha256=$catalog_pin" >> "$GITHUB_OUTPUT"
+        echo "asset-dir=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the cached SDK installation
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.tool_cache }}/prebind/${{ inputs.version || 'local' }}/${{ steps.resolve.outputs.target }}
+        key: setup-prebind-${{ inputs.version || 'local' }}-${{ steps.resolve.outputs.target }}-${{ steps.pins.outputs.sdk-index-sha256 }}
+        restore-keys: |
+          setup-prebind-${{ inputs.version || 'local' }}-${{ steps.resolve.outputs.target }}-
+
+    - name: Extract and verify the SDK
+      id: install
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="${{ steps.pins.outputs.asset-dir }}"
+        target="${{ steps.resolve.outputs.target }}"
+        ext="${{ steps.resolve.outputs.ext }}"
+        tool="${{ runner.tool_cache }}/prebind/${{ inputs.version || 'local' }}/$target"
+        cli="$tool/sdk/bin/cargo-prebind$ext"
+        if [ "${{ steps.cache.outputs.cache-hit }}" != "true" ] || [ ! -x "$cli" ]; then
+          rm -rf "$tool"
+          mkdir -p "$tool/catalog-unpacked" "$tool/cache"
+          tar -xzf "$dir/prebind-sdk-$target.tar.gz" -C "$tool"
+          tar -xzf "$dir/prebind-catalog-$target.tar.gz" -C "$tool/catalog-unpacked"
+        fi
+        [ -x "$cli" ] || { echo "cargo-prebind missing after extraction" >&2; exit 1; }
+        "$cli" prebind sdk verify "$tool/sdk" "${{ steps.pins.outputs.sdk-index-sha256 }}"
+        echo "sdk-dir=$tool/sdk" >> "$GITHUB_OUTPUT"
+        echo "catalog-dir=$tool/catalog-unpacked/catalog" >> "$GITHUB_OUTPUT"
+        echo "$tool/sdk/bin" >> "$GITHUB_PATH"
+        echo "PREBIND_CACHE_DIR=$tool/cache" >> "$GITHUB_ENV"
+
+    - name: Import the provider catalog
+      if: inputs.catalog == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tool="${{ runner.tool_cache }}/prebind/${{ inputs.version || 'local' }}/${{ steps.resolve.outputs.target }}"
+        export PREBIND_CACHE_DIR="$tool/cache"
+        work="$RUNNER_TEMP/prebind-catalog-import"
+        rm -rf "$work"
+        mkdir -p "$work"
+        cli="$tool/sdk/bin/cargo-prebind${{ steps.resolve.outputs.ext }}"
+        cd "$work"
+        "$cli" prebind new importer --profile micro --lean >/dev/null
+        cd importer
+        "$cli" prebind catalog import "$tool/catalog-unpacked/catalog" "${{ steps.pins.outputs.catalog-index-sha256 }}"

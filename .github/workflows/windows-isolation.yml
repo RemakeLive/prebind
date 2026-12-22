@@ -1,0 +1,31 @@
+name: Windows isolation (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [cargo, forge]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      FORGE_EXPERIMENTAL_WINDOWS: "1"
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Forge
+        if: matrix.tool == 'forge'
+        shell: pwsh
+        run: |
+          $env:FORGE_VERSION = 'v0.2.3'
+          irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
+          "$HOME\.forge\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+      - run: ${{ matrix.tool }} test -p link --locked --features windows-isolation --test isolation -- --nocapture --test-threads=1

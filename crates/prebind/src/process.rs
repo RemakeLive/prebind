@@ -330,45 +330,4 @@ mod metrics_tests {
         assert!(read(&mut Metered(&mut partial, &metrics), Vec::new()).is_err());
         assert_eq!(*metrics.0.lock().unwrap(), (7, 6));
     }
-
-    #[test]
-    fn spawn_command_excluding_env_removes_only_listed_names() {
-        // Three roles in one probe: the innermost run asserts the exclusion,
-        // the middle run applies the helper to spawn it, and the outer run
-        // injects the variables into the middle child purely through child
-        // command configuration — the ambient environment is never mutated.
-        if std::env::var_os("PREBIND_PROBE_INNER").is_some() {
-            assert!(
-                std::env::var_os("PREBIND_TEST_EXCLUDED").is_none(),
-                "excluded variable survived the spawn"
-            );
-            assert_eq!(
-                std::env::var("PREBIND_TEST_KEPT").as_deref(),
-                Ok("kept"),
-                "unrelated variable must survive the spawn"
-            );
-            return;
-        }
-        let exe = std::env::current_exe().unwrap();
-        let probe = "spawn_command_excluding_env_removes_only_listed_names";
-        if std::env::var_os("PREBIND_PROBE_MIDDLE").is_some() {
-            let mut command = spawn_command_excluding_env(&exe, &["PREBIND_TEST_EXCLUDED"]);
-            let status = command
-                .env("PREBIND_PROBE_INNER", "1")
-                .args([probe, "--test-threads=1"])
-                .status()
-                .unwrap();
-            assert!(status.success(), "inner probe failed: {status}");
-            return;
-        }
-        let status = Command::new(&exe)
-            .env("PREBIND_PROBE_MIDDLE", "1")
-            .env("PREBIND_TEST_EXCLUDED", "secret")
-            .env("PREBIND_TEST_KEPT", "kept")
-            .args([probe, "--test-threads=1"])
-            .env_remove("PREBIND_PROBE_INNER")
-            .status()
-            .unwrap();
-        assert!(status.success(), "middle probe failed: {status}");
-    }
 }

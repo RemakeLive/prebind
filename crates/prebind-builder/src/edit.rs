@@ -50,7 +50,12 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         let flag = flag.to_str().ok_or_else(usage)?;
         if !matches!(
             flag,
-            "--manifest-path" | "--contract" | "--provider" | "--sha256" | "--methods"
+            "--manifest-path"
+                | "--contract"
+                | "--provider"
+                | "--sha256"
+                | "--methods"
+                | "--bundle-sha256"
         ) || arg.is_empty()
             || options_map.insert(flag, arg).is_some()
         {
@@ -90,7 +95,8 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
         target.insert("provider_sha256", value(&key.provider));
         (named, None, Some((cache, key)))
     } else {
-        if cached.is_some() || options_map.len() != 3 {
+        let bundled = options_map.contains_key("--bundle-sha256");
+        if cached.is_some() || options_map.len() != 3 + usize::from(bundled) {
             return Err(usage());
         }
         let get = |flag| options_map.get(flag).copied().ok_or_else(usage);
@@ -101,6 +107,25 @@ pub(crate) fn add(args: &[OsString]) -> io::Result<()> {
             cache::word(get("--sha256")?)?,
             name,
         )?;
+        if bundled {
+            let bundle_pin = cache::word(get("--bundle-sha256")?)?.to_ascii_lowercase();
+            if !prebind::distribution::valid_pin(&bundle_pin) {
+                return Err(usage());
+            }
+            let directory = provider
+                .parent()
+                .ok_or_else(|| invalid("provider path has no parent directory"))?;
+            let bundle = prebind::provider_bundle::Bundle::load(
+                &directory.join(prebind::provider_bundle::FILE_NAME),
+                &bundle_pin,
+            )?;
+            if bundle.target() != host || bundle.executable_sha256() != pin {
+                return Err(invalid(
+                    "provider bundle does not match the host target and executable pin",
+                ));
+            }
+            target.insert("bundle_sha256", value(bundle_pin));
+        }
         let path = manifest_path(&project.root, &named.path)?.to_owned();
         target.insert("path", value(manifest_path(&project.root, &provider)?));
         target.insert("sha256", value(pin));

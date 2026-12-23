@@ -79,6 +79,7 @@ mod metrics;
 #[cfg(feature = "mux")]
 pub mod mux;
 mod process;
+pub mod provider_bundle;
 mod registry;
 mod runtime;
 mod scalars;
@@ -92,6 +93,7 @@ pub use bytes::BytesRef;
 use contract::invalid;
 pub use contract::{Contract, Field, LinkType, Method, Service, Type, Variant};
 pub use digest::digest;
+pub(crate) use digest::hash_bytes;
 #[cfg(feature = "distribution")]
 pub use distribution::installed_bindings;
 pub use frame_limit::MAX_FRAME;

@@ -37,6 +37,35 @@ pub fn installed_provider(
     asset(&managed, Path::new(relative))
 }
 
+/// Resolve an installed bundled provider: everything `installed_provider`
+/// verifies, plus the pinned `provider.bundle` manifest beside the
+/// executable, its declared target and executable pins, and the exact
+/// companion inventory of the staged directory.
+pub fn installed_bundled_provider(
+    dev_root: Option<&str>,
+    relative: &str,
+    lock_pin: &str,
+    bundle_pin: &str,
+    target: &str,
+    executable_pin: &str,
+) -> Result<PathBuf> {
+    let path = installed_provider(dev_root, relative, lock_pin)?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| invalid("installed provider has no parent directory"))?;
+    let bundle = crate::provider_bundle::Bundle::load(
+        &directory.join(crate::provider_bundle::FILE_NAME),
+        bundle_pin,
+    )?;
+    if bundle.target() != target || bundle.executable_sha256() != executable_pin {
+        return Err(invalid(
+            "installed provider bundle does not match compiled target or executable pin",
+        ));
+    }
+    bundle.verify_directory(&path)?;
+    Ok(path)
+}
+
 #[cfg(any(target_os = "linux", windows))]
 struct Lease {
     endpoint: String,
@@ -299,7 +328,45 @@ fn private_dir(info: &Metadata) -> bool {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __aot_session {
-    ($client:ident, $relative:literal, $pin:literal, $lock_pin:literal) => {
+    (@resolve $dev_root:expr, $relative:literal, $pin:literal, $lock_pin:literal) => {
+        $crate::installed_provider($dev_root, $relative, $lock_pin)
+    };
+    (@resolve $dev_root:expr, $relative:literal, $pin:literal, $lock_pin:literal, $bundle_pin:literal, $target:literal) => {
+        $crate::installed_bundled_provider(
+            $dev_root,
+            $relative,
+            $lock_pin,
+            $bundle_pin,
+            $target,
+            $pin,
+        )
+    };
+    (@leased $client:ident, $relative:literal, $pin:literal, $lock_pin:literal) => {
+        match (
+            option_env!("PREBIND_DEV_PERSIST"),
+            option_env!("PREBIND_PACKAGED"),
+        ) {
+            (Some("1"), None | Some("0")) => {
+                match $crate::dev_runtime(
+                    $relative,
+                    $pin,
+                    $lock_pin,
+                    env!("CARGO_MANIFEST_DIR"),
+                )? {
+                    Some(runtime) => $client::resolve(runtime)?,
+                    None => connect()?,
+                }
+            }
+            _ => connect()?,
+        }
+    };
+    (@leased $client:ident, $relative:literal, $pin:literal, $lock_pin:literal, $bundle_pin:literal, $target:literal) => {
+        // Bundled providers never use dev persistence: a lease cannot carry
+        // the companion verification, so the fully verified spawn is the
+        // only path even when another provider in the app is persisted.
+        connect()?
+    };
+    ($client:ident, $relative:literal, $pin:literal, $lock_pin:literal $(, $bundle_pin:literal, $target:literal)?) => {
         ::std::thread_local! {
             static __PREBIND_SESSION: ::std::cell::RefCell<::std::option::Option<$client>> =
                 const { ::std::cell::RefCell::new(None) };
@@ -319,7 +386,7 @@ macro_rules! __aot_session {
                 Some("1") => None,
                 _ => Some(env!("CARGO_MANIFEST_DIR")),
             };
-            let path = $crate::installed_provider(dev_root, $relative, $lock_pin)?;
+            let path = $crate::__aot_session!(@resolve dev_root, $relative, $pin, $lock_pin $(, $bundle_pin, $target)?)?;
             $client::resolve($crate::Runtime::spawn(&path, $pin, timeout)?)
         }
 
@@ -334,23 +401,7 @@ macro_rules! __aot_session {
                 })?;
                 if session.is_none() {
                     *session = Some(
-                        match (
-                            option_env!("PREBIND_DEV_PERSIST"),
-                            option_env!("PREBIND_PACKAGED"),
-                        ) {
-                            (Some("1"), None | Some("0")) => {
-                                match $crate::dev_runtime(
-                                    $relative,
-                                    $pin,
-                                    $lock_pin,
-                                    env!("CARGO_MANIFEST_DIR"),
-                                )? {
-                                    Some(runtime) => $client::resolve(runtime)?,
-                                    None => connect()?,
-                                }
-                            }
-                            _ => connect()?,
-                        },
+                        $crate::__aot_session!(@leased $client, $relative, $pin, $lock_pin $(, $bundle_pin, $target)?),
                     );
                 }
                 call(session.as_mut().expect("initialized Prebind session"))

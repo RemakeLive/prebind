@@ -37,6 +37,7 @@ enum Target {
     Local {
         path: PathBuf,
         sha256: String,
+        bundle_sha256: Option<String>,
     },
     Cached {
         provider_sha256: String,
@@ -50,6 +51,7 @@ pub(crate) struct Configured {
     pub api: String,
     source: PathBuf,
     pub pin: String,
+    pub bundle_sha256: Option<String>,
     pub named: Option<Named>,
     pub cached: Option<Key>,
     pub aliases: Vec<String>,
@@ -311,8 +313,12 @@ pub(crate) fn configuration(
             .targets
             .get(host)
             .ok_or_else(|| invalid(format!("no target {host} for {name}")))?;
-        let (source, pin, mut named, cached) = match target {
-            Target::Local { path, sha256 } => {
+        let (source, pin, bundle_sha256, mut named, cached) = match target {
+            Target::Local {
+                path,
+                sha256,
+                bundle_sha256,
+            } => {
                 let named = match (&provider.contract, provider.contract_sha256.as_deref()) {
                     (None, None) => None,
                     (Some(path), Some(pin))
@@ -327,7 +333,30 @@ pub(crate) fn configuration(
                     }
                 };
                 let (source, pin) = verify_provider(&root.join(path), sha256, &name)?;
-                (source, pin, named, None)
+                let bundle_sha256 = match bundle_sha256 {
+                    Some(bundle_pin) => {
+                        let bundle_pin = bundle_pin.to_ascii_lowercase();
+                        if !distribution::valid_pin(&bundle_pin) {
+                            return Err(invalid(format!("invalid bundle pin for {name}")));
+                        }
+                        let directory = source
+                            .parent()
+                            .ok_or_else(|| invalid("provider source has no parent directory"))?;
+                        let manifest = build::regular_file(
+                            &directory.join(prebind::provider_bundle::FILE_NAME),
+                        )?;
+                        let bundle =
+                            prebind::provider_bundle::Bundle::load(&manifest, &bundle_pin)?;
+                        if bundle.target() != host || bundle.executable_sha256() != pin {
+                            return Err(invalid(format!(
+                                "provider bundle for {name} does not match the host target and executable pin"
+                            )));
+                        }
+                        Some(bundle_pin)
+                    }
+                    None => None,
+                };
+                (source, pin, bundle_sha256, named, None)
             }
             Target::Cached {
                 provider_sha256,
@@ -351,7 +380,7 @@ pub(crate) fn configuration(
                     });
                 }
                 let (named, source) = cache.as_ref().expect("open cache").read(&key)?;
-                (source, key.provider.clone(), Some(named), Some(key))
+                (source, key.provider.clone(), None, Some(named), Some(key))
             }
         };
         if let Some(named) = &named {
@@ -396,6 +425,7 @@ pub(crate) fn configuration(
             api: provider.api,
             source,
             pin,
+            bundle_sha256,
             named,
             cached,
             aliases: provider.aliases,
@@ -443,13 +473,20 @@ pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
                 .expect("open cache")
                 .claim(key, &project.manifest)?;
         }
-        let relative = distribution::relative_artifact(host, &provider.name, &provider.pin);
+        let key = provider.bundle_sha256.as_deref().unwrap_or(&provider.pin);
+        let relative = distribution::relative_artifact(host, &provider.name, key);
         let path = managed.join(&relative);
-        private_tree(
-            &managed,
-            Path::new(&relative).parent().expect("artifact parent"),
-        )?;
-        build::copy_pinned(&provider.source, &path, &provider.pin)?;
+        if let Some(bundle_pin) = &provider.bundle_sha256 {
+            let artifact_dir = Path::new(&relative).parent().expect("artifact parent");
+            private_tree(&managed, artifact_dir.parent().expect("target parent"))?;
+            stage_bundle(&provider.source, &path, &provider.pin, bundle_pin, host)?;
+        } else {
+            private_tree(
+                &managed,
+                Path::new(&relative).parent().expect("artifact parent"),
+            )?;
+            build::copy_pinned(&provider.source, &path, &provider.pin)?;
+        }
         let runtime = Runtime::spawn(&path, &provider.pin, Duration::from_secs(5))?;
         let contract = runtime.contract();
         if contract.name != provider.name || contract.version != provider.version {
@@ -493,6 +530,7 @@ pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
             schema_sha256: hash(&schema),
             source_sha256: hash(&source),
             contract_sha256: provider.named.as_ref().map(|named| named.sha256.clone()),
+            bundle_sha256: provider.bundle_sha256.clone(),
             name: name.clone(),
             aliases: provider.aliases,
         });
@@ -577,6 +615,14 @@ fn require_portable(profile: Profile, configured: &[Configured]) -> io::Result<(
                 profile.name()
             )));
         }
+    } else if let Some(provider) = configured
+        .iter()
+        .find(|entry| entry.bundle_sha256.is_some())
+    {
+        return Err(invalid(format!(
+            "provider {} is bundled, which requires the lite or micro SDK profile; the standard registry cannot verify companions",
+            provider.name
+        )));
     }
     Ok(())
 }
@@ -603,12 +649,20 @@ fn aot_modules(lock: &Lock, bytes: &[u8]) -> String {
             "    include!(\"bindings/{generation}/{name}.rs\");"
         )
         .expect("write to String");
-        writeln!(
-            modules,
-            "    ::prebind::__aot_session!({client}, {:?}, {:?}, {:?});",
-            entry.path, entry.sha256, digest
-        )
-        .expect("write to String");
+        match &entry.bundle_sha256 {
+            Some(bundle_pin) => writeln!(
+                modules,
+                "    ::prebind::__aot_session!({client}, {:?}, {:?}, {:?}, {:?}, {:?});",
+                entry.path, entry.sha256, digest, bundle_pin, lock.index.target
+            )
+            .expect("write to String"),
+            None => writeln!(
+                modules,
+                "    ::prebind::__aot_session!({client}, {:?}, {:?}, {:?});",
+                entry.path, entry.sha256, digest
+            )
+            .expect("write to String"),
+        }
         writeln!(modules, "}}").expect("write to String");
         for alias in &entry.aliases {
             writeln!(modules, "pub use self::{name} as {alias};").expect("write to String");
@@ -702,6 +756,7 @@ pub(crate) fn check_open(project: &Project, host: &str) -> io::Result<Option<Loc
             || entry.version != provider.version
             || entry.api != provider.api
             || entry.sha256 != provider.pin
+            || entry.bundle_sha256 != provider.bundle_sha256
             || entry.aliases != provider.aliases
             || entry.contract_sha256.as_deref()
                 != provider.named.as_ref().map(|named| named.sha256.as_str())
@@ -821,4 +876,113 @@ pub(crate) fn write_immutable(path: &Path, body: &[u8]) -> io::Result<()> {
         }
         Err(e) => Err(e.error),
     }
+}
+
+fn copy_companion(source: &Path, dest: &Path, pin: &str) -> io::Result<()> {
+    let cap = prebind::provider_bundle::MAX_COMPANION_BYTES as u64;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(dest.parent().expect("destination parent"))?;
+    let mut input = fs::File::open(source)?.take(cap + 1);
+    let written = io::copy(&mut input, temporary.as_file_mut())?;
+    if written > cap {
+        return Err(invalid("bundle companion exceeds the 256 MiB size limit"));
+    }
+    temporary.flush()?;
+    if prebind::digest(temporary.path())? != pin {
+        return Err(invalid("bundle companion digest mismatch while staging"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o400))?;
+    }
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(dest)
+        .map(|_| ())
+        .map_err(|error| error.error)
+}
+
+/// Stage a bundled provider into its content-keyed artifact directory as one
+/// atomic publish: the tree is assembled in a private sibling temporary
+/// directory, verified against the pinned manifest, and then renamed into
+/// place. Existing directories are never repaired or deleted in place; a
+/// directory that already exists must validate exactly against the pins.
+fn stage_bundle(
+    source: &Path,
+    destination: &Path,
+    pin: &str,
+    bundle_pin: &str,
+    host: &str,
+) -> io::Result<()> {
+    use prebind::provider_bundle::{Bundle, FILE_NAME, MAX_MANIFEST};
+    let final_dir = destination.parent().expect("bundle artifact parent");
+    let stage_parent = final_dir.parent().expect("bundle artifact grandparent");
+    let exe_name = destination.file_name().expect("bundle artifact name");
+    let source_dir = source
+        .parent()
+        .ok_or_else(|| invalid("provider source has no parent directory"))?;
+    let manifest_source = build::regular_file(&source_dir.join(FILE_NAME))?;
+    let bundle = Bundle::load(&manifest_source, bundle_pin)?;
+    if bundle.target() != host || bundle.executable_sha256() != pin {
+        return Err(invalid(
+            "provider bundle does not match the host target and executable pin",
+        ));
+    }
+    let validate_published = || -> io::Result<()> {
+        cache::check_private(final_dir)?;
+        let loaded = Bundle::load(&final_dir.join(FILE_NAME), bundle_pin)?;
+        if loaded.target() != host || loaded.executable_sha256() != pin {
+            return Err(invalid("published bundle identity mismatch"));
+        }
+        loaded.verify_directory(destination)
+    };
+    match fs::symlink_metadata(final_dir) {
+        Ok(_) => {
+            return validate_published().map_err(|error| {
+                invalid(format!(
+                    "existing bundled artifact directory is invalid: {error}"
+                ))
+            });
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let temp = cache::private_temp(stage_parent, ".bundle-")?;
+    build::copy_pinned(source, &temp.path().join(exe_name), pin)?;
+    let mut bytes = Vec::new();
+    fs::File::open(&manifest_source)?
+        .take((MAX_MANIFEST + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MANIFEST {
+        return Err(invalid("bundle manifest exceeds the size limit"));
+    }
+    let staged_manifest = temp.path().join(FILE_NAME);
+    write_immutable(&staged_manifest, &bytes)?;
+    let bundle = Bundle::load(&staged_manifest, bundle_pin)?;
+    for companion in bundle.companions() {
+        let companion_source = build::regular_file(&source_dir.join(companion.name()))?;
+        copy_companion(
+            &companion_source,
+            &temp.path().join(companion.name()),
+            companion.sha256(),
+        )?;
+    }
+    bundle.verify_directory(&temp.path().join(exe_name))?;
+    match fs::rename(temp.path(), final_dir) {
+        Ok(()) => Ok(()),
+        // The rename fails when a concurrent install won the race (or the
+        // directory otherwise appeared); accept it only if it is exactly the
+        // pinned tree, and never repair or replace anything in place.
+        Err(_) => validate_published().map_err(|error| {
+            invalid(format!(
+                "could not publish the bundled artifact directory and the existing one is invalid: {error}"
+            ))
+        }),
+    }
+    // The temporary directory either moved to its final name or is removed
+    // here by the TempDir drop; a failed publish never leaves partial
+    // content at the artifact path itself.
 }

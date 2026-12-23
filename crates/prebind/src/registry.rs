@@ -46,6 +46,12 @@ impl Registry {
         lock.verify(&root, false)?;
         let mut registry = Self::default();
         for entry in lock.index.entries {
+            if entry.bundle_sha256.is_some() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "bundled providers require the ahead-of-time Lite or Micro SDK; the standard registry cannot verify their companions",
+                ));
+            }
             let path = distribution::asset(&root, Path::new(&entry.path))?;
             registry.register(&entry.name, entry.version, &path, &entry.sha256)?;
         }

@@ -570,6 +570,7 @@ pub trait Engine {
                 schema_sha256: String::new(),
                 source_sha256: String::new(),
                 contract_sha256: None,
+                bundle_sha256: None,
                 aliases: vec!["alias".into()],
             }],
         })?;

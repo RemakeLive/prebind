@@ -73,6 +73,12 @@ impl Selection {
                         entry.name
                     )));
                 }
+                if entry.bundle_sha256.is_some() {
+                    return Err(invalid(format!(
+                        "--persist does not support bundled providers yet: {}",
+                        entry.name
+                    )));
+                }
                 Ok(Self {
                     generation: lock.generation.clone(),
                     lock_pin: lock_pin.clone(),

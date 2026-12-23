@@ -4,6 +4,16 @@ use std::path::Path;
 
 use hmac_sha256::Hash;
 
+fn hex(bytes: [u8; 32]) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in bytes {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    hex
+}
+
 /// Digest a file for explicit pinning; computing this does not establish trust.
 pub fn digest(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
@@ -17,13 +27,12 @@ pub fn digest(path: &Path) -> io::Result<String> {
             Err(error) => return Err(error),
         }
     }
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 15)]));
-    }
-    Ok(hex)
+    Ok(hex(hash.finalize()))
+}
+
+/// Hash bytes already held in memory with the same pinned SHA-256 digest.
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
+    hex(Hash::hash(bytes))
 }
 
 #[cfg(test)]
@@ -39,6 +48,7 @@ mod tests {
         file.write_all(bytes)?;
         file.flush()?;
         assert_eq!(digest(file.path())?, expected);
+        assert_eq!(hash_bytes(bytes), expected);
         Ok(())
     }
 

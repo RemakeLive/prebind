@@ -102,7 +102,7 @@ fn create(options: Options<'_>) -> io::Result<()> {
         .ok_or_else(|| invalid("output path cannot be represented in package report"))?;
     let before = install::ensure_open(&project, &host)?;
     if let Some(lock) = &before {
-        bundle::managed(lock)?;
+        bundle::managed(&project.root, lock)?;
     }
     let target_dir = build::ensure_tree(&project.root, &["target", "prebind-package"])?;
     let exe = build::compile(
@@ -125,7 +125,7 @@ fn create(options: Options<'_>) -> io::Result<()> {
     let mut stage = Stage::new(temporary.path(), &host, generation(bundled));
     stage.copy(&exe, &app_name, Role::Application)?;
     if let Some(lock) = bundled {
-        for (path, role) in bundle::managed(lock)? {
+        for (path, role) in bundle::managed(&project.root, lock)? {
             let source = distribution::asset(
                 &project.root,
                 Path::new(path.strip_prefix(".prebind/").expect("managed prefix")),

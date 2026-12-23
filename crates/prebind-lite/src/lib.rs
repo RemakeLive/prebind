@@ -124,6 +124,26 @@ impl Runtime {
         Self::from_remote(Remote::spawn(path, pin, timeout, None)?)
     }
 
+    /// As `spawn`, but selected variable names are removed from the new
+    /// child's inherited environment; not a sandbox.
+    pub fn spawn_excluding_env(
+        path: &Path,
+        pin: &str,
+        timeout: std::time::Duration,
+        excluded: &[&str],
+    ) -> Result<Self> {
+        if excluded.is_empty() {
+            return Self::spawn(path, pin, timeout);
+        }
+        process::check_timeout(timeout)?;
+        let path = process::verified_path(path, pin)?;
+        let mut command = process::spawn_command_excluding_env(&path, excluded);
+        Self::from_remote(Remote::from_child(
+            process::spawn_piped(&mut command)?,
+            timeout,
+        )?)
+    }
+
     fn from_remote(mut remote: Remote<()>) -> Result<Self> {
         let hello = (|| {
             let Packet::Json(reply) = remote.receive()? else {

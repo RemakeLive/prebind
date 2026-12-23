@@ -382,12 +382,26 @@ macro_rules! __aot_session {
         /// cold start legitimately exceeds the default, such as the first
         /// native WebView startup on a machine.
         pub fn connect_with_timeout(timeout: ::std::time::Duration) -> $crate::Result<$client> {
+            connect_with_timeout_excluding_env(timeout, &[])
+        }
+
+        /// As `connect_with_timeout`, but selected variable names are
+        /// removed from the new provider child's inherited environment —
+        /// for example host-channel credentials a pure planning provider
+        /// must never inherit. Only inheritance is narrowed; the provider
+        /// still runs with ordinary OS permissions. Not a sandbox.
+        pub fn connect_with_timeout_excluding_env(
+            timeout: ::std::time::Duration,
+            excluded: &[&str],
+        ) -> $crate::Result<$client> {
             let dev_root = match option_env!("PREBIND_PACKAGED") {
                 Some("1") => None,
                 _ => Some(env!("CARGO_MANIFEST_DIR")),
             };
             let path = $crate::__aot_session!(@resolve dev_root, $relative, $pin, $lock_pin $(, $bundle_pin, $target)?)?;
-            $client::resolve($crate::Runtime::spawn(&path, $pin, timeout)?)
+            $client::resolve($crate::Runtime::spawn_excluding_env(
+                &path, $pin, timeout, excluded,
+            )?)
         }
 
         /// Use the lazily initialized session on this thread, without retrying calls.

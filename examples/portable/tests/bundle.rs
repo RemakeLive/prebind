@@ -249,12 +249,14 @@ fn bundled_provider_installs_and_runs_with_verified_companions() -> io::Result<(
         r#"
 include!("../.prebind/modules.rs");
 fn main() -> prebind::Result<()> {
-    users::with(|api| {
-        assert_eq!(api.lookup(42, 99)?.unwrap().id, 42);
-        let product: users::Product = api.product(7)?;
-        println!("bundled portable: {}", product.name);
-        Ok(())
-    })
+    let mut api = users::connect_with_timeout_excluding_env(
+        std::time::Duration::from_secs(5),
+        &["PREBIND_TEST_EXCLUDED"],
+    )?;
+    assert_eq!(api.lookup(42, 99)?.unwrap().id, 42);
+    let product: users::Product = api.product(7)?;
+    println!("bundled portable: {}", product.name);
+    Ok(())
 }
 "#,
     )?;

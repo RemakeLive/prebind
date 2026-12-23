@@ -77,10 +77,21 @@ pub(crate) fn verified_path(path: &Path, pin: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Builds the spawn command for one verified provider with selected variable
+/// names removed from the child's inherited environment. Only removal is
+/// applied here; no variable is added, cleared or mutated anywhere.
+pub(crate) fn spawn_command_excluding_env(path: &Path, excluded: &[&str]) -> Command {
+    let mut command = Command::new(path);
+    for name in excluded {
+        command.env_remove(name);
+    }
+    command
+}
+
 pub(crate) fn spawn_pinned(path: &Path, pin: &str, address_space: Option<u64>) -> Result<Child> {
     let path = verified_path(path, pin)?;
     let mut command = match address_space {
-        None => Command::new(&path),
+        None => spawn_command_excluding_env(&path, &[]),
         Some(0) => return Err(ErrorKind::InvalidInput.into()),
         #[cfg(target_os = "linux")]
         Some(u64::MAX) => {
@@ -318,5 +329,46 @@ mod metrics_tests {
         let mut partial = Cursor::new(&sent[..6]);
         assert!(read(&mut Metered(&mut partial, &metrics), Vec::new()).is_err());
         assert_eq!(*metrics.0.lock().unwrap(), (7, 6));
+    }
+
+    #[test]
+    fn spawn_command_excluding_env_removes_only_listed_names() {
+        // Three roles in one probe: the innermost run asserts the exclusion,
+        // the middle run applies the helper to spawn it, and the outer run
+        // injects the variables into the middle child purely through child
+        // command configuration — the ambient environment is never mutated.
+        if std::env::var_os("PREBIND_PROBE_INNER").is_some() {
+            assert!(
+                std::env::var_os("PREBIND_TEST_EXCLUDED").is_none(),
+                "excluded variable survived the spawn"
+            );
+            assert_eq!(
+                std::env::var("PREBIND_TEST_KEPT").as_deref(),
+                Ok("kept"),
+                "unrelated variable must survive the spawn"
+            );
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let probe = "spawn_command_excluding_env_removes_only_listed_names";
+        if std::env::var_os("PREBIND_PROBE_MIDDLE").is_some() {
+            let mut command = spawn_command_excluding_env(&exe, &["PREBIND_TEST_EXCLUDED"]);
+            let status = command
+                .env("PREBIND_PROBE_INNER", "1")
+                .args([probe, "--test-threads=1"])
+                .status()
+                .unwrap();
+            assert!(status.success(), "inner probe failed: {status}");
+            return;
+        }
+        let status = Command::new(&exe)
+            .env("PREBIND_PROBE_MIDDLE", "1")
+            .env("PREBIND_TEST_EXCLUDED", "secret")
+            .env("PREBIND_TEST_KEPT", "kept")
+            .args([probe, "--test-threads=1"])
+            .env_remove("PREBIND_PROBE_INNER")
+            .status()
+            .unwrap();
+        assert!(status.success(), "middle probe failed: {status}");
     }
 }

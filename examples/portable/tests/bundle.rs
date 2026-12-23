@@ -249,12 +249,14 @@ fn bundled_provider_installs_and_runs_with_verified_companions() -> io::Result<(
         r#"
 include!("../.prebind/modules.rs");
 fn main() -> prebind::Result<()> {
-    users::with(|api| {
-        assert_eq!(api.lookup(42, 99)?.unwrap().id, 42);
-        let product: users::Product = api.product(7)?;
-        println!("bundled portable: {}", product.name);
-        Ok(())
-    })
+    let mut api = users::connect_with_timeout_excluding_env(
+        std::time::Duration::from_secs(5),
+        &["PREBIND_TEST_EXCLUDED"],
+    )?;
+    assert_eq!(api.lookup(42, 99)?.unwrap().id, 42);
+    let product: users::Product = api.product(u64::MAX - 1)?;
+    println!("bundled portable: {}", product.name);
+    Ok(())
 }
 "#,
     )?;
@@ -263,6 +265,8 @@ fn main() -> prebind::Result<()> {
             .current_dir(&project)
             .env("CARGO_NET_OFFLINE", "true")
             .env("CARGO_TARGET_DIR", &host)
+            .env("PREBIND_TEST_EXCLUDED", "excluded")
+            .env("PREBIND_TEST_KEPT", "kept")
             .args(["run", "--locked", "--offline", "-j2"])
             .output()
     };
@@ -270,17 +274,26 @@ fn main() -> prebind::Result<()> {
     let program = host
         .join("debug")
         .join(format!("bundle-client{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        String::from_utf8_lossy(&success(Command::new(&program).output()?))
-            .contains("bundled portable: Table")
-    );
+    assert!(String::from_utf8_lossy(&success(
+        Command::new(&program)
+            .env("PREBIND_TEST_EXCLUDED", "excluded")
+            .env("PREBIND_TEST_KEPT", "kept")
+            .output()?
+    ))
+    .contains("bundled portable: Table"));
 
     // A tampered companion must fail the next spawn explicitly, and an
     // unexpected extra entry must fail closed as well.
     let companion = artifact_dir.join("libbeta.so");
     let original = fs::read(&companion)?;
     modify(&companion, b"tampered companion")?;
-    failure(Command::new(&program).output()?, "digest mismatch");
+    failure(
+        Command::new(&program)
+            .env("PREBIND_TEST_EXCLUDED", "excluded")
+            .env("PREBIND_TEST_KEPT", "kept")
+            .output()?,
+        "digest mismatch",
+    );
     failure(
         run_cli(&[OsStr::new("doctor")], &project)?,
         "digest mismatch",
@@ -288,12 +301,21 @@ fn main() -> prebind::Result<()> {
     modify(&companion, &original)?;
     success(run_cli(&[OsStr::new("doctor")], &project)?);
     fs::write(artifact_dir.join("unexpected.so"), b"extra")?;
-    failure(Command::new(&program).output()?, "do not match the bundle");
-    fs::remove_file(artifact_dir.join("unexpected.so"))?;
-    assert!(
-        String::from_utf8_lossy(&success(Command::new(&program).output()?))
-            .contains("bundled portable: Table")
+    failure(
+        Command::new(&program)
+            .env("PREBIND_TEST_EXCLUDED", "excluded")
+            .env("PREBIND_TEST_KEPT", "kept")
+            .output()?,
+        "do not match the bundle",
     );
+    fs::remove_file(artifact_dir.join("unexpected.so"))?;
+    assert!(String::from_utf8_lossy(&success(
+        Command::new(&program)
+            .env("PREBIND_TEST_EXCLUDED", "excluded")
+            .env("PREBIND_TEST_KEPT", "kept")
+            .output()?
+    ))
+    .contains("bundled portable: Table"));
 
     // Packaging: the verified bundle directory travels with the application
     // and the bare packaged binary verifies it beside its own executable.
@@ -340,6 +362,8 @@ fn main() -> prebind::Result<()> {
         Command::new(package.join(format!("bundle-client{}", std::env::consts::EXE_SUFFIX)))
             .current_dir(scratch.path())
             .env_remove("PREBIND_PACKAGED")
+            .env("PREBIND_TEST_EXCLUDED", "excluded")
+            .env("PREBIND_TEST_KEPT", "kept")
             .output()
     };
     assert!(

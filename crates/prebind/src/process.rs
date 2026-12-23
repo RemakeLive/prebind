@@ -77,10 +77,21 @@ pub(crate) fn verified_path(path: &Path, pin: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Builds the spawn command for one verified provider with selected variable
+/// names removed from the child's inherited environment. Only removal is
+/// applied here; no variable is added, cleared or mutated anywhere.
+pub(crate) fn spawn_command_excluding_env(path: &Path, excluded: &[&str]) -> Command {
+    let mut command = Command::new(path);
+    for name in excluded {
+        command.env_remove(name);
+    }
+    command
+}
+
 pub(crate) fn spawn_pinned(path: &Path, pin: &str, address_space: Option<u64>) -> Result<Child> {
     let path = verified_path(path, pin)?;
     let mut command = match address_space {
-        None => Command::new(&path),
+        None => spawn_command_excluding_env(&path, &[]),
         Some(0) => return Err(ErrorKind::InvalidInput.into()),
         #[cfg(target_os = "linux")]
         Some(u64::MAX) => {

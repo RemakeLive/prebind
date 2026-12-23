@@ -24,6 +24,14 @@ impl Users for Provider {
     }
 
     fn product(&mut self, id: UserId) -> prebind::Result<Product> {
+        // The bundle integration test uses this reserved fixture id to check
+        // both variables in the actual provider process.
+        if id == u64::MAX - 1
+            && (std::env::var_os("PREBIND_TEST_EXCLUDED").is_some()
+                || std::env::var("PREBIND_TEST_KEPT").as_deref() != Ok("kept"))
+        {
+            return Err(std::io::Error::other("unexpected provider environment"));
+        }
         Ok(Product {
             name: "Table".into(),
             id,

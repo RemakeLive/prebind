@@ -39,8 +39,11 @@ use process::{Packet, Remote};
 #[cfg(any(feature = "standard-hello", feature = "micro"))]
 mod installed;
 #[cfg(any(feature = "standard-hello", feature = "micro"))]
+#[path = "../../prebind/src/provider_bundle.rs"]
+mod provider_bundle;
+#[cfg(any(feature = "standard-hello", feature = "micro"))]
 #[doc(hidden)]
-pub use installed::{dev_runtime, installed_provider};
+pub use installed::{dev_runtime, installed_bundled_provider, installed_provider};
 
 mod scalars {
     include!("../../prebind/src/scalar_values.rs");
@@ -52,12 +55,22 @@ mod scalars {
     all(feature = "micro", feature = "fast-pin")
 ))]
 pub use digest::digest;
+#[cfg(any(
+    feature = "standard-hello",
+    all(feature = "micro", feature = "fast-pin")
+))]
+pub(crate) use digest::hash_bytes;
 pub use frame_limit::MAX_FRAME;
 #[cfg(all(
     feature = "micro",
     not(any(feature = "standard-hello", feature = "fast-pin"))
 ))]
 pub use micro_digest::digest;
+#[cfg(all(
+    feature = "micro",
+    not(any(feature = "standard-hello", feature = "fast-pin"))
+))]
+pub(crate) use micro_digest::hash_bytes;
 pub use scalars::{Date, Duration, Timestamp, Uuid};
 
 pub type Result<T> = io::Result<T>;

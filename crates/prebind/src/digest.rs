@@ -10,3 +10,8 @@ pub fn digest(path: &Path) -> io::Result<String> {
     io::copy(&mut File::open(path)?, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
 }
+
+/// Hash bytes already held in memory with the same pinned SHA-256 digest.
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}

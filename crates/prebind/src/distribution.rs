@@ -98,6 +98,8 @@ pub struct Installed {
     pub source_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
 }
@@ -163,7 +165,15 @@ impl Lock {
                     .contract_sha256
                     .as_deref()
                     .is_some_and(|pin| !valid_pin(pin))
-                || entry.path != relative_artifact(target, &entry.name, &entry.sha256)
+                || entry.bundle_sha256.as_deref().is_some_and(|pin| {
+                    !valid_pin(pin) || pin.bytes().any(|byte| byte.is_ascii_uppercase())
+                })
+                || entry.path
+                    != relative_artifact(
+                        target,
+                        &entry.name,
+                        entry.bundle_sha256.as_deref().unwrap_or(&entry.sha256),
+                    )
                 || !names.insert(entry.name.as_str())
             {
                 return Err(invalid("invalid or duplicate Prebind lock entry"));
@@ -230,11 +240,30 @@ impl Lock {
                 return Err(invalid("installed schema identity does not match lock"));
             }
             let path = asset(root, Path::new(&entry.path))?;
-            if check_artifacts && crate::digest(&path)? != entry.sha256 {
-                return Err(invalid(format!(
-                    "installed artifact digest mismatch: {}",
-                    entry.name
-                )));
+            if check_artifacts {
+                if crate::digest(&path)? != entry.sha256 {
+                    return Err(invalid(format!(
+                        "installed artifact digest mismatch: {}",
+                        entry.name
+                    )));
+                }
+                if let Some(bundle_pin) = &entry.bundle_sha256 {
+                    let manifest = Path::new(&entry.path)
+                        .parent()
+                        .ok_or_else(|| invalid("installed artifact path has no parent"))?
+                        .join(crate::provider_bundle::FILE_NAME);
+                    let manifest = asset(root, &manifest)?;
+                    let bundle = crate::provider_bundle::Bundle::load(&manifest, bundle_pin)?;
+                    if bundle.target() != self.index.target
+                        || bundle.executable_sha256() != entry.sha256
+                    {
+                        return Err(invalid(format!(
+                            "installed bundle identity mismatch: {}",
+                            entry.name
+                        )));
+                    }
+                    bundle.verify_directory(&path)?;
+                }
             }
             contracts.push(contract);
         }

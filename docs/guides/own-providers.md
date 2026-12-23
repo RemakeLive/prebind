@@ -57,6 +57,53 @@ and copies the binary into `PREBIND_CACHE_DIR` keyed by content. Commit
 `Prebind.toml` — it is the pin lockfile. Rebuilds that change the binary
 change the pin and must be deliberate, exactly like a lockfile update.
 
+## Bundled providers: pinning companion files
+
+Some providers cannot run as a single bare binary: they need companion
+files — shared libraries such as `libwebgpu_dawn.so` or `onnxruntime.dll` —
+present beside the executable and verified with it. A **provider bundle**
+pins that inventory explicitly.
+
+The bundle manifest is a small canonical text file named `provider.bundle`
+placed next to the provider executable in the source tree:
+
+```text
+prebind-provider-bundle-v1
+<target triple>
+<lowercase sha256 of the provider executable>
+<lowercase sha256><one space><companion file name>   (1–32 lines, sorted)
+```
+
+Companion names are single ASCII file names (no directories), sorted
+strictly ascending after ASCII case folding (for example, `a.dll` precedes
+`Z.dll`); each companion may be at most 256 MiB. The manifest is
+pinned by its own sha256, so byte-identical input is the only valid encoding
+of a given inventory — write it with a small script or careful heredoc,
+never by hand-editing after hashing.
+
+Trust setup is explicit and additive to the executable pin:
+
+```sh
+bundle_pin=$(sha256sum target/release/provider.bundle | cut -d' ' -f1)
+cargo prebind add math --contract math-contract.json \
+  --provider target/release/math-provider --sha256 "$pin" \
+  --bundle-sha256 "$bundle_pin"
+```
+
+`install` then stages the executable, the manifest and every declared
+companion into one atomic, content-keyed artifact directory
+(`.prebind/artifacts/<target>/<bundle pin>/`) and the runtime verifies the
+exact inventory — no missing, extra, relinked or digest-drifting file —
+before every spawn. Packaging with `cargo prebind package` carries the whole
+directory with the pinned manifest and companion roles.
+
+Present constraints, all fail-closed with explicit errors:
+
+- Bundles require a **local** provider and the **Lite or Micro** SDK
+  profile; the Standard registry cannot verify companions.
+- `--persist` dev leases, cached/catalog providers and the portable
+  non-installed flows do not support bundles yet.
+
 ## Consume
 
 ```sh

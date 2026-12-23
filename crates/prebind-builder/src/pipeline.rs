@@ -136,7 +136,9 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     }
 
     let input = read_input(io::stdin().lock(), &steps[0])?;
-    let registry = Registry::installed_for(&project.root, &lock.generation)?;
+    let registry = Registry::installed_for_selected(&project.root, &lock.generation, |name| {
+        steps.iter().any(|step| step.provider.name == name)
+    })?;
     let runtimes = bind(&registry, &steps)?;
     drop(project);
     write_json(&execute(runtimes, &steps, input)?)
@@ -570,6 +572,7 @@ pub trait Engine {
                 schema_sha256: String::new(),
                 source_sha256: String::new(),
                 contract_sha256: None,
+                bundle_sha256: None,
                 aliases: vec!["alias".into()],
             }],
         })?;

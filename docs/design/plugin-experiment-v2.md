@@ -1,6 +1,16 @@
 # Prebind provider experiment v2 — project-owned providers
 
-**Status: four plugins migrated and validated end-to-end through IPC
+**Packaging follow-up:** This report records the original experiment. The
+[consumer repository report](https://github.com/RemakeLive/plugins-example-tiktools/blob/experiment/prebind-providers-v2/PREBIND-EXPERIMENT-V2.md)
+tracks the subsequent implementation and test evidence. Verified provider
+bundles now pin both the executable and declared native companions. Linux
+packages installed through TikTools ran textintel, moderation with WebGPU
+and its 405 MB model, and TTS with Supertonic on CPU. TTS keeps synthesized
+WAV files on disk and uses 64 KiB chunks only for large existing preview
+responses. Providers and downloaded models are not part of the Prebind
+toolchain distribution.
+
+**Original status: four plugins migrated and validated end-to-end through IPC
 (textintel, moderation, audio-process, vad); moderation additionally validated
 with the real 405 MB model on WebGPU. CI green on Linux AND Windows
 (providers build, pins verify, consumer tests pass through IPC on both).

@@ -21,6 +21,8 @@ pub(super) const MAX_EXE: usize = 128 * 1024 * 1024;
 pub(super) enum Role {
     Application,
     Provider,
+    ProviderManifest,
+    ProviderCompanion,
     PrebindLock,
     Binding,
     Schema,
@@ -34,6 +36,8 @@ impl Role {
     fn cap(self) -> usize {
         match self {
             Self::Application | Self::Provider => MAX_EXE,
+            Self::ProviderManifest => prebind::provider_bundle::MAX_MANIFEST,
+            Self::ProviderCompanion => prebind::provider_bundle::MAX_COMPANION_BYTES,
             Self::PrebindLock => distribution::MAX_LOCK,
             Self::Binding => distribution::MAX_SOURCE,
             Self::Schema | Self::PortableContract => prebind::MAX_FRAME,
@@ -212,7 +216,7 @@ pub(super) fn portable(path: &Path) -> io::Result<String> {
     Ok(value)
 }
 
-pub(super) fn managed(lock: &Lock) -> io::Result<BTreeMap<String, Role>> {
+pub(super) fn managed(root: &Path, lock: &Lock) -> io::Result<BTreeMap<String, Role>> {
     let prefix = format!(".prebind/{}", portable(&lock.bindings())?);
     let mut assets = BTreeMap::from([
         (".prebind/prebind.lock".into(), Role::PrebindLock),
@@ -228,6 +232,31 @@ pub(super) fn managed(lock: &Lock) -> io::Result<BTreeMap<String, Role>> {
             );
         }
         assets.insert(format!(".prebind/{}", entry.path), Role::Provider);
+        if let Some(bundle_pin) = &entry.bundle_sha256 {
+            let directory = Path::new(&entry.path)
+                .parent()
+                .ok_or_else(|| invalid("locked artifact path has no parent"))?;
+            let manifest = directory.join(prebind::provider_bundle::FILE_NAME);
+            let staged = distribution::asset(root, &manifest)?;
+            let bundle = prebind::provider_bundle::Bundle::load(&staged, bundle_pin)?;
+            if bundle.target() != lock.index.target || bundle.executable_sha256() != entry.sha256 {
+                return Err(invalid(format!(
+                    "locked bundle identity mismatch for {}",
+                    entry.name
+                )));
+            }
+            let mut insert = |path: PathBuf, role: Role| -> io::Result<()> {
+                let key = format!(".prebind/{}", portable(&path)?);
+                if assets.insert(key.clone(), role).is_some() {
+                    return Err(invalid(format!("colliding bundled package asset: {key}")));
+                }
+                Ok(())
+            };
+            insert(manifest.clone(), Role::ProviderManifest)?;
+            for companion in bundle.companions() {
+                insert(directory.join(companion.name()), Role::ProviderCompanion)?;
+            }
+        }
     }
     Ok(assets)
 }
@@ -241,6 +270,11 @@ pub(super) fn validate_role(path: &str, role: Role) -> io::Result<()> {
                 && !path.starts_with('.')
         }
         Role::Provider => path.starts_with(".prebind/artifacts/"),
+        Role::ProviderManifest => {
+            path.starts_with(".prebind/artifacts/")
+                && path.rsplit('/').next() == Some(prebind::provider_bundle::FILE_NAME)
+        }
+        Role::ProviderCompanion => path.starts_with(".prebind/artifacts/"),
         Role::PrebindLock => path == ".prebind/prebind.lock",
         Role::Binding | Role::PortableContract | Role::Schema => {
             path.starts_with(".prebind/bindings/")
@@ -316,7 +350,7 @@ pub(super) fn verify(root: &Path, pin: &str, host: &str) -> io::Result<Index> {
     }
     if let Some(generation) = &index.generation {
         let lock = Lock::read(root, host)?;
-        if &lock.generation != generation || managed(&lock)? != locked_assets {
+        if &lock.generation != generation || managed(root, &lock)? != locked_assets {
             return Err(invalid(
                 "package .prebind files do not match the locked generation",
             ));

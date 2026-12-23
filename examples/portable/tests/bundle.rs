@@ -203,13 +203,18 @@ fn bundled_provider_installs_and_runs_with_verified_companions() -> io::Result<(
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     entries.sort();
+    let provider_name = if cfg!(windows) {
+        "users-provider.exe"
+    } else {
+        "users-provider"
+    };
     assert_eq!(
         entries,
         [
             "libalpha.so",
             "libbeta.so",
             "provider.bundle",
-            "users-provider"
+            provider_name
         ]
     );
     #[cfg(unix)]
@@ -222,7 +227,7 @@ fn bundled_provider_installs_and_runs_with_verified_companions() -> io::Result<(
                 .mode()
                 & 0o777
         };
-        assert_eq!(mode("users-provider"), 0o500);
+        assert_eq!(mode(provider_name), 0o500);
         assert_eq!(mode("provider.bundle"), 0o400);
         assert_eq!(mode("libalpha.so"), 0o400);
         assert_eq!(mode("libbeta.so"), 0o400);
@@ -319,7 +324,7 @@ fn main() -> prebind::Result<()> {
             "libalpha.so",
             "libbeta.so",
             "provider.bundle",
-            "users-provider"
+            provider_name
         ]
     );
     success(run_cli(

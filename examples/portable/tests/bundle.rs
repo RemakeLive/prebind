@@ -364,6 +364,108 @@ fn main() -> prebind::Result<()> {
         )?,
         "digest mismatch",
     );
+
+    // Regression: a corrupt companion in the OLD installed generation must
+    // not block installing a replacement with a different bundle pin. The
+    // prior lock is only read structurally for rollback comparison — nothing
+    // is authorized or reused based on it, and the new staged generation is
+    // verified independently during install.
+    let prior_generation =
+        prebind::distribution::Lock::read(&project, prebind::distribution::TARGET)?.generation;
+    modify(&artifact_dir.join("libalpha.so"), b"corrupt old companion")?;
+    success(run_cli(
+        &[OsStr::new("remove"), OsStr::new("users")],
+        &project,
+    )?);
+    fs::write(bundle_source.join("libalpha.so"), b"alpha companion v2")?;
+    let manifest_body = format!(
+        "prebind-provider-bundle-v1\n{}\n{}\n{} libalpha.so\n{} libbeta.so\n",
+        prebind::distribution::TARGET,
+        exe_pin,
+        pin_of(b"alpha companion v2"),
+        pin_of(b"beta companion"),
+    );
+    fs::write(
+        bundle_source.join(prebind::provider_bundle::FILE_NAME),
+        &manifest_body,
+    )?;
+    let bundle_pin_v2 = pin_of(manifest_body.as_bytes());
+    assert_ne!(bundle_pin, bundle_pin_v2);
+    success(add(&[], Some(&bundle_pin_v2))?);
+    success(run_cli(&[OsStr::new("install")], &project)?);
+    success(run_cli(&[OsStr::new("doctor")], &project)?);
+    let new_generation =
+        prebind::distribution::Lock::read(&project, prebind::distribution::TARGET)?.generation;
+    assert_ne!(
+        prior_generation, new_generation,
+        "replacement install must produce a new generation"
+    );
+
+    // Regression (selective registry): with a mixed bundle/nonbundle
+    // install, selecting the unbundled provider registers and executes it,
+    // selecting the bundled one fails explicitly, a stale generation fails,
+    // and the standard installed API still refuses the mixed lock wholesale.
+    let math_contract = scratch.path().join("math.json");
+    fs::write(
+        &math_contract,
+        success(
+            Command::new(&cli)
+                .current_dir(&workspace)
+                .arg("export")
+                .arg(example.join("src/math.rs"))
+                .args(["Math", "1.0.0"])
+                .output()?,
+        ),
+    )?;
+    let math_provider = Path::new(env!("CARGO_BIN_EXE_prebind-exported-math"));
+    let math_pin = prebind::digest(math_provider)?;
+    success({
+        let mut command = Command::new(&cli);
+        command
+            .current_dir(&project)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("PREBIND_CACHE_DIR", scratch.path().join("cache"))
+            .env("CARGO_TARGET_DIR", &host)
+            .arg("add")
+            .arg("math")
+            .arg("--contract")
+            .arg(math_contract.canonicalize()?)
+            .arg("--provider")
+            .arg(math_provider)
+            .arg("--sha256")
+            .arg(&math_pin);
+        command.output()?
+    });
+    success(run_cli(&[OsStr::new("install")], &project)?);
+    let generation =
+        prebind::distribution::Lock::read(&project, prebind::distribution::TARGET)?.generation;
+
+    let registry =
+        prebind::Registry::installed_for_selected(&project, &generation, |name| name == "math")?;
+    registry.dynamic("math", 1, std::time::Duration::from_secs(5))?;
+
+    let error =
+        prebind::Registry::installed_for_selected(&project, &generation, |name| name == "users")
+            .err()
+            .expect("selecting the bundled provider must fail");
+    assert!(
+        error.to_string().contains("bundled providers require"),
+        "selecting the bundled provider must fail explicitly: {error}"
+    );
+    let error = prebind::Registry::installed_for_selected(&project, &prior_generation, |_| true)
+        .err()
+        .expect("stale generation must fail");
+    assert!(
+        error.to_string().contains("generation changed"),
+        "stale generation must fail: {error}"
+    );
+    let error = prebind::Registry::installed(&project)
+        .err()
+        .expect("mixed lock must refuse the standard installed API");
+    assert!(
+        error.to_string().contains("bundled providers require"),
+        "the standard installed API behavior over a mixed lock is unchanged: {error}"
+    );
     Ok(())
 }
 

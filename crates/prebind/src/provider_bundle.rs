@@ -35,9 +35,9 @@ const HEADER: &str = "prebind-provider-bundle-v1";
 const MAX_COMPANIONS: usize = 32;
 const MAX_NAME: usize = 128;
 const MAX_TARGET: usize = 128;
-const DOS_STEMS: [&str; 22] = [
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+const DOS_STEMS: [&str; 24] = [
+    "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,7 @@ pub struct Bundle {
     target: String,
     executable_sha256: String,
     companions: Vec<Companion>,
+    manifest_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +137,33 @@ fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
     false
 }
 
+/// Read a bundle manifest file against its expected pin: the file must be a
+/// regular non-symlink file no larger than the manifest cap whose raw sha256
+/// is exactly `expected_pin`. Returns the verified bytes unchanged.
+fn verified_manifest(path: &Path, expected_pin: &str) -> io::Result<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || is_link_or_reparse(&metadata) {
+        return Err(invalid(format!(
+            "bundle manifest must be a regular, non-symlink file: {}",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take((MAX_MANIFEST + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MANIFEST {
+        return Err(invalid("bundle manifest exceeds the size limit"));
+    }
+    if hash_bytes(&bytes) != expected_pin {
+        return Err(invalid(format!(
+            "bundle manifest pin mismatch for {}",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
 impl Bundle {
     pub fn target(&self) -> &str {
         &self.target
@@ -223,6 +251,7 @@ impl Bundle {
             target: target.to_owned(),
             executable_sha256: executable_sha256.to_owned(),
             companions,
+            manifest_sha256: hash_bytes(bytes),
         })
     }
 
@@ -230,27 +259,7 @@ impl Bundle {
     /// must be a regular non-symlink file whose raw sha256 is `expected_pin`,
     /// and the parsed manifest is built from exactly the verified bytes.
     pub fn load(path: &Path, expected_pin: &str) -> io::Result<Self> {
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() || is_link_or_reparse(&metadata) {
-            return Err(invalid(format!(
-                "bundle manifest must be a regular, non-symlink file: {}",
-                path.display()
-            )));
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(path)?
-            .take((MAX_MANIFEST + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_MANIFEST {
-            return Err(invalid("bundle manifest exceeds the size limit"));
-        }
-        if hash_bytes(&bytes) != expected_pin {
-            return Err(invalid(format!(
-                "bundle manifest pin mismatch for {}",
-                path.display()
-            )));
-        }
-        Self::parse(&bytes)
+        Self::parse(&verified_manifest(path, expected_pin)?)
     }
 
     /// Verify the staged directory containing `executable` matches this
@@ -328,6 +337,10 @@ impl Bundle {
             Ok(())
         };
 
+        // The manifest adjacent to the executable is re-verified against the
+        // pin captured when this bundle was parsed: a staged manifest that
+        // drifted since can never authorize a different inventory.
+        verified_manifest(&directory.join(FILE_NAME), &self.manifest_sha256)?;
         verify_one(executable, self.executable_sha256(), "provider executable")?;
         for companion in self.companions() {
             let path = directory.join(companion.name());
@@ -343,8 +356,6 @@ impl Bundle {
             }
             verify_one(&path, companion.sha256(), "companion")?;
         }
-        // The manifest file itself is covered by `load`'s pin verification;
-        // here only its presence (already exact-matched above) matters.
         Ok(())
     }
 }
@@ -449,6 +460,8 @@ mod tests {
             "CON.txt",
             "lpt1",
             "com9.dll",
+            "CoM0.dll",
+            "lpt0.dll",
             "aux",
             FILE_NAME,
             "Provider.BUNDLE",
@@ -529,6 +542,31 @@ mod tests {
         assert_eq!(loaded, bundle);
         loaded.verify_directory(&executable).unwrap();
         drop(scratch);
+    }
+
+    #[test]
+    fn verify_directory_rejects_altered_adjacent_manifest() {
+        let (_scratch, executable, bundle, _pin) = staged_tree("altered-manifest");
+        let manifest_path = executable.parent().unwrap().join(FILE_NAME);
+        // Same name and within the size cap, so only the pin verification
+        // can catch the drift.
+        let len = fs::metadata(&manifest_path).unwrap().len() as usize;
+        fs::write(&manifest_path, vec![b'x'; len]).unwrap();
+        let error = bundle.verify_directory(&executable).unwrap_err();
+        assert!(error.to_string().contains("pin mismatch"), "{error}");
+    }
+
+    #[test]
+    fn verify_directory_rejects_a_directory_at_the_manifest_name() {
+        let (_scratch, executable, bundle, _pin) = staged_tree("manifest-dir");
+        let manifest_path = executable.parent().unwrap().join(FILE_NAME);
+        fs::remove_file(&manifest_path).unwrap();
+        fs::create_dir(&manifest_path).unwrap();
+        let error = bundle.verify_directory(&executable).unwrap_err();
+        assert!(
+            error.to_string().contains("regular, non-symlink"),
+            "{error}"
+        );
     }
 
     #[test]

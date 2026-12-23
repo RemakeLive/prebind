@@ -451,8 +451,11 @@ pub(crate) fn install_open(project: &Project, host: &str) -> io::Result<()> {
     let lock_path = managed.join("prebind.lock");
     let old = match fs::symlink_metadata(&lock_path) {
         Ok(_) => {
-            let lock = Lock::read(root, host)?;
-            lock.verify(root, true)?;
+            // The prior lock is kept only for rollback byte comparison, so
+            // structural validation is enough: no old artifact is authorized
+            // or reused based on that lock — every artifact of the new staged
+            // generation is independently verified during staging below.
+            Lock::read(root, host)?;
             Some(distribution::read_asset(
                 root,
                 Path::new("prebind.lock"),

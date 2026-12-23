@@ -24,17 +24,35 @@ impl Registry {
     /// Read only explicitly installed IPC providers from a trusted project root.
     #[cfg(feature = "distribution")]
     pub fn installed(root: &Path) -> Result<Self> {
-        Self::from_installation(root, None)
+        Self::from_installation(root, None, |_| true)
     }
 
     /// Require the installed generation used to compile the caller.
     #[cfg(feature = "distribution")]
     pub fn installed_for(root: &Path, generation: &str) -> Result<Self> {
-        Self::from_installation(root, Some(generation))
+        Self::from_installation(root, Some(generation), |_| true)
+    }
+
+    /// Like [`Registry::installed_for`], but registration is restricted to
+    /// the names `selected` accepts. The selection only restricts which
+    /// entries are registered: the whole lock is still verified and the
+    /// generation check is unchanged.
+    #[cfg(feature = "distribution")]
+    #[doc(hidden)]
+    pub fn installed_for_selected(
+        root: &Path,
+        generation: &str,
+        selected: impl Fn(&str) -> bool,
+    ) -> Result<Self> {
+        Self::from_installation(root, Some(generation), selected)
     }
 
     #[cfg(feature = "distribution")]
-    fn from_installation(root: &Path, generation: Option<&str>) -> Result<Self> {
+    fn from_installation(
+        root: &Path,
+        generation: Option<&str>,
+        selected: impl Fn(&str) -> bool,
+    ) -> Result<Self> {
         let root = root.canonicalize()?;
         let lock = Lock::read(&root, distribution::TARGET)?;
         if generation.is_some_and(|expected| expected != lock.generation) {
@@ -46,6 +64,9 @@ impl Registry {
         lock.verify(&root, false)?;
         let mut registry = Self::default();
         for entry in lock.index.entries {
+            if !selected(&entry.name) {
+                continue;
+            }
             if entry.bundle_sha256.is_some() {
                 return Err(io::Error::new(
                     ErrorKind::InvalidData,

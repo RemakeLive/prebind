@@ -75,7 +75,8 @@ prebind-provider-bundle-v1
 ```
 
 Companion names are single ASCII file names (no directories), sorted
-strictly ascending; each companion may be at most 256 MiB. The manifest is
+strictly ascending after ASCII case folding (for example, `a.dll` precedes
+`Z.dll`); each companion may be at most 256 MiB. The manifest is
 pinned by its own sha256, so byte-identical input is the only valid encoding
 of a given inventory — write it with a small script or careful heredoc,
 never by hand-editing after hashing.
@@ -83,7 +84,7 @@ never by hand-editing after hashing.
 Trust setup is explicit and additive to the executable pin:
 
 ```sh
-bundle_pin=$(sha256sum provider.bundle | cut -d' ' -f1)
+bundle_pin=$(sha256sum target/release/provider.bundle | cut -d' ' -f1)
 cargo prebind add math --contract math-contract.json \
   --provider target/release/math-provider --sha256 "$pin" \
   --bundle-sha256 "$bundle_pin"
